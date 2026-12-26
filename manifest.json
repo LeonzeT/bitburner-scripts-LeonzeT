@@ -93,7 +93,7 @@
   "go.js": "4ed79b17fa54b24e228caf48867c4f1c2705d8e755c5a864d7079efc01329a1d",
   "grep.js": "5d3270693c1df289e66e6a95002a097fc3076532ac74093f60654be732ea0347",
   "hacking/force-scp.js": "268f84ee3b6a0ea8e6231649373f4056fb4e52f3ee230e9d7a61543e85cf9ea7",
-  "hacking/hwgw-batcher.js": "405ae52fc7ae0197b1f87811a05e73ba7b8ef0232526405ab6f54616c60b3398",
+  "hacking/hwgw-batcher.js": "4a7de7db54defeb95d9cf03c9efd6b4164c85b90cef86d06b5b89869f0da2222",
   "hacking/hwgw-grow.js": "9914e7862f745a063c2856d4c69d876fdde4f66dfcfe90f55b8a8b22482e0bb9",
   "hacking/hwgw-hack.js": "4f7278a02299ebf09c74ad2d386278f7c5a60c8dc646b830507e11c6262a57df",
   "hacking/hwgw-lifecycle.js": "6b061f2df050dbb211020302e0253750f6225d8837f0cf50f6ac1bd8a808bd00",

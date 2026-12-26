@@ -585,7 +585,7 @@ export async function main(ns) {
         // Direct cleanup is authoritative. A failed RAM-heavy temp exec used
         // to be treated as success, letting stale batches land during prep.
         let cleanup=stopOldBatches();
-        for(let attempt=0;cleanup.pending && attempt<3;attempt++) {
+        for(let cleanupRetry=0;cleanup.pending && cleanupRetry<3;cleanupRetry++) {
             await ns.sleep(500);
             cleanup=stopOldBatches();
         }
