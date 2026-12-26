@@ -1,4 +1,5 @@
 import {
+    fitsHome, factionRam, stockRam,
     formatMoney, formatRam, formatDuration, formatDateTime, formatNumber, formatNumberShort,
     hashCode, disableLogs, log, getFilePath, getConfiguration,
     getNsDataThroughFile_Custom, runCommand_Custom, waitForProcessToComplete_Custom,
@@ -399,7 +400,7 @@ export async function main(ns) {
             { name: resolveScript('gangs'), shouldRun: () => reqRam(64) && 2 in dictSourceFiles }, // Script to create manage our gang for us
             {
                 name: resolveScript('work-for-factions'), args: ['--fast-crimes-only', '--no-coding-contracts'],  // Singularity script to manage how we use our "focus" work.
-                shouldRun: () => 4 in dictSourceFiles && reqRam(256 / (2 ** dictSourceFiles[4]) && !studying), // Higher SF4 levels result in lower RAM requirements
+                shouldRun: () => 4 in dictSourceFiles && !studying && reqRam(256 / (2 ** dictSourceFiles[4])), // Higher SF4 levels result in lower RAM requirements
                 shouldTail: false, // autopilot manages work-for-factions separately; no need for a tail window here
             },
             {
@@ -666,6 +667,10 @@ export async function main(ns) {
             if (verbose) log(ns, `INFO: Tool ${tool.name} is already running on server ${runningOnServer} as pid ${runningPid}.`);
             return true;
         }
+        // Reserve room for the child process, not just its persistent controller.
+        const scratch = tool.name === resolveScript('work-for-factions') ? factionRam(ns)
+            : tool.name === resolveScript('stockmaster') ? stockRam(ns) : 0;
+        if (scratch && !fitsHome(homeServer.ramAvailable(true), tool.cost, scratch)) return false;
         // If all criteria pass, launch the script on home, or wherever we have space for it.
         const args = funcResultOrValue(tool.args) || []; // Support either a static args array, or a function returning the args.
         const lowHomeRam = homeServer.totalRam(true) < 32; // Special-case. In early BN1.1, when home RAM is <32 GB, allow certain scripts to be run on any host

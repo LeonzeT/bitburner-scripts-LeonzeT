@@ -25,7 +25,7 @@
   "analysis/profit-scan.js": "c83332b6bfbf72915060b1e4f2a33a36d77ca61d62104a060dc495a702fa15a4",
   "analyze-hack.js": "37c81eb7b03348caf35ddf31f1d2f41e1eb28fdb1eadb1de063f249d18b1804f",
   "ascend.js": "19642df01fc9f5c2080e97e375fb43b5a9b7f33260e2379c2fa598f703053496",
-  "autopilot.js": "654d2209690a1f10273625a85b64eaf0eaa6269dab9f5c64ca42f333b3378746",
+  "autopilot.js": "8eccccf51d95b182f5acb2f363870ca6d63054befce0aa39d25fae46c981f566",
   "bitburner-update.js": "f45a68e6961b524e620a38b21bf1c50b4b9657608a0eb7b1f254822535ca3d52",
   "bladeburner/bladeburner.js": "68d2f1ccf2f1269b87f33c45ff7e25be0162eccaf4e6ff107733e56321357f70",
   "casino.js": "43216151aaecd6c2fab45fa1c149755bc98428129b7b33761214ec95288f4077",
@@ -50,7 +50,7 @@
   "corp/corp.js": "371f45633d3e7c7a75a43da3c22dcc263db8181e40f9189319634cdb6a9633da",
   "corp/setup-state.js": "17d5cb3f7dc65bccd4f7b3bd2900416cd0d67432ece2cbe2049d08bc3129b854",
   "crime.js": "6a3584b75402e6e09ad083089bff58fb9e60094164a06b9232fb99ba6c24d9bb",
-  "daemon/daemon.js": "dd17f90183e845718f51208304c0cebde94840c371f6e77392e98cabfeda50dc",
+  "daemon/daemon.js": "6f41ce1e2ead1b49d72bd7ab942ac73f800f561b46017ea66d41bf1edb2d5969",
   "darknet/darknet-actions.js": "b4758d0610ba286d919850622c761d413bcfb13f8d884bb518533077de27dec6",
   "darknet/darknet-crawler.js": "9926577872a67dc31952af1f2d44cba47a7ecaf5b5d54658faedd06696daeaad",
   "darknet/darknet-realloc.js": "57faa981ff108bbde0d04390a785dbb75e84241854165bd816dc21e4dd920272",
@@ -87,7 +87,7 @@
   "hacking/hwgw-weaken.js": "cd8f59008c85fb3ce75bb0bf0c20a19010bf64659ec2bb8dcc62280ce5c68a23",
   "hacking/xp-grind.js": "3d64573723d00b648438309abff2514a27ad5739b2ccc4e2852550434e67e3f5",
   "hacknet-upgrade-manager.js": "b15079be4594dede317ff2ffab80c816873b1c9ce546439df7e4cb12c6b4675b",
-  "helpers.js": "5406f703b15f52a27991b2aa193b8f20e30d3989fba0d35d4087ccecd1cabf12",
+  "helpers.js": "5271d5d0d3a9fbf1d280a8e88509a72b0f1a0182ba37386bb18f5907659b8078",
   "host-manager.js": "848f208c34716fdd5b99cbffdf3c72d8c724f38ae5b732459bbad3eb04b84b9c",
   "infiltrator-helper.js": "5cae7ff7dc10892425e3f83c2c98b6955c0473ba5f44d5ffed3f11dcf79c1096",
   "lib/bn-multipliers.js": "4b7210fc22d7fe79f2ddcfdb642b03a9b9afad026bf0a336444739b81f9c4112",
@@ -109,7 +109,7 @@
   "stocks/close-all-stock.js": "dfb99fa3f81db86119909bf0a72dec4340c7bf1c68fdd1aeeac849a0e1261be4",
   "stocks/stock-info.js": "51eaed797ce8ab83dcf4bf6da373b039c47561f262bd1cd6d8e6410fdf178031",
   "stocks/stock-monitor.js": "4bee28b4940206abed743d931719fdfc2004a726f4490184e6cc6d5f536e4b05",
-  "stocks/stockmaster.js": "64fe441bfed404c8bad6a3de1f658d432be20b1a2cc3446b5af9a878e8a66fcd",
+  "stocks/stockmaster.js": "c37af5a22532468d815ab02a70bff62d03e5f98de63e341bfee26ea84a739627",
   "sync.js": "aee788bbd879e464172ac45c92c0f40d20e5fa12f1e2299ee72c4f300cfdc05d",
   "template.js": "408c19e90adc38ee9d81794995f4187bcf36459b65cbeda7c612c231d498476b",
   "test.js": "50c1d06199c9057bf39aaed7c48a23b16801137eca40ee3df38b07c1ddf4005d",
@@ -118,5 +118,5 @@
   "utils/list-pservs.js": "56fce8eb65605731370c7faa090bd12cee1e474319478256d48616e2135baf84",
   "utils/server-info.js": "98c6b4d94e42fb9f21048bae18049908f6539bbe8b748868c9fe78e8dd312324",
   "utils/share-ram.js": "915903bac57e641cb328347ff28f3c8152fc0ea19cf343785a9bc0440ebff026",
-  "work-for-factions.js": "ad980c388f7a3601283c6474b86643629a88460a5a49f1e9b594a7134b9c2538"
+  "work-for-factions.js": "fc055785c4738dac2d875565fda58959e097279c6ebf6aedb59421ba2afeeacf"
 }

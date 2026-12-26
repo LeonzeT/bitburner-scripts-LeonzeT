@@ -1,4 +1,5 @@
 import {
+    freeHomeRam, stockRam, helperRam,
     instanceCount, getConfiguration, getNsDataThroughFile, runCommand, getActiveSourceFiles, tryGetBitNodeMultipliers,
     formatMoney, formatNumberShort, formatDuration, getStockSymbols
 } from '../helpers.js'
@@ -72,6 +73,9 @@ export function autocomplete(data, args) {
 export async function main(ns) {
     const runOptions = getConfiguration(ns, argsSchema);
     if (!runOptions) return; // Invalid options, or ran in --help mode.
+
+    if (!(runOptions.l || runOptions.liquidate) && freeHomeRam(ns) + 1e-9 < stockRam(ns))
+        return ns.print('Deferred trading. Need ' + stockRam(ns).toFixed(2) + ' GB free for stock helpers.');
 
     // If given the "liquidate" command, try to kill any versions of this script trading in stocks
     // NOTE: We must do this immediately before we start resetting / overwriting global state below (which is shared between script instances)
@@ -155,10 +159,19 @@ export async function main(ns) {
     while (true) {
         try {
             const reserve = options['reserve'] != null ? options['reserve'] : Number(ns.read("reserve.txt") || 0);
+            if (freeHomeRam(ns) + 1e-9 < stockRam(ns)) {
+                await ns.sleep(sleepInterval);
+                continue;
+            }
             // Check whether we have 4s access yet (once we do, we can stop checking)
             if (pre4s) pre4s = !(await checkAccess(ns, "has4SDataTixApi"));
             // refresh() returns playerMoney from the same batch call — no separate getPlayerInfo() temp-script needed
-            const { holdings, playerMoney } = await refresh(ns, !pre4s, allStocks, myStocks);
+            const snapshot = await refresh(ns, !pre4s, allStocks, myStocks);
+            if (!snapshot) {
+                await ns.sleep(sleepInterval);
+                continue;
+            }
+            const { holdings, playerMoney } = snapshot;
             const corpus = holdings + playerMoney; // Corpus means total stocks + cash
             const maxHoldings = (1 - fracH) * corpus; // The largest value of stock we could hold without violating fracH
             if (pre4s && !mock && await tryGet4SApi(ns, playerMoney, corpus * (options['buy-4s-budget'] - fracH) - reserve))
@@ -304,16 +317,9 @@ async function initAllStocks(ns) {
 async function refresh(ns, has4s, allStocks, myStocks) {
     let holdings = 0;
 
-    // ── Optimization: batch all per-symbol stock calls + player money into ONE temp-script spawn ──
-    // Original made up to 5 sequential spawns (ask, bid, vol, forecast, position).
-    // Also batches ns.getPlayer().money so the main loop doesn't need a separate getPlayerInfo() call.
-    const has4sCols = has4s ? 'vol:ns.stock.getVolatility(sym),prob:ns.stock.getForecast(sym),' : '';
-    const posCols   = mock  ? '' : 'pos:ns.stock.getPosition(sym),';
-    const batchResult = await getNsDataThroughFile(ns,
-        `[Object.fromEntries(ns.args.map(sym=>[sym,{ask:ns.stock.getAskPrice(sym),bid:ns.stock.getBidPrice(sym),${has4sCols}${posCols}}])),ns.getPlayer().money]`,
-        '/Temp/stock-batch-all.txt', allStockSymbols);
-    const allStockData = batchResult[0];
-    const playerMoney  = batchResult[1];
+    const snapshot = await marketSnapshot(ns, has4s);
+    if (!snapshot) return null;
+    const [allStockData, playerMoney] = snapshot;
 
     const ticked = allStocks.some(stk => stk.ask_price != allStockData[stk.sym].ask); // If any price has changed since our last update, the stock market has "ticked"
 
@@ -659,4 +665,30 @@ function initializeHud() {
     // Insert our element right after Money
     customElements.parentElement.insertBefore(stockValueTracker, customElements.parentElement.childNodes[2]);
     return htmlDisplay;
+}
+// Keep single-spawn refreshes on roomy hosts. Under pressure split by API
+// (symbol count does not affect static RAM) and discard quotes spanning a tick.
+async function marketSnapshot(ns, has4s, read = getNsDataThroughFile) {
+    const fields = {ask:'getAskPrice', bid:'getBidPrice'};
+    if (!mock) fields.pos = 'getPosition';
+    if (has4s) Object.assign(fields, {vol:'getVolatility', prob:'getForecast'});
+    const entries = Object.entries(fields);
+    const cost = helperRam(ns, 'getPlayer', ...Object.values(fields).map(fn => 'stock.' + fn));
+    if (freeHomeRam(ns) + 1e-9 >= cost) {
+        const cols = entries.map(([key,fn]) => key + ':ns.stock.' + fn + '(sym)').join(',');
+        return read(ns, '[Object.fromEntries(ns.args.map(sym=>[sym,{' + cols + '}])),ns.getPlayer().money]',
+            '/Temp/stock-batch-all.txt', allStockSymbols);
+    }
+    const rows = Object.fromEntries(allStockSymbols.map(sym => [sym, {}]));
+    for (const [key,fn] of [...entries, entries[0]]) {
+        if (freeHomeRam(ns) + 1e-9 < helperRam(ns, 'stock.' + fn)) return null;
+        const values = await read(ns, 'Object.fromEntries(ns.args.map(sym=>[sym,ns.stock.' + fn + '(sym)]))',
+            '/Temp/stock-split-' + key + '.txt', allStockSymbols);
+        for (const sym of allStockSymbols) {
+            if (key === 'ask' && key in rows[sym] && rows[sym].ask !== values[sym]) return null;
+            rows[sym][key] = values[sym];
+        }
+    }
+    if (freeHomeRam(ns) + 1e-9 < helperRam(ns, 'getPlayer')) return null;
+    return [rows, await read(ns, 'ns.getPlayer().money', '/Temp/stock-split-money.txt')];
 }

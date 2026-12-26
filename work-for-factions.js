@@ -1,4 +1,5 @@
 import {
+    freeHomeRam, factionRam,
     instanceCount, getConfiguration, getNsDataThroughFile, getFilePath, getActiveSourceFiles, tryGetBitNodeMultipliers,
     formatDuration, formatMoney, formatNumberShort, disableLogs, log, getErrorInfo, tail
 } from '/helpers.js'
@@ -127,7 +128,10 @@ const breakToMainLoop = () => Date.now() > mainLoopStart + checkForNewPriorities
 /** @param {NS} ns */
 export async function main(ns) {
     const runOptions = getConfiguration(ns, argsSchema);
-    if (!runOptions || await instanceCount(ns) > 1) return; // Prevent multiple instances of this script from being started, even with different args.
+    if (!runOptions) return;
+    if (freeHomeRam(ns) + 1e-9 < factionRam(ns))
+        return ns.print('Deferred faction work. Need ' + factionRam(ns).toFixed(2) + ' GB free for Singularity.');
+    if (await instanceCount(ns) > 1) return; // Prevent multiple instances of this script from being started, even with different args.
     options = runOptions; // We don't set the global "options" until we're sure this is the only running instance
     disableLogs(ns, ['sleep']);
 
@@ -180,6 +184,7 @@ export async function main(ns) {
     let loadingComplete = false; // In the event of suboptimal RAM conditions, keep trying to start until we succeed
     while (!loadingComplete) {
         try {
+            if (freeHomeRam(ns) + 1e-9 < factionRam(ns)) return;
             await loadStartupData(ns);
             loadingComplete = true;
         } catch (err) {

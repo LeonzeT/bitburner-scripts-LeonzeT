@@ -1,6 +1,7 @@
-import { setupComplete as isComplete } from "/corp/setup-state.js";
 import {
-    log, getFilePath, initScriptPaths, getConfiguration, instanceCount, getNsDataThroughFile, runCommand, waitForProcessToComplete,
+    setupComplete as isComplete } from "/corp/setup-state.js";
+import {
+    fitsHome, factionRam, stockRam, log, getFilePath, initScriptPaths, getConfiguration, instanceCount, getNsDataThroughFile, runCommand, waitForProcessToComplete,
     getActiveSourceFiles, tryGetBitNodeMultipliers, getStocksValue, unEscapeArrayArgs,
     formatMoney, formatDuration, formatNumber, getErrorInfo, tail, jsonReplacer
 } from './helpers.js'
@@ -625,7 +626,7 @@ export async function main(ns) {
         const setupPhase = Number.parseInt(ns.read(CORP_SETUP_PHASE_FILE) || '0', 10) || 0;
         return { setupDone, setupPhase, setupComplete: isComplete(setupPhase, setupDone) };
     }
-    /** Lightweight home RAM snapshot used only for corporation launch gating */
+    /** Live home RAM snapshot for launch decisions */
     function getFreeHomeRam() {
         return Math.max(0, safe(() => ns.getServerMaxRam("home") - ns.getServerUsedRam("home"), 0));
     }
@@ -743,9 +744,26 @@ export async function main(ns) {
             if (_curReserve < pendingDarkwebReserve - 1e6)
                 await killScript(ns, resolveScript('stockmaster'), runningScripts, _existingStockmaster);
         }
-        // Launch stock-master in a way that emphasizes it as our main source of income early-on
-        if (!findScript(resolveScript('stockmaster')) && !disableStockmasterForDaedalus && effectiveHomeRam >= 32)
-            launchScriptHelper(ns, resolveScript('stockmaster'), [
+        // On small homes leave space for daemon startup and faction work before trading.
+        // Stock-only nodes need trading first. Never stop an existing trader with open positions.
+        let trading = !!findScript(resolveScript('stockmaster'));
+        let working = !!findScript(resolveScript('work-for-factions'));
+        const stockFirst = (bitNodeMults.ScriptHackMoneyGain ?? 1) === 0;
+        const factionBudget = () => working ? factionRam(ns)
+            : 4 in unlockedSFs && !stockFirst && effectiveHomeRam < 64 &&
+                factionRam(ns) + getScriptRamSafe('work-for-factions') <= homeRam
+                ? getScriptRamSafe('work-for-factions') + factionRam(ns) : 0;
+        // A new launch is missing from this pass's process snapshot. Track successes locally.
+        const launchOptional = (ns, name, args = [], convert = true) => {
+            const file = convert ? resolveScript(name) : name;
+            const scratch = factionBudget() + (trading ? stockRam(ns) : 0);
+            if (!fitsHome(getFreeHomeRam(), ns.getScriptRam(file, 'home'), scratch)) return 0;
+            return launchScriptHelper(ns, name, args, convert);
+        };
+        if (!trading && !disableStockmasterForDaedalus && effectiveHomeRam >= 32
+                && (stockFirst || effectiveHomeRam >= 64 || findScript(resolveScript('daemon')))
+                && fitsHome(getFreeHomeRam(), getScriptRamSafe('stockmaster'), factionBudget() + stockRam(ns)))
+            trading = !!launchScriptHelper(ns, resolveScript('stockmaster'), [
                 // When hack earns $0 (ScriptHackMoneyGain=0), keep nearly everything invested.
                 // fracH/fracB of 0.001 means 99.9% invested — cash is useless in these BNs.
                 "--fracH", (bitNodeMults.ScriptHackMoneyGain ?? 1) === 0 ? 0.001 : 0.1,
@@ -759,7 +777,7 @@ export async function main(ns) {
                 sleeveArgs.push("--training-reserve", 300000); // Avoid training away our casino seed money
             if (options["disable-bladeburner"])
                 sleeveArgs.push("--disable-bladeburner");
-            launchScriptHelper(ns, resolveScript('sleeve'), sleeveArgs);
+            launchOptional(ns, resolveScript('sleeve'), sleeveArgs);
         }
         // Spend hacknet hashes on our boosting best hack-income server once established
         let existingSpendHashesProc = findScript('spend-hacknet-hashes.js', s => s.args.includes("--spend-on-server"))
@@ -795,7 +813,7 @@ export async function main(ns) {
                         log(ns, `Identified that the best hack income server is ${bestServer} worth ${formatMoney(gain)}/sec.`);
                         const spendHashesArgs = ["--liquidate", "--spend-on-server", bestServer, "--spend-on", "Increase_Maximum_Money"];
                         if (shouldReduceMinSecurity) spendHashesArgs.push("--spend-on", "Reduce_Minimum_Security");
-                        launchScriptHelper(ns, 'spend-hacknet-hashes.js', spendHashesArgs);
+                        launchOptional(ns, 'spend-hacknet-hashes.js', spendHashesArgs);
                     }
                 } else if (gain <= 1)
                     log_once(ns, `INFO: The best server (${bestServer})'s hack income multiplier (${formatNumber(gain)}) is currently too severely penalized ` +
@@ -870,6 +888,7 @@ export async function main(ns) {
             }
             // Prevent daemon from starting "work-for-faction.js" since we now manage that script
             daemonArgs.push('--disable-script', getFilePath(resolveScript('work-for-factions')));
+            daemonArgs.push('--disable-script', getFilePath(resolveScript('stockmaster')));
             // When hwgw-manager.js is installed:
             //   --skip-hwgw-exec-hosts  : daemon reads /Temp/hwgw-exec-hosts.txt and evicts its
             //                            own workers from those servers, then suppresses all
@@ -972,14 +991,16 @@ export async function main(ns) {
             // Start gangs immediately (even though daemon would eventually start it) since we want any income they provide right away after an ascend
             // TODO: Consider monitoring gangs territory progress and increasing their budget / decreasing their reserve to help kick-start them
             if (playerInGang && !findScript(resolveScript('gangs')))
-                launchScriptHelper(ns, resolveScript('gangs'));
+                launchOptional(ns, resolveScript('gangs'));
         }
         // Launch work-for-factions if it isn't already running (rules for maybe killing unproductive instances are above)
         // Note: We delay launching our own resolveScript('work-for-factions') until daemon has warmed up, so we don't steal it's "kickstartHackXp" study focus
-        if ((4 in unlockedSFs) && !findScript(resolveScript('work-for-factions')) && Date.now() - daemonStartTime > 30000) {
+        if ((4 in unlockedSFs) && !findScript(resolveScript('work-for-factions')) && Date.now() - daemonStartTime > 30000
+                && fitsHome(getFreeHomeRam(), getScriptRamSafe('work-for-factions'),
+                    factionRam(ns) + (trading ? stockRam(ns) : 0))) {
             // If we're trying to rush gangs, run in such a way that we will spend most of our time doing crime, reducing Karma (also okay early income)
             // NOTE: Default work-for-factions behaviour is to spend hashes on coding contracts, which suits us fine
-            launchScriptHelper(ns, resolveScript('work-for-factions'), rushGang ? rushGangsArgs : workForFactionsArgs);
+            working = !!launchScriptHelper(ns, resolveScript('work-for-factions'), rushGang ? rushGangsArgs : workForFactionsArgs);
         }
         // Launch coding-contracts.js periodically to auto-solve .cct files found on network servers.
         // Requires SF4 (singularity) for getData/attempt API. Runs every 5 minutes; contracts spawn
@@ -990,8 +1011,7 @@ export async function main(ns) {
         if ((4 in unlockedSFs) && ns.fileExists(contractScript, 'home')
                 && !findScript('coding-contracts.js')
                 && Date.now() - lastContractSweep > contractSweepInterval) {
-            lastContractSweep = Date.now();
-            launchScriptHelper(ns, contractScript, [], false);
+            if (launchOptional(ns, contractScript, [], false)) lastContractSweep = Date.now();
         }
         // Launch hwgw-manager if conditions are met. It provides a true HWGW pipeline batcher that
         // significantly outperforms daemon.js's sequential batch model, particularly on high-RAM setups.
@@ -1034,7 +1054,7 @@ export async function main(ns) {
                 // current hack level and BN multipliers, so every launch path
                 // stays in sync and low-money BNs don't get filtered out.
                 const hwgwArgs = ['--quiet'];
-                launchScriptHelper(ns, hwgwScript, hwgwArgs, false);
+                launchOptional(ns, hwgwScript, hwgwArgs, false);
             }
         }
         // Auto-launch the NEXUS dashboard when home has enough RAM to spare.
@@ -1045,7 +1065,7 @@ export async function main(ns) {
         // NOT 'dashboard.js' — getFilePath('dashboard.js') resolves to a different path,
         // causing findScript to always return undefined → relaunches every loop.
         if (effectiveHomeRam >= 128 && ns.fileExists(dashScript, 'home') && !findScript(resolveScript('dashboard'))) {
-            launchScriptHelper(ns, dashScript, [], false);
+            launchOptional(ns, dashScript, [], false);
         }
         // Auto-launch the darknet crawler once DarkscapeNavigator.exe is available.
         // DarkscapeNavigator.exe ($50M) is bought from darkweb by program-manager.js.
@@ -1054,7 +1074,7 @@ export async function main(ns) {
         if (ns.fileExists('DarkscapeNavigator.exe', 'home')
                 && ns.fileExists(crawlerScript, 'home')
                 && !findScript(resolveScript('darknet-crawler'))) {
-            launchScriptHelper(ns, crawlerScript, ['--phish'], false);
+            launchOptional(ns, crawlerScript, ['--phish'], false);
         }
         // ── XP/Money Cycling State Machine ─────────────────────────────────────
         // Instead of grinding forever to reach hack 2500, alternate between

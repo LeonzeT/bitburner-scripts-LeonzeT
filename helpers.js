@@ -995,3 +995,25 @@ function isV3(ns) {
 export function formatTime(ns, milliseconds, milliPrecision) {
     return ns.format.time(milliseconds, milliPrecision);
 }
+
+// Price generated scripts using the current BitNode and active Source Files.
+export function helperRam(ns, ...functions) {
+    return functions.reduce((total, name) => total + ns.getFunctionRamCost(name),
+        ns.getFunctionRamCost('baseCost'));
+}
+
+export function factionRam(ns) {
+    return helperRam(ns, 'singularity.getAugmentationsFromFaction');
+}
+
+export function stockRam(ns) {
+    return helperRam(ns, 'stock.buyStock');
+}
+
+export function freeHomeRam(ns) {
+    return ns.getServerMaxRam('home') - ns.getServerUsedRam('home');
+}
+
+export function fitsHome(free, resident, scratch) {
+    return resident > 0 && free + 1e-9 >= resident + scratch;
+}
