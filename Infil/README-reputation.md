@@ -123,7 +123,7 @@ or reason. The regression fixture reproduces the anonymized saved values
 (46,557 rep, $1.045B NMI price, $1.179B cash, $6.096B ordinary reservation,
 daemon still warming up), verifies it cancels the normal batch and launches
 a raid once the daemon is ready, and tests periodic-worker draining. The
-full live SF4 installation sequence remains unverified.
+full live SF4 installation sequence was subsequently verified (below).
 
 ## Fresh BitNode startup headroom
 In the opt-in managed mode, after the casino milestone and before launching
@@ -151,4 +151,16 @@ save with representative SF levels. Autopilot completed the casino and
 prewarmed home from 32 to 512 GB before daemon startup, spending $460.79M;
 the normal RAM manager then reached 1 TB, and AP launched the tagged
 Tian Di Hui-first faction worker without the prior helper-RAM deadlock.
-The full NMI acquisition/post-install phase is still under observation.
+The disposable run then automatically purchased and installed NMI and seven
+other augmentation types (including NeuroFlux Governor), restarting AP with
+adaptive mode retained. Exported save data confirmed the NMI reset after
+1,424.6 seconds of in-game BitNode play (~23m45s), with no manual progression
+before installation. The second casino bootstrap also completed. Informational
+game popups were manually dismissed after installation for inspection.
+
+Post-install inspection identified a priority collision: when gang-unlock
+crime has priority over a subsequent non-NMI reputation goal, that goal
+previously also blocked adaptive cash raids. The scheduler now permits
+adaptive cash fallback while retaining the reputation target and all
+existing background-work and UI safeguards. A regression test verifies the
+fallback and confirms regular reachable reputation goals retain priority.

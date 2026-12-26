@@ -51,7 +51,7 @@ function fixture({work=null,afterLeaseWork=work,free=32,homeRam=64,sf=true,runni
         getPlayerInfo:()=>{playerReads++;return player;},updateCachedData:noop,getStocksValue:()=>0,
         maybeDoCasino:noop,manageReservedMoney:noop,checkOnDaedalusStatus:noop,checkIfBnIsComplete:noop,
         maybeAcceptStaneksGift:noop,checkOnRunningScripts:noop,maybeInstallAugmentations:noop,shouldWeKeepRunning:()=>true};
-    const api=new Function(...Object.keys(ctx),'let ranCasino=true,seedInfilPid=0,seedRetry=0,adaptiveNextCheck=0,adaptiveSample=null,repNextCheck=0,priorityHoldUntil=0,priorityGoal=null,nmiCampaignUntil=0,nmiCampaignRetry=0,nmiRaidPid=0,lastScriptsCheck=0;'+
+    const api=new Function(...Object.keys(ctx),'let ranCasino=true,seedInfilPid=0,seedRetry=0,adaptiveNextCheck=0,adaptiveSample=null,repNextCheck=0,priorityHoldUntil=0,priorityGoal=null,priorityCashFallback=false,nmiCampaignUntil=0,nmiCampaignRetry=0,nmiRaidPid=0,lastScriptsCheck=0;'+
         fn(ap,"tryAdaptiveInfiltration")+'\n'+fn(ap,"endNmiCampaign")+'\n'+fn(ap,"mainLoop")+'\nreturn {attempt:()=>tryAdaptiveInfiltration(ns,player),loop:()=>mainLoop(ns)};')(...Object.values(ctx));
     return {ns,disk,events,api,get launched(){return launched},get playerReads(){return playerReads},
         advance(){now+=31000;cash+=income;},finish(){alive=false;}};

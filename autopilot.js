@@ -104,7 +104,7 @@ export async function main(ns) {
     let wdHack = (/**@returns{null|number}*/() => null)(); // If the WD server is available (i.e. TRP is installed), caches the required hack level
     let seedActive = false, seedRetry = 0, seedInfilAttempted = false, seedInfilPid = 0;
     let adaptiveNextCheck = 0, adaptiveSample = null;
-    let repNextCheck = 0, priorityHoldUntil = 0, priorityGoal = null, managedWorkKey = null;
+    let repNextCheck = 0, priorityHoldUntil = 0, priorityGoal = null, priorityCashFallback = false, managedWorkKey = null;
     let nmiCampaignUntil=0, nmiCampaignRetry=0, nmiRaidPid=0, nmiDrainUntil=0;
     let nmiPriorityUntil=0, nmiPriorityRetry=0, nmiPriorityMaxUntil=0;
     let nextInfilRamCheck=0;
@@ -346,7 +346,7 @@ export async function main(ns) {
                     reason:"scheduler exception",error:String(err).split('\n')[0]}),"w");
                 log_once(ns,'INFO: Augmentation infiltration deferred: '+String(err).split('\n')[0]); }
         }
-        if (options['infiltration-mode'] === 'adaptive' && !priorityGoal) {
+        if (options['infiltration-mode'] === 'adaptive' && (!priorityGoal || priorityCashFallback)) {
             try { if (await tryAdaptiveInfiltration(ns,player)) return true; }
             catch (err) { log_once(ns,'INFO: Idle infiltration deferred: '+String(err).split('\n')[0]); }
         }
@@ -1623,6 +1623,7 @@ export async function main(ns) {
         }
         if(now<repNextCheck)return false;
         repNextCheck=now+5000;
+        priorityCashFallback=false;
         let preserveCampaign=false;
         try {
         const dict=(method,values)=>getNsDataThroughFile(ns,
@@ -1717,7 +1718,12 @@ export async function main(ns) {
         const running=await getRunningScripts(ns);
         const inDivision=(7 in unlockedSFs)?await getNsDataThroughFile(ns,'ns.bladeburner.inBladeburner()'):false;
         const worker=running.find(isManagedFactionWorker);
-        if(worker?.args.includes("--crime-focus") && goal.aug!==NMI)return status("gang rush has priority over non-NMI goal");
+        if(worker?.args.includes("--crime-focus") && goal.aug!==NMI) {
+            // Keep the reputation goal for diagnostics, while letting adaptive
+            // cash raids run opportunistically without replacing gang crime.
+            priorityCashFallback=true;
+            return status("gang rush has priority over non-NMI goal",{cashFallback:true});
+        }
         const inactiveBB=p=>inactiveBladeburner(p,inDivision,player.skills);
         const blockers=running.filter(p=>!isManagedFactionWorker(p)&&!inactiveBB(p));
         const mature=daemonStartTime>0 && Date.now()-daemonStartTime>60000;

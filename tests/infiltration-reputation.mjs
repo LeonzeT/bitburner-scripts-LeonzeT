@@ -36,12 +36,12 @@ assert.equal(previewRep({querySelectorAll:()=>[]}),null);
 const ap=readFileSync(new URL("../autopilot.js",import.meta.url),"utf8");
 const fn=name=>{let at=ap.indexOf("function "+name+"(");return ap.slice(ap.lastIndexOf("\n",at)+1,ap.indexOf("\n    }",at)+6);};
 function fixture({work={type:"CRIME",crimeType:"Homicide"},factionRep=1874,owned=[],money=705e6,node=2,managed=true,
-    liveBB=false,mode="reputation",stockHold=false,travel=true,launch=true,factions=player.factions,installed=[],price=550e6,ordinaryReserved=0,daemonAge=999000,transient=false}={}){
+    liveBB=false,mode="reputation",stockHold=false,travel=true,launch=true,factions=player.factions,installed=[],price=550e6,ordinaryReserved=0,daemonAge=999000,transient=false,crimeFocus=false}={}){
     let now=1e6,alive=true,actions=[],disk=new Map(),normalPasses=0;
     const p={...player,money,factions};
     let processes=[{filename:"daemon/daemon.js",args:["--infiltration-ui-lease"],pid:2},
         {filename:"stocks/stockmaster.js",args:[],pid:3},{filename:"hacking/hwgw-manager.js",args:[],pid:4},
-        {filename:"work-for-factions.js",args:managed?["--infiltration-managed"]:[],pid:5},
+        {filename:"work-for-factions.js",args:managed?["--infiltration-managed",...(crimeFocus?["--crime-focus"]:[])]:[],pid:5},
         {filename:"bladeburner/bladeburner.js",args:[],pid:6}];
     if(transient)processes.push({filename:"Tasks/backdoor-all-servers.js",args:[],pid:7});
     if(ordinaryReserved)disk.set("reserve.txt",String(ordinaryReserved));
@@ -64,10 +64,10 @@ function fixture({work={type:"CRIME",crimeType:"Homicide"},factionRep=1874,owned
         killScript:async(ns,file,all,proc)=>{actions.push(["pause",proc.pid]);processes=processes.filter(p=>p.pid!==proc.pid);return true;},
         getScriptRamSafe:()=>1.6,getFreeHomeRam:()=>100,helperRam:()=>3,
         launchScriptHelper:(ns,file,args)=>{actions.push(["launch",file,args]);alive=launch;return launch?8:0;},log:()=>{},log_once:()=>{},
-        ensureInfiltrationHeadroom:()=>false,getPlayerInfo:()=>p,updateCachedData:()=>{},getStocksValue:()=>0,maybeDoCasino:()=>false,tryAdaptiveInfiltration:()=>false,
+        ensureInfiltrationHeadroom:()=>false,getPlayerInfo:()=>p,updateCachedData:()=>{},getStocksValue:()=>0,maybeDoCasino:()=>false,tryAdaptiveInfiltration:()=>{actions.push(["adaptive-cash"]);return false;},
         manageReservedMoney:()=>{},checkOnDaedalusStatus:()=>{},checkIfBnIsComplete:()=>{},maybeAcceptStaneksGift:()=>{},maybeInstallAugmentations:()=>actions.push(["ordinary-reset"]),
         shouldWeKeepRunning:()=>true};
-    const code='let repNextCheck=0,priorityHoldUntil=0,priorityGoal=null,priorityHoldStarted=false,managedWorkKey=null,seedInfilPid=0,lastScriptsCheck=0,nmiCampaignUntil=0,nmiCampaignRetry=0,nmiRaidPid=0,nmiDrainUntil=0,nmiPriorityUntil=0,nmiPriorityRetry=0,nmiPriorityMaxUntil=0,adaptiveNextCheck=0,seedRetry=0;'+
+    const code='let repNextCheck=0,priorityHoldUntil=0,priorityGoal=null,priorityCashFallback=false,priorityHoldStarted=false,managedWorkKey=null,seedInfilPid=0,lastScriptsCheck=0,nmiCampaignUntil=0,nmiCampaignRetry=0,nmiRaidPid=0,nmiDrainUntil=0,nmiPriorityUntil=0,nmiPriorityRetry=0,nmiPriorityMaxUntil=0,adaptiveNextCheck=0,seedRetry=0;'+
         fn("nmiCampaignActive")+fn("endNmiCampaign")+fn("tryPriorityInfiltration")+fn("mainLoop")+
         ';return {api:()=>tryPriorityInfiltration(ns,player),loop:()=>mainLoop(ns),active:()=>nmiCampaignActive(ns),reserve:()=>reservedPurchase,priorityHold:()=>priorityHoldUntil};';
     // Represent the actual normal AP launch gate: no worker relaunch while AP
@@ -127,6 +127,17 @@ assert.equal(JSON.parse(draining.disk.get("/Temp/infiltration-status.txt")).reas
 assert.equal(JSON.parse(draining.disk.get(LEASE)).pid,1);
 draining.finishTransient();draining.tick(5000);assert.equal(await draining.api(),true);
 assert.equal(JSON.parse(draining.disk.get(LEASE)).pid,8);
+// Post-NMI gang rush must not inhibit opportunistic adaptive cash raids.
+let gangRush=fixture({mode:"adaptive",owned:[NMI],installed:[NMI],crimeFocus:true});
+await gangRush.loop();
+assert.equal(JSON.parse(gangRush.disk.get("/Temp/infiltration-status.txt")).cashFallback,true);
+assert.ok(gangRush.actions.some(a=>a[0]==="adaptive-cash"));
+assert.ok(!gangRush.actions.some(a=>a[0]==="background"));
+await gangRush.loop();
+assert.equal(gangRush.actions.filter(a=>a[0]==="adaptive-cash").length,2,"fallback persists during rep polling interval");
+let regularRep=fixture({mode:"adaptive",owned:[NMI],installed:[NMI]});
+await regularRep.loop();
+assert.ok(!regularRep.actions.some(a=>a[0]==="adaptive-cash"),"ordinary reachable reputation goal retains priority");
 // Campaign regression: a successful raid returns the UI reservation to AP,
 // conventional faction automation never relaunches in the between-raid pass,
 // and the next raid uses the real updated reputation.
