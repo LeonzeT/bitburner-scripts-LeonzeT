@@ -23,27 +23,116 @@ export function readProfile(ns) {
 }
 
 export const price = 150e9;
-export function funding(p, {cash, income, protectedCash = 0, horizon = 86400, mode = 'auto',
-    eligible = true, ram = true, blocked = false, alternative = 0}) {
+// Two adjacent 90-second windows. Median filters individual windfalls and purchases.
+export function trend(samples) {
+    const median = a => [...a].sort((a,b)=>a-b)[Math.floor(a.length/2)] || 0;
+    const income = Math.max(0,median(samples.slice(-3)));
+    const prior = median(samples.slice(-6,-3));
+    const growth = samples.length >= 6 && prior > 0 && income > 0
+        ? Math.max(-1,Math.min(1,Math.log2(income/prior)*300/90)) : 0;
+    return {income,growth};
+}
+
+// A single plausible purchase, never a permanent subtraction from dividend income.
+export function opportunity(data, fleet, now, reset, income, horizon) {
+    const fresh = t => t >= reset && t <= now && now-t < 300000;
+    if (!fresh(data?.timestamp) || !fresh(fleet?.timestamp)) return null;
+    let best = null;
+    for (const [gb,raw] of Object.entries(data.gains || {})) {
+        const cost = fleet.costs[gb];
+        // Realization discount and a cap until measured income catches up.
+        const gain = Math.min(raw*.5,income);
+        if (!(cost > 0 && cost <= price && gain > 0 && cost/gain < horizon)) continue;
+        if (!best || gain*horizon-cost > best.gain*horizon-best.cost)
+            best = {gb:Number(gb),cost,gain,raw};
+    }
+    return best;
+}
+
+export function funding(p, {cash, income=0, protectedCash=0, horizon=86400, mode='auto',
+    eligible=true, ram=true, blocked=false, host=null, growth=0, saved=0}) {
     const seed = p.node === 3 && mode !== 'self';
-    const wait = reason => ({reason, seed, reserve:0, launch:false});
+    const wait = reason => ({reason, seed, reserve:0, launch:false, eta:null});
     if (mode === 'off' || !eligible || p.soft < .15 || !p.value || p.divisions < 3) return wait('unavailable');
     if (!ram || blocked) return wait('higher priority or insufficient RAM');
     if (seed) return {reason:'seed',seed,reserve:0,launch:true};
-    const spare = Math.max(0,cash - protectedCash);
-    const gap = Math.max(0,price - spare);
-    // Scenario assumption, not a measured prediction. After three funding rounds,
-    // 30% ownership, 20% payout, no accounting unlocks, $100B/s operating profit.
-    const dividends = payout(100e9, .2, .3, p.soft - .15);
-    const bootstrap = 3600 / Math.sqrt(p.value);
-    const payback = price / Math.max(1, dividends - alternative);
-    const save = gap ? gap / Math.max(1,income) : 0;
-    const fraction = save <= 600 ? 1 : save <= 3600 ? .7 : save <= 14400 ? .35 : .1;
-    const eta = save / fraction + bootstrap + payback;
-    if (mode !== 'self' && (eta > horizon || p.value < .15 || p.soft < .75))
-        return {...wait('payback outside window'),eta,dividends};
-    return {seed,reason: gap ? 'saving' : 'funded',launch: !gap,eta,dividends,
-        fraction: mode === 'self' ? 1 : fraction, reserve: price};
+    const spare = cash-protectedCash;
+    if (mode === 'self') return {seed,reason:'manual self-funding',launch:spare>=price,fraction:1,reserve:price};
+    if (!(horizon>0)) return wait('no planning time');
+    // Extrapolate at most ten minutes, then hold income flat. Replan each sample.
+    const k = growth*Math.LN2/300;
+    function earned(t) {
+        const u = Math.min(t,600);
+        return income*((k ? Math.expm1(k*u)/k : u) + (t-u)*Math.exp(k*u));
+    }
+    function when(amount, start=Infinity, gain=0) {
+        if (amount<=0) return 0;
+        const available = t => earned(t)+Math.max(0,t-start)*gain;
+        if (available(horizon)<amount) return Infinity;
+        let lo=0,hi=horizon;
+        for(let i=0;i<32;i++) {
+            const mid=(lo+hi)/2;
+            if (available(mid)>=amount) hi=mid;
+            else lo=mid;
+        }
+        return hi;
+    }
+    const cost=host?.cost || 0, gain=host?.gain || 0;
+    const bootstrap=3600/Math.sqrt(p.value);
+    // Forecast assumptions: $100B/s mature profit, 30% ownership, 20% payout.
+    const dividends=payout(100e9,.2,.3,p.soft-.15);
+    // Ramp up over 30 minutes. Model accounting upgrades only after their
+    // assumed unlock times, and only if a day's extra payout covers the cost.
+    function distributions(age) {
+        const t=Math.max(0,age-bootstrap);
+        let sum=dividends*(t<1800 ? t*t/3600 : t-900);
+        let exponent=p.soft-.15;
+        for (const [at,delta,cost] of [[14400,.05,500e12],[28800,.1,2e15]]) {
+            const extra=payout(100e9,.2,.3,exponent+delta)-payout(100e9,.2,.3,exponent);
+            if (extra*86400>=cost) {
+                sum+=Math.max(0,t-at)*extra;
+                exponent+=delta;
+            }
+        }
+        return sum;
+    }
+    const first=when(cost-spare);
+    const plans=[];
+    for (const [strategy,fraction] of [['hacking',0],['corp-first',1],['split',.35],['host-first',0]]) {
+        const initial=Math.max(0,Math.min(saved,spare),spare*fraction);
+        const hostAt = !host ? Infinity : fraction===0 ? first :
+            when(Math.min(price+cost-spare, fraction===1 ? Infinity : (cost-spare+initial)/(1-fraction)));
+        const launchAt = strategy==='hacking' ? Infinity : !host || fraction===1 ? when(price-spare) :
+            when(price+cost-spare,hostAt,gain);
+        const value = t => (hostAt<=t ? (t-hostAt)*gain-cost : 0)
+            + (launchAt<=t ? distributions(t-launchAt)-price : 0);
+        plans.push({strategy,fraction,hostAt,launchAt,value});
+    }
+    const baseline=plans[0].value;
+    const best=plans.reduce((a,b)=>b.value(horizon)>a.value(horizon) ? b : a);
+    const checkpoints={};
+    for (const t of new Set([3600,10800,21600,43200,86400,horizon])) {
+        if (t>horizon) continue;
+        checkpoints[t]=Object.fromEntries(plans.map(x=>[x.strategy,Math.round(x.value(t)-baseline(t))]));
+    }
+    const info={strategy:best.strategy,dividends,checkpoints,growth,host,
+        launchSeconds:Number.isFinite(best.launchAt)?best.launchAt:null};
+    if (best===plans[0]) return {...wait('no projected advantage within window'),...info};
+    let lo=Math.max(best.launchAt,Number.isFinite(best.hostAt)?best.hostAt:0),hi=horizon;
+    for(let i=0;i<32;i++) {
+        const mid=(lo+hi)/2;
+        if (best.value(mid)>baseline(mid)) hi=mid;
+        else lo=mid;
+    }
+    const eta=Math.ceil(hi);
+    if (best.strategy==='host-first' && spare<price+cost)
+        return {...wait('prioritize server'),...info,eta};
+    // A distant forecast should not lock the entire early-game budget.
+    // Reassess as liquid cash and observed earnings rise.
+    const fraction = Math.min(best.fraction,best.launchAt>3600 ? .1 : best.launchAt>600 ? .35 : 1);
+    const launch=spare>=price && (best.strategy!=='split' || spare>=price+cost);
+    return {...info,seed,reason:launch?'funded':'saving',launch,eta,
+        fraction,reserve:price};
 }
 
 export function payout(profit, rate, ownership, exponent) {

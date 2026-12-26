@@ -1,4 +1,4 @@
-import { profile as corpProfile, funding as planFunding } from '/corp/economics.js';
+import { profile as corpProfile, funding as planFunding, trend as corpTrend, opportunity as corpOpportunity } from '/corp/economics.js';
 import {
     setupComplete as isComplete } from "/corp/setup-state.js";
 import {
@@ -87,7 +87,7 @@ export async function main(ns) {
     const safe = (fn, fallback = undefined) => {
         try { return fn(); } catch { return fallback; }
     };
-    let corpPlan = null, corpSaved = 0, corpSample = null, corpIncome = 0;
+    let corpPlan = null, corpSaved = 0, corpSample = null, corpIncome = 0, corpRates = [];
     const corpStages = ['corp-round1','corp-round2-buildout','corp-round2-wait','corp-round3'];
     const CORP_LAUNCH_BUFFER = 32; // Additional home RAM headroom when kicking corporation scripts
     const CORP_SETUP_DONE_FLAG = "/corp-setup-done.txt";
@@ -666,29 +666,31 @@ export async function main(ns) {
         const dt = (now - corpSample.now) / 1000;
         let change = 0;
         if (dt >= 30) {
-            change = Math.max(0,wealth - corpSample.wealth);
-            corpIncome = .6 * corpIncome + .4 * change / dt;
+            if (dt > 60) corpRates = [];
+            change = wealth - corpSample.wealth;
+            corpRates.push(change/dt);
+            if (corpRates.length>6) corpRates.shift();
             corpSample = {now,wealth};
         }
-        // Conservative upper bound from one additional fleet host, without liquidating stocks.
-        let alternative = 0;
-        try {
-            const data = JSON.parse(ns.read('/Temp/hwgw-marginal.txt') || '{}');
-            if (now - data.timestamp < 300000)
-                alternative = Math.max(0,...Object.values(data.gains).filter(Number.isFinite));
-        } catch { /* No recent marginal income signal. */ }
+        const {income,growth} = corpTrend(corpRates);
+        corpIncome = income;
+        const horizon = Math.max(0,options['corp-hours'])*3600;
+        const host = safe(() => corpOpportunity(
+            JSON.parse(ns.read('/Temp/hwgw-marginal.txt')),
+            JSON.parse(ns.read('/Temp/corp-hosts.txt')),
+            now,resetInfo.lastAugReset,income,horizon),null);
         const protectedCash = Math.max(8e9, Math.min(20e9, floor));
         const needed = corpRam('corp-round1');
         corpPlan = planFunding(p,{cash:player.money,income:corpIncome,protectedCash,
-            horizon:Math.max(0,options['corp-hours'])*3600,mode,eligible,alternative,
+            horizon,mode,eligible,host,growth,saved:corpSaved,
             ram:getFreeHomeRam() >= needed, blocked:!!(reservedPurchase || reservingMoneyForDaedalus)});
         if (!corpPlan.reserve) corpSaved = 0;
         else if (corpPlan.launch || mode === 'self') corpSaved = corpPlan.reserve;
         else corpSaved = Math.min(corpPlan.reserve,Math.max(0,player.money-protectedCash),
-            Math.max(corpSaved + change * corpPlan.fraction, (player.money-protectedCash)*corpPlan.fraction));
+            Math.max(corpSaved + Math.max(0,change) * corpPlan.fraction, (player.money-protectedCash)*corpPlan.fraction));
         const reserve = corpPlan.reserve ? Math.max(floor,protectedCash + corpSaved) : floor;
         ns.write('/Temp/corp-funding.txt',JSON.stringify({...corpPlan,now,node,corpSaved,protectedCash,
-            reserve,needed,corpIncome,alternative},null,2),'w');
+            reserve,needed,corpIncome,sampleCount:corpRates.length},null,2),'w');
         return reserve;
     }
     /** Ensure the right corporation script is running after resets and manual restarts.

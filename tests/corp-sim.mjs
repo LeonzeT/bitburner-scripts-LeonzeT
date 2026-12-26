@@ -1,6 +1,6 @@
 // node --experimental-default-type=module tests/corp-sim.mjs
 import assert from 'node:assert/strict';
-import {profile, funding, debt, target, cycleValue, multiple, payout, buyback, accept} from '../corp/economics.js';
+import {trend, opportunity, profile, funding, debt, target, cycleValue, multiple, payout, buyback, accept} from '../corp/economics.js';
 
 // Synthetic private lifecycle. Asset growth and operating cash rates are
 // inputs, not a reconstruction of offices, market prices or research.
@@ -61,7 +61,7 @@ assert.equal(cycleValue(profile(1),0,5e6,12),1743500000000);
 assert.equal(funding(profile(3),{cash:0,income:0}).seed,true);
 assert.equal(funding(profile(8),{cash:1e15,mode:'self'}).launch,false);
 assert.equal(funding(profile(1),{cash:150e9,protectedCash:100e9,income:1e9}).launch,false);
-assert.equal(funding(profile(1),{cash:200e9,alternative:1e12}).launch,false);
+assert.equal(funding(profile(1),{cash:200e9,horizon:1800}).launch,false);
 assert.equal(funding(profile(1),{cash:200e9,ram:false}).launch,false);
 assert.equal(debt(profile(1),3,{revenue:1e10,expenses:1e10},200e9,120),0);
 assert.equal(buyback(110e9,109e9,2000,1e8,.5),0);
@@ -92,3 +92,38 @@ assert.equal(funding(profile(1),{cash:200e9,mode:'off'}).launch,false);
 assert.equal(funding(profile(12),{cash:200e9,mode:'self'}).launch,true);
 assert.equal(target(profile(6),1,435e9,-5e9),105e9);
 assert.equal(debt(profile(1),1,{revenue:5e6,expenses:0},50e9,180),900e6);
+
+assert.equal(trend([1e6,1e12,1e6]).income,1e6);
+assert.equal(trend([1,1,1,10,10,10]).growth,1);
+const market = {timestamp:100,gains:{1024:11773270539.56,1048576:1e13}};
+const fleet = {timestamp:100,costs:{1024:1e9,1048576:200e9}};
+const host = opportunity(market,fleet,101,0,59348526,86400);
+assert.equal(host.gain,59348526);
+assert.equal(host.gb,1024);
+assert.equal(opportunity(market,fleet,400000,0,1e9,86400),null);
+assert.equal(opportunity(market,{...fleet,costs:{}},101,0,1e9,86400),null);
+const budget = {cash:158e9, protectedCash:8e9, income:59348526, host};
+const both = funding(profile(2),{...budget,cash:159e9});
+assert.ok(both.launch && both.eta < 86400);
+assert.equal(funding(profile(2),{...budget,horizon:3600}).eta,null);
+for (const income of [1.2e6,59348526,2.3e12]) {
+    const f=funding(profile(2),{...budget,income,cash:8e9,host:null});
+    console.log(income,f.strategy,f.launchSeconds,f.eta);
+}
+// Synthetic 3-hour run. Re-evaluate every 30 seconds from observed income only.
+for (const end of [1.2e6,2.3e12]) {
+    let cash=3000, rates=[], firstSave=null, firstLaunch=null;
+    for(let t=30;t<=10800;t+=30) {
+        const rate=1.2e6*(end/1.2e6)**(t/10800);
+        rates.push(rate);
+        cash+=rate*30;
+        const f=funding(profile(2),{cash,protectedCash:8e9,...trend(rates)});
+        if(f.reserve) firstSave ??= t;
+        if(f.launch) firstLaunch ??= t;
+    }
+    assert.equal(firstLaunch!==null,end>1.2e6);
+    console.log({end,firstSave,firstLaunch});
+}
+assert.equal(funding(profile(2),budget).launch,false);
+assert.ok(funding(profile(2),budget).eta<20000);
+console.log('BN2',funding(profile(2),budget).eta,both.eta);

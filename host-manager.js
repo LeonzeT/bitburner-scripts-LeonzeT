@@ -131,10 +131,20 @@ async function tryToBuyBestServerPossible(ns) {
             `${(utilizationRate * 100).toFixed(1)}%) across ${rootedServers.length} servers ` +
             `(Triggers at ${options['utilization-trigger'] * 100}%, ${purchasedServers.length} bought so far)`);
         // If utilization is below target. We don't need another server.
-        if (utilizationRate < options['utilization-trigger'])
+        if (utilizationRate < options['utilization-trigger']) {
+            ns.write('/Temp/corp-hosts.txt', '{}', 'w');
             return;
+        }
     }
 
+
+    // Quote additional whole hosts only. Upgrades replace existing capacity.
+    const costs = {};
+    if (purchasedServers.length < maxPurchasedServers) {
+        for (let e = Math.max(1,minRamExponent); e <= maxPurchasableServerRamExponent; e++)
+            costs[2**e] = costByRamExponent[e];
+    }
+    ns.write('/Temp/corp-hosts.txt', JSON.stringify({timestamp:Date.now(),costs}), 'w');
 
     // Check for other reasons not to go ahead with the purchase
     let prefix = 'Host-manager wants to buy another server, but ';
