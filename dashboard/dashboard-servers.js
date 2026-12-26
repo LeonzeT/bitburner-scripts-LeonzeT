@@ -77,7 +77,7 @@ async function runCmd(ns, code) {
 export async function main(ns) {
     ns.disableLog('ALL');
     const uiScript = ns.getScriptName().replace(/dashboard-servers\.js$/, 'dashboard.js');
-    const cmdPort  = ns.getPortHandle(CMD_PORT);
+    const cmdPort  = ns.port.getHandle(CMD_PORT);
     ns.atExit(() => ns.write(SERVERS_FILE, '', 'w'));
     writeGatherScript(ns);
 
@@ -94,7 +94,7 @@ export async function main(ns) {
         } catch {}
 
         // Process commands via temp scripts
-        while (!cmdPort.empty()) {
+        while (!cmdPort.isEmpty()) {
             try {
                 const cmd = JSON.parse(cmdPort.read());
                 switch (cmd.type) {

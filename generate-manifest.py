@@ -1,26 +1,25 @@
-import os, json, hashlib
+"""Generate the deployment index from the checkout, independent of the working directory."""
+import hashlib
+import json
+from pathlib import Path
 
-ROOT = r"E:\OneDrive\BB-Scripts\bitburner-scripts-LeonzeT"
-EXCLUDE_DIRS = {"Temp", "Remote", "deploy", ".git", "__pycache__"}
-EXCLUDE_FILES = {"generate-manifest.py", "list-files.py", "push.py", "copy-assets.js", "package-lock.json", "README.md", "log.autopilot.txt"}
-EXTENSIONS = {".js", ".json", ".txt", ".script"}
-
+root = Path(__file__).resolve().parent
+excluded = {'.git', 'Temp', 'deploy', 'tests', 'backup', 'backup 2', 'node_modules'}
 files = {}
-for root, dirs, filenames in os.walk(ROOT):
-    dirs[:] = [d for d in dirs if d not in EXCLUDE_DIRS]
-    for filename in filenames:
-        if filename in EXCLUDE_FILES:
-            continue
-        ext = os.path.splitext(filename)[1].lower()
-        if ext not in EXTENSIONS:
-            continue
-        full = os.path.join(root, filename)
-        rel = os.path.relpath(full, ROOT).replace("\\", "/")
-        md5 = hashlib.md5(open(full, "rb").read()).hexdigest()
-        files[rel] = md5
+for path in sorted(root.rglob('*')):
+    name = path.relative_to(root)
+    if excluded.intersection(name.parts) or not path.is_file():
+        continue
+    if path.name == 'package.js':
+        continue
+    if path.suffix not in {'.js', '.script'} and path.name != 'script-paths.json':
+        continue
+    files[name.as_posix()] = hashlib.sha256(path.read_bytes()).hexdigest()
 
-with open(os.path.join(ROOT, "manifest.json"), "w") as f:
-    json.dump(files, f, indent=2)
-
-print(f"Generated manifest.json with {len(files)} files")
-input("Press Enter to exit...")
+registry = json.loads((root / 'script-paths.json').read_text(encoding='utf-8-sig'))
+required = {v.lstrip('/') for k, v in registry.items() if not k.startswith('_')}
+required.update('Remote/' + s + '.js' for s in ('grow-target', 'hack-target', 'manualhack-target', 'share', 'weak-target'))
+if missing := required - files.keys():
+    raise SystemExit(f'Missing runtime files: {sorted(missing)}')
+(root / 'manifest.json').write_bytes((json.dumps(files, indent=2) + '\n').encode())
+print(f'Indexed {len(files)} files')

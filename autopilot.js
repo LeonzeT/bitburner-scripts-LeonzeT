@@ -1,3 +1,4 @@
+import { setupComplete as isComplete } from "/corp/setup-state.js";
 import {
     log, getFilePath, initScriptPaths, getConfiguration, instanceCount, getNsDataThroughFile, runCommand, waitForProcessToComplete,
     getActiveSourceFiles, tryGetBitNodeMultipliers, getStocksValue, unEscapeArrayArgs,
@@ -86,7 +87,6 @@ export async function main(ns) {
     const CORP_LAUNCH_BUFFER = 32; // Additional home RAM headroom when kicking corporation scripts
     const CORP_SETUP_DONE_FLAG = "/corp-setup-done.txt";
     const CORP_SETUP_PHASE_FILE = "/corp-setup-phase.txt";
-    const CORP_SETUP_COMPLETE_PHASE = 6;
     let playerInBladeburner = false; // Whether we've joined bladeburner
     let wdHack = (/**@returns{null|number}*/() => null)(); // If the WD server is available (i.e. TRP is installed), caches the required hack level
     let ranCasino = false; // Flag to indicate whether we've stolen 10b from the casino yet
@@ -621,9 +621,9 @@ export async function main(ns) {
     }
     /** Read corporation setup state from the files written by corp-setup.js */
     function getCorpSetupState() {
-        const setupDone = ns.fileExists(CORP_SETUP_DONE_FLAG, "home");
+        const setupDone = ns.read(CORP_SETUP_DONE_FLAG).trim().toLowerCase() === 'true';
         const setupPhase = Number.parseInt(ns.read(CORP_SETUP_PHASE_FILE) || '0', 10) || 0;
-        return { setupDone, setupPhase, setupComplete: setupDone && setupPhase >= CORP_SETUP_COMPLETE_PHASE };
+        return { setupDone, setupPhase, setupComplete: isComplete(setupPhase, setupDone) };
     }
     /** Lightweight home RAM snapshot used only for corporation launch gating */
     function getFreeHomeRam() {
@@ -1025,13 +1025,9 @@ export async function main(ns) {
             // For all other BNs, require at least one server with RAM to act as exec host.
             let hasExecHosts = bnCloudLimit === 0; // BN9: world-only is fine, skip purchased check
             if (!hasExecHosts) {
-                const execHostsRaw = ns.read('/Temp/hwgw-exec-hosts.txt');
-                try {
-                    hasExecHosts = execHostsRaw
-                        ? JSON.parse(execHostsRaw).length > 0
-                        : getAllRootedHosts_autopilot(ns).some(h =>
-                            h !== 'home' && !h.startsWith('hacknet') && ns.getServerMaxRam(h) >= 8);
-                } catch { hasExecHosts = false; }
+                // Reservations belong to a previous manager. Check live capacity instead.
+                hasExecHosts = getAllRootedHosts_autopilot(ns).some(h =>
+                    h !== 'home' && !h.startsWith('hacknet') && ns.getServerMaxRam(h) >= 8);
             }
             if (hasExecHosts) {
                 // Let hwgw-manager derive its own min-money threshold from the
@@ -1665,11 +1661,11 @@ export async function main(ns) {
     /** Lightweight BFS used only to detect whether any purchased servers exist.
      * Called by the hwgw-manager launch check as a fallback when the exec-hosts
      * file hasn't been written yet (i.e. on the very first manager startup).
-     * Kept local to avoid importing ns.getPurchasedServers() cost into autopilot. */
+     * Kept local to avoid importing ns.cloud.getServerNames() cost into autopilot. */
     function getAllRootedHosts_autopilot(ns) {
         const visited = new Set(), queue = ["home"], hosts = [];
-        while (queue.length > 0) {
-            const h = queue.shift();
+        for (let i = 0; i < queue.length; i++) {
+            const h = queue[i];
             if (visited.has(h)) continue;
             visited.add(h);
             if (h === "home" || ns.hasRootAccess(h)) hosts.push(h);

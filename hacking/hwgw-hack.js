@@ -43,7 +43,7 @@ export async function main(ns) {
     // short positions or bearish stocks that stockmaster is tracking).
     const moneyStolen = await ns.hack(target, stockFlag ? { stock: true } : undefined);
 
-    const port = ns.getPortHandle(1);
+    const port = ns.port.getHandle(1);
     const message = `${role}:${batchId}:${moneyStolen.toFixed(2)}:${target}`;
     if (!port.tryWrite(message)) {
         const deadline = Date.now() + 2000;

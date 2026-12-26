@@ -116,7 +116,7 @@ async function runCmd(ns, code) {
 export async function main(ns) {
     ns.disableLog('ALL');
     const uiScript = ns.getScriptName().replace(/dashboard-stocks\.js$/, 'dashboard.js');
-    const singPort = ns.getPortHandle(SING_PORT);
+    const singPort = ns.port.getHandle(SING_PORT);
     ns.atExit(() => ns.write(STOCKS_FILE, '', 'w'));
     writeGatherScript(ns);
 
@@ -132,7 +132,7 @@ export async function main(ns) {
             }
         } catch {}
 
-        while (!singPort.empty()) {
+        while (!singPort.isEmpty()) {
             try {
                 const cmd = JSON.parse(singPort.read());
                 switch (cmd.type) {

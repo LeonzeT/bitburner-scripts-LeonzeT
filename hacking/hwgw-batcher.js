@@ -372,10 +372,10 @@ export async function main(ns) {
         // Drain leftover messages for THIS target from a previous run.
         // Messages for other batchers are preserved — clearing them would
         // cause their batchesInFlight counters to leak.
-        const workerPort = ns.getPortHandle(WORKER_PORT);
+        const workerPort = ns.port.getHandle(WORKER_PORT);
         {
             const keep = [];
-            while (!workerPort.empty()) {
+            while (!workerPort.isEmpty()) {
                 const msg = workerPort.read();
                 const parts = msg.split(":");
                 const msgTarget = parts.length >= 4 ? parts[3] : target;
@@ -420,7 +420,7 @@ export async function main(ns) {
             // With multiple batchers sharing port 1, we must filter by target
             // and put back messages intended for other batchers.
             const requeue = [];
-            while (!workerPort.empty()) {
+            while (!workerPort.isEmpty()) {
                 const msg = workerPort.read();
                 const parts = msg.split(":");
                 // New format: ROLE:batchId:result:target (4 parts)
@@ -695,8 +695,6 @@ function calculateBatchParams(ns, target, hackPercent, delta, period, reserveRam
 function scheduleBatch(ns, target, batchId, loopIndex, batchBaseTime, params, reserveRam, execHosts, loopStartTime, logFn) {
     // batchBaseTime is the caller-maintained base time for this batch,
     // already snapped forward so all four delays are positive.
-    // loopStartTime is kept in the signature for the rollback block below
-    // which iterates all exec hosts to clean up partial batches.
     const baseTime = batchBaseTime;
     const now = Date.now();
     const d = {
@@ -722,32 +720,22 @@ function scheduleBatch(ns, target, batchId, loopIndex, batchBaseTime, params, re
     // hack and grow should influence the associated stock's forecast.
     const stockFlags = getStockManipulationFlags(ns, target);
 
-    const w1Launched = launchWorker(ns, SCRIPTS.weaken, params.w1Threads, target, d.w1, batchId, "W1", hosts, reserveRam, false);
-    const hLaunched  = launchWorker(ns, SCRIPTS.hack,   params.hackThreads, target, d.h,  batchId, "H",  hosts, reserveRam, stockFlags.manipulateHack);
-    const w2Launched = launchWorker(ns, SCRIPTS.weaken, params.w2Threads, target, d.w2, batchId, "W2", hosts, reserveRam, false);
-    const gLaunched  = launchWorker(ns, SCRIPTS.grow,   params.growThreads, target, d.g,  batchId, "G",  hosts, reserveRam, stockFlags.manipulateGrow);
+    const launched = [];
+    const w1Launched = launchWorker(ns, launched, SCRIPTS.weaken, params.w1Threads, target, d.w1, batchId, "W1", hosts, reserveRam, false);
+    const hLaunched  = w1Launched && launchWorker(ns, launched, SCRIPTS.hack,   params.hackThreads, target, d.h,  batchId, "H",  hosts, reserveRam, stockFlags.manipulateHack);
+    const w2Launched = hLaunched && launchWorker(ns, launched, SCRIPTS.weaken, params.w2Threads, target, d.w2, batchId, "W2", hosts, reserveRam, false);
+    const gLaunched  = w2Launched && launchWorker(ns, launched, SCRIPTS.grow,   params.growThreads, target, d.g,  batchId, "G",  hosts, reserveRam, stockFlags.manipulateGrow);
 
-    if (!w1Launched || !hLaunched || !w2Launched || !gLaunched) {
+    if (!gLaunched) {
         // Kill any orphaned workers from this batch so they don't land on an
         // unprepped server and compound the desync. Return false so the caller
         // does NOT increment batchesInFlight — a partial batch never reports
         // a G completion, so the counter would leak upward indefinitely.
         logFn(`WARNING: Partial batch ${batchId} — rolling back orphaned workers.`);
-        // Fire-and-forget temp to avoid ns.ps+ns.kill static RAM cost in batcher.
-        const _rbHosts = JSON.stringify(getWorkerHosts(ns, execHosts));
-        const _rbScripts = JSON.stringify(Object.values(SCRIPTS));
-        const rollbackScript = targetTempFile(target, `rollback-${batchId}`);
-        ns.write(rollbackScript, [
-            'export async function main(ns) {',
-            `  const batchId = ${batchId};`,
-            `  const hosts   = ${_rbHosts};`,
-            `  const scripts = ${_rbScripts};`,
-            '  for (const host of hosts)',
-            '    for (const proc of ns.ps(host))',
-            '      if (scripts.includes(proc.filename) && proc.args[2]===batchId) ns.kill(proc.pid);',
-            '}',
-        ].join('\n'), 'w');
-        ns.exec(rollbackScript, 'home');
+        // Exact PIDs avoid host scans, cross-target collisions and extra launch RAM.
+        for (const pid of launched) {
+            if (!ns.kill(pid)) logFn('Rollback could not stop worker ' + pid);
+        }
         return false;
     }
 
@@ -773,7 +761,7 @@ function scheduleBatch(ns, target, batchId, loopIndex, batchBaseTime, params, re
  * @param {boolean} stockManip  if true, worker should pass {stock:true} to hack/grow
  * @returns {boolean} true if all threads were launched
  */
-function launchWorker(ns, script, threads, target, delay, batchId, role, hosts, reserveRam, stockManip = false) {
+function launchWorker(ns, launched, script, threads, target, delay, batchId, role, hosts, reserveRam, stockManip = false) {
     // SCRIPT_RAM is keyed by the script's role-name fragment. Derive the key by
     // matching the script path against the known names — avoids a getScriptRam()
     // call on every invocation of this hot-path function (4× per batch scheduled).
@@ -802,6 +790,7 @@ function launchWorker(ns, script, threads, target, delay, batchId, role, hosts, 
         // These map directly to ns.args[0..4] in each worker script.
         const pid = ns.exec(script, host, toRun, target, delay, batchId, role, stockManip ? 1 : 0);
         if (pid > 0) {
+            launched.push(pid);
             remaining -= toRun;
         }
     }
@@ -914,8 +903,8 @@ async function ensurePrepped(ns, target, reserveRam, logFn, logErrorFn, logQuiet
     ns.write(signalFile, "", "w"); // clear stale signal
 
     // Drain port 2 of any stale signals too (legacy prep instances might still write there)
-    const prepPort = ns.getPortHandle(PREP_PORT);
-    while (!prepPort.empty()) prepPort.read();
+    const prepPort = ns.port.getHandle(PREP_PORT);
+    while (!prepPort.isEmpty()) prepPort.read();
 
     // Check if manager is running (exec-hosts file present)
     let managerRunning = false;

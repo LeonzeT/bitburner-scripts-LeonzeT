@@ -1,13 +1,13 @@
 let options;
 const argsSchema = [
-    ['github', 'alainbryden'],
-    ['repository', 'bitburner-scripts'],
+    ['github', 'LeonzeT'],
+    ['repository', 'bitburner-scripts-LeonzeT'],
     ['branch', 'main'],
     ['download', []], // By default, all supported files in the repository will be downloaded. Override with just a subset of files here
     ['new-file', []], // If a repository listing fails, only files returned by ns.ls() will be downloaded. You can add additional files to seek out here.
     ['subfolder', ''], // Can be set to download to a sub-folder that is not part of the remote repository structure
     ['extension', ['.js', '.ns', '.txt', '.script']], // Files to download by extension
-    ['omit-folder', ['Temp/']], // Folders to omit when getting a list of files to update (TODO: This may be obsolete now that we get a list of files from github itself.)
+    ['omit-folder', ['Temp/', 'corp/backup', 'tests/']], // Folders to omit when getting a list of files to update (TODO: This may be obsolete now that we get a list of files from github itself.)
 ];
 
 export function autocomplete(data, args) {
@@ -24,6 +24,7 @@ export function autocomplete(data, args) {
  * - Backing up your save / scripts first (try `download *` in the terminal)
  * - Ensuring you have no local changes that you don't mind getting overwritten **/
 export async function main(ns) {
+    if (!ns.args.length) return ns.spawn("bitburner-update.js", 1);
     options = ns.flags(argsSchema);
     // Once upon a time, the game API required folders to have a leading slash
     // As of 2.3.1, not only is this no longer needed, but it can break the game.

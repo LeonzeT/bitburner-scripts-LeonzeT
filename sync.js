@@ -1,6 +1,9 @@
 /** @param {NS} ns */
 export async function main(ns) {
-    const base = "https://raw.githubusercontent.com/LeonzeT/bitburner-scripts-LeonzeT/main/";
+    if (ns.getHostname() !== "home") return ns.tprint("Run sync.js on home.");
+    const ref = String(ns.args?.[0] ?? "main");
+    if (!/^[a-zA-Z0-9_-]+$/.test(ref)) return ns.tprint("Expected a branch name or commit SHA.");
+    const base = "https://raw.githubusercontent.com/LeonzeT/bitburner-scripts-LeonzeT/" + ref + "/";
     const SKIP = ["sync.js", "manifest.json", "push.py", "generate-manifest.py"];
     const HASH_FILE = "/Temp/sync-hashes.json";
 
@@ -11,8 +14,15 @@ export async function main(ns) {
     const raw = ns.read("/Temp/sync-manifest.json");
     if (!raw) { ns.tprint("ERR: manifest.json was empty"); return; }
 
-    // Load remote manifest { filename: md5 }
-    const remote = JSON.parse(raw);
+    // Load remote manifest { filename: content fingerprint }
+    let remote;
+    try {
+        remote = JSON.parse(raw);
+        if (!remote?.["autopilot.js"] || !remote?.["Remote/weak-target.js"] ||
+            !remote?.["script-paths.json"]) throw Error("missing core files");
+    } catch (error) {
+        return ns.tprint("Invalid deployment manifest: " + error);
+    }
 
     // Load previously synced hashes (what we downloaded last time)
     let local = {};
@@ -22,7 +32,7 @@ export async function main(ns) {
     } catch {}
 
     const files = Object.keys(remote).filter(f => !SKIP.includes(f));
-    const changed = files.filter(f => remote[f] !== local[f]);
+    const changed = files.filter(f => remote[f] !== local[f] || !ns.fileExists(f, "home"));
     const unchanged = files.length - changed.length;
 
     if (changed.length === 0) {

@@ -828,7 +828,7 @@ async function enableOrDisableWarfare(ns, myGangInfo) {
     warfareFinished = Math.round(myGangInfo.territory * 2**20) / 2**20 >= 1;
     if (warfareFinished && !myGangInfo.territoryWarfareEngaged) return;
 
-    const others = await getNsDataThroughFile(ns, 'ns.gang.getOtherGangInformation()');
+    const others = await getNsDataThroughFile(ns, 'ns.gang.getAllGangInformation()');
     let totalWin = 0, count = 0, lowest = 1, lowestName = '';
     for (const [name, g] of Object.entries(others)) {
         if (g.territory === 0 || name === myGangFaction) continue;
@@ -1186,7 +1186,7 @@ function shuffleArray(arr) {
 
 // ── Dashboard: fetch other gang info ─────────────────────────────────────────
 async function fetchOtherGangInfo(ns) {
-    const others = await getNsDataThroughFile(ns, 'ns.gang.getOtherGangInformation()');
+    const others = await getNsDataThroughFile(ns, 'ns.gang.getAllGangInformation()');
     return Object.entries(others)
         .filter(([name]) => name !== myGangFaction)
         .map(([name, g]) => ({ name, power: g.power, territory: g.territory }))

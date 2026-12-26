@@ -30,7 +30,7 @@ export async function main(ns) {
     }
 
     // Copy to all purchased servers
-    const servers = ns.getPurchasedServers();
+    const servers = ns.cloud.getServerNames();
     if (servers.length === 0) {
         ns.tprint('No purchased servers found.');
         return;

@@ -1789,7 +1789,7 @@ export async function main(ns) {
     RDom.render(h(Dashboard), mountEl);
 
     // ── Main loop ─────────────────────────────────────────────────────────────
-    const port = ns.getPortHandle(CMD_PORT);
+    const port = ns.port.getHandle(CMD_PORT);
 
     while (true) {
         while (cmdQueue.length > 0) {

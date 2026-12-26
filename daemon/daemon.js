@@ -761,12 +761,8 @@ export async function main(ns) {
                 // and arbitraryExecution below. Reading once avoids repeated ns.read() calls.
                 const prevHwgwExecHosts = cachedHwgwExecHosts;
                 cachedHwgwExecHosts = new Set();
-                if (options['skip-hwgw-exec-hosts']) {
-                    try {
-                        const raw = ns.read('/Temp/hwgw-exec-hosts.txt');
-                        if (raw && raw !== '') cachedHwgwExecHosts = new Set(JSON.parse(raw));
-                    } catch { /* not running yet */ }
-                }
+                if (options['skip-hwgw-exec-hosts'])
+                    cachedHwgwExecHosts = liveClaims(ns, processList(ns, daemonHost), resolveScript('hwgw-manager'));
 
                 // Evict daemon's own scripts from newly-claimed exec hosts.
                 // Daemon stops LAUNCHING to claimed servers via the arbitraryExecution filter,
@@ -800,17 +796,6 @@ export async function main(ns) {
                 // share, XP farming, stockmaster, work-for-factions) unaffected.
                 if (options['skip-hwgw-exec-hosts'] && cachedHwgwExecHosts.size > 0) {
                     targetingOrder = [];
-                } else if (options['skip-hwgw-exec-hosts']) {
-                    // hwgw not active — still filter out any targets it's explicitly claimed
-                    // (in case exec hosts file exists but manager just restarted)
-                    try {
-                        const hwgwStatus = ns.read('/Temp/hwgw-status.txt');
-                        if (hwgwStatus && hwgwStatus !== '') {
-                            const hwgwTargets = new Set(JSON.parse(hwgwStatus).targets ?? []);
-                            if (hwgwTargets.size > 0)
-                                targetingOrder = targetingOrder.filter(s => !hwgwTargets.has(s.name));
-                        }
-                    } catch { /* hwgw-manager not running yet — skip silently */ }
                 }
 
                 if (!(4 in dictSourceFiles) && homeRam < 64) {
@@ -1689,19 +1674,14 @@ export async function main(ns) {
         // /Remote/manualhack-target when hwgw-manager has claimed exec hosts.
         // /Remote/share.js is always allowed — it runs on unclaimed RAM and doesn't
         // interfere with the batcher pipeline.
-        // We re-read the file directly rather than trusting cachedHwgwExecHosts because
-        // the cache is cleared-then-repopulated at the start of each loop tick, so any
-        // call arriving during that window would slip through if we used the cache.
+        // Use the same validated snapshot as the targeting loop.
         const REMOTE_BLOCKED = [
             "/Remote/weak-target.js", "/Remote/grow-target.js",
             "/Remote/hack-target.js", "/Remote/manualhack-target.js",
         ];
         if (REMOTE_BLOCKED.includes(tool.name)) {
             if (!ns.fileExists(tool.name, daemonHost)) return false; // deleted — skip silently
-            try {
-                const raw = ns.read('/Temp/hwgw-exec-hosts.txt');
-                if (raw && raw !== '') return false; // hwgw active — block
-            } catch { /* file missing means hwgw not running — allow through */ }
+            if (cachedHwgwExecHosts.size) return false;
         }
 
         // We will be using the list of servers that is sorted by most available ram
@@ -2509,4 +2489,15 @@ export async function main(ns) {
 
     // Start daemon.js
     await startup_withRetries(ns);
+}
+function liveClaims(ns, processes, manager, now = Date.now()) {
+    try {
+        const {pid, time} = JSON.parse(ns.read('/Temp/hwgw-owner.txt'));
+        if (Number.isFinite(time) && now >= time && now - time < 60000 &&
+            processes.some(p => p.pid === pid && p.filename.replace(/^\//, '') === manager.replace(/^\//, ''))) {
+            const hosts = JSON.parse(ns.read('/Temp/hwgw-exec-hosts.txt'));
+            if (Array.isArray(hosts)) return new Set(hosts.filter(h => typeof h === 'string' && h));
+        }
+    } catch { /* Missing or incomplete snapshot. */ }
+    return new Set();
 }

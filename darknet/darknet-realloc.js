@@ -42,6 +42,6 @@ export async function main(ns) {
 
     if (remaining <= 0) {
         // Notify crawler that this server is now fully clear
-        ns.tryWritePort(PORT, JSON.stringify({ t: "realloc_done", host: target }));
+        ns.port.tryWrite(PORT, JSON.stringify({ t: "realloc_done", host: target }));
     }
 }

@@ -10,17 +10,8 @@
 /**
  * Format number for both v2.x and v3.x compatibility
  */
-function formatMoney(ns, value, format) {
-  try {
-    return ns.nFormat(value, format);
-  } catch (e) {
-    const units = ['', 'k', 'm', 'b', 't', 'q', 'Q', 's', 'S', 'o', 'n'];
-    let unitIndex = 0;
-    let num = Math.abs(value);
-    while (num >= 1000 && unitIndex < units.length - 1) { num /= 1000; unitIndex++; }
-    const decimals = format.includes('.00') ? 2 : format.includes('.000') ? 3 : 0;
-    return (value < 0 ? '-$' : '$') + num.toFixed(decimals) + units[unitIndex];
-  }
+function formatMoney(ns, value) {
+  return "$" + ns.format.number(value, 2);
 }
 
 /** @param {NS} ns */
@@ -32,13 +23,13 @@ export async function main(ns) {
     return;
   }
 
-  if (!ns.stock.hasTIXAPIAccess()) {
+  if (!ns.stock.hasTixApiAccess()) {
     ns.tprint("ERROR: You need to purchase TIX API Access ($5 billion)!");
     return;
   }
 
   const symbol = ns.args[0];
-  const has4S = ns.stock.has4SDataTIXAPI();
+  const has4S = ns.stock.has4SDataTixApi();
 
   if (symbol) {
     // Display info for specific stock

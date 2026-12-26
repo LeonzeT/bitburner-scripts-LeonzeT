@@ -14,7 +14,7 @@ export async function main(ns) {
     ]);
 
     ns.disableLog("ALL");
-    if (!flags["no-tail"]) { try { ns.tail(); } catch {} }
+    if (!flags["no-tail"]) { try { ns.ui.openTail(); } catch {} }
     try { ns.clearLog(); } catch {}
 
     const api = ns.corporation;

@@ -159,7 +159,6 @@ export async function main(ns) {
                 }
             }
         }
-        await(2000);
         return hosts;
     }
 
@@ -191,7 +190,6 @@ export async function main(ns) {
     const hosts = getHosts();
 
     for (const host of hosts) {
-        await(2000);
         // Copy worker + kill stale workers via temp (removes ns.scp+ns.kill+ns.ps from static RAM).
         if (host !== 'home') {
             ns.write('/Temp/xp-init-host.js', [

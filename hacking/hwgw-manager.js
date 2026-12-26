@@ -177,6 +177,16 @@ export async function main(ns) {
   // The full list is written to a coordination file so daemon.js knows to
   // leave those servers alone for hwgw workers.
   writeTempScripts(ns);
+  const lease = '/Temp/hwgw-owner.txt';
+  const heartbeat = () => ns.write(lease, JSON.stringify({pid: ns.pid, time: Date.now()}), 'w');
+  ns.write(EXEC_HOSTS_FILE, '[]', 'w');
+  heartbeat();
+  ns.atExit(() => {
+    if (JSON.parse(ns.read(lease) || '{}').pid === ns.pid) {
+      ns.write(EXEC_HOSTS_FILE, '[]', 'w');
+      ns.write(lease, '{}', 'w');
+    }
+  });
   await refreshPurchasedServerCache(ns);
   let execHosts = getExecHosts(ns, worldMinRam);
   const purchasedCount = getPurchasedServers(ns).length;
@@ -249,6 +259,7 @@ export async function main(ns) {
 
   // ── Main management loop ──────────────────────────────────────────────────
   while (true) {
+    heartbeat();
     const now = Date.now();
 
     // ── Force-target override ─────────────────────────────────────────────
@@ -402,7 +413,11 @@ export async function main(ns) {
       if (currentTargets.length === 0) {
         logAlways(`WARNING: No viable targets found. Will retry in ${targetEvalInterval / 1000}s.`);
         logAlways(`         Common causes: hacking level too low, or all targets already being batched.`);
+        // Return idle capacity to the daemon during the scoring cooldown.
+        ns.write(EXEC_HOSTS_FILE, '[]', 'w');
         await ns.sleep(targetEvalInterval);
+        heartbeat();
+        ns.write(EXEC_HOSTS_FILE, JSON.stringify(execHosts), 'w');
         continue;
       }
     }

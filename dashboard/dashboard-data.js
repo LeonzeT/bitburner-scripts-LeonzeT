@@ -340,9 +340,9 @@ async function runTemp(ns, script, timeout = 5000) {
 export async function main(ns) {
     ns.disableLog('ALL');
     const uiScript = ns.getScriptName().replace(/dashboard-data\.js$/, 'dashboard.js');
-    const cmdPort  = ns.getPortHandle(CMD_PORT);
-    const fwdPort  = ns.getPortHandle(FWD_PORT);
-    while (!cmdPort.empty()) cmdPort.read(); // drain stale commands on startup
+    const cmdPort  = ns.port.getHandle(CMD_PORT);
+    const fwdPort  = ns.port.getHandle(FWD_PORT);
+    while (!cmdPort.isEmpty()) cmdPort.read(); // drain stale commands on startup
     writeGatherScript(ns);
 
     while (true) {
@@ -351,7 +351,7 @@ export async function main(ns) {
         }
 
         // Process commands from dashboard.js
-        while (!cmdPort.empty()) {
+        while (!cmdPort.isEmpty()) {
             try {
                 const cmd = JSON.parse(cmdPort.read());
                 if (FORWARD_CMDS.has(cmd.type)) {

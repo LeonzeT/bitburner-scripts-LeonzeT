@@ -41,7 +41,7 @@ export async function main(ns) {
     // long positions or bullish stocks that stockmaster is tracking).
     const growthFactor = await ns.grow(target, stockFlag ? { stock: true } : undefined);
 
-    const port = ns.getPortHandle(1);
+    const port = ns.port.getHandle(1);
     // Don't signal the batcher port for prep workers — they use role='PREP'
     // and batchId=-1, which the batcher would count as anomalies.
     if (role !== 'PREP') {

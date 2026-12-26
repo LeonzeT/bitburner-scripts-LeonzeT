@@ -197,7 +197,7 @@ async function mainLoop(ns) {
 
     // Detect territory tick by watching other gangs' power change
     if (!territoryTickDetected) {
-        const otherInfo = await getNsDataThroughFile(ns, 'ns.gang.getOtherGangInformation()');
+        const otherInfo = await getNsDataThroughFile(ns, 'ns.gang.getAllGangInformation()');
         if (lastOtherGangInfo != null &&
             JSON.stringify(otherInfo) !== JSON.stringify(lastOtherGangInfo)) {
             territoryNextTick = lastLoopTime + territoryTickTime;
@@ -1011,7 +1011,7 @@ async function enableOrDisableWarfare(ns, myGangInfo) {
     warfareFinished = Math.round(myGangInfo.territory * 2**20) / 2**20 >= 1;
     if (warfareFinished && !myGangInfo.territoryWarfareEngaged) return;
 
-    const others = await getNsDataThroughFile(ns, 'ns.gang.getOtherGangInformation()');
+    const others = await getNsDataThroughFile(ns, 'ns.gang.getAllGangInformation()');
     let totalWin = 0, count = 0, lowest = 1, lowestName = '';
     for (const [name, g] of Object.entries(others)) {
         if (g.territory === 0 || name === myGangFaction) continue;

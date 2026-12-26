@@ -50,7 +50,7 @@ async function runCmd(ns, code) {
 export async function main(ns) {
     ns.disableLog('ALL');
     const uiScript = ns.getScriptName().replace(/dashboard-gangs\.js$/, 'dashboard.js');
-    const singPort = ns.getPortHandle(SING_PORT);
+    const singPort = ns.port.getHandle(SING_PORT);
 
     ns.atExit(() => ns.write(GANGS_FILE, '', 'w'));
 
@@ -67,7 +67,7 @@ export async function main(ns) {
 
         // Handle the ascend button command via a temp script.
         // No ns.gang.* call appears in this file directly.
-        while (!singPort.empty()) {
+        while (!singPort.isEmpty()) {
             const raw = singPort.read();
             try {
                 const cmd = JSON.parse(raw);

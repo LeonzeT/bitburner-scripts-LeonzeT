@@ -130,8 +130,8 @@ export async function main(ns) {
         } catch {}
 
         // Process commands from port 18
-        const cmdPort = ns.getPortHandle(SING_PORT);
-        while (!cmdPort.empty()) {
+        const cmdPort = ns.port.getHandle(SING_PORT);
+        while (!cmdPort.isEmpty()) {
             try {
                 const cmd = JSON.parse(cmdPort.read());
                 if (cmd.type === 'setSleeveTask') {

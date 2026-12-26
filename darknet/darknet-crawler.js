@@ -82,7 +82,7 @@ export async function main(ns) {
     };
 
     // Drain stale port data
-    while (ns.peek(PORT) !== "NULL PORT DATA") ns.readPort(PORT);
+    while (ns.port.peek(PORT) !== "NULL PORT DATA") ns.port.read(PORT);
 
     logT(`Darknet crawler started (max-depth=${maxDepth})`);
     savePasswords();
@@ -90,8 +90,8 @@ export async function main(ns) {
 
     do {
         // Read all port messages
-        while (ns.peek(PORT) !== "NULL PORT DATA") {
-            const raw = ns.readPort(PORT);
+        while (ns.port.peek(PORT) !== "NULL PORT DATA") {
+            const raw = ns.port.read(PORT);
             let msg;
             try { msg = JSON.parse(raw); } catch { continue; }
 

@@ -9,21 +9,8 @@
 /**
  * Format number for both v2.x and v3.x compatibility
  */
-function formatMoney(ns, value, format) {
-  try {
-    return ns.nFormat(value, format);
-  } catch (e) {
-    const units = ['', 'k', 'm', 'b', 't', 'q', 'Q', 's', 'S', 'o', 'n'];
-    let unitIndex = 0;
-    let num = Math.abs(value);
-    while (num >= 1000 && unitIndex < units.length - 1) {
-      num /= 1000;
-      unitIndex++;
-    }
-    const decimals = format.includes('.00') ? 2 : format.includes('.000') ? 3 : 0;
-    const formatted = num.toFixed(decimals) + units[unitIndex];
-    return (value < 0 ? '-$' : '$') + formatted;
-  }
+function formatMoney(ns, value) {
+  return "$" + ns.format.number(value, 2);
 }
 
 /** @param {NS} ns */
@@ -31,7 +18,7 @@ export async function main(ns) {
   ns.disableLog("sleep");
   ns.disableLog("kill");
 
-  const pservs = ns.getPurchasedServers();
+  const pservs = ns.cloud.getServerNames();
   const currentMoney = ns.getPlayer().money;
 
   // Get current RAM size (check first server)
@@ -64,7 +51,7 @@ export async function main(ns) {
     for (const ram of ramOptions) {
       if (ram <= currentRAM) continue; // Skip downgrades and same size
       
-      const cost = ns.getPurchasedServerCost(ram);
+      const cost = ns.cloud.getServerCost(ram);
       const totalCost = cost * pservs.length;
       const canAfford = currentMoney >= totalCost;
       const status = canAfford ? "✓ Can afford" : "✗ Too expensive";
@@ -96,7 +83,7 @@ export async function main(ns) {
   }
 
   // Calculate costs
-  const cost = ns.getPurchasedServerCost(targetRAM);
+  const cost = ns.cloud.getServerCost(targetRAM);
   const totalCost = cost * pservs.length;
 
   ns.tprint(`Upgrading to: ${targetRAM}GB RAM (${targetRAM / currentRAM}x increase)`);
@@ -127,7 +114,7 @@ export async function main(ns) {
       ns.killall(pserv);
       
       // Delete the server
-      const deleted = ns.deleteServer(pserv);
+      const deleted = ns.cloud.deleteServer(pserv);
       if (!deleted) {
         ns.tprint(`✗ Failed to delete ${pserv}`);
         failed++;
@@ -135,7 +122,7 @@ export async function main(ns) {
       }
 
       // Purchase new server with same name
-      const purchased = ns.purchaseServer(pserv, targetRAM);
+      const purchased = ns.cloud.purchaseServer(pserv, targetRAM);
       if (purchased) {
         ns.tprint(`✓ Upgraded ${pserv}: ${currentRAM}GB → ${targetRAM}GB`);
         replaced++;

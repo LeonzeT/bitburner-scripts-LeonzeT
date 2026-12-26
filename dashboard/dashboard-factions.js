@@ -117,7 +117,7 @@ async function runCmd(ns, code, uiScript = '') {
 export async function main(ns) {
     ns.disableLog('ALL');
     const uiScript = ns.getScriptName().replace(/dashboard-factions\.js$/, 'dashboard.js');
-    const cmdPort  = ns.getPortHandle(SING_PORT);
+    const cmdPort  = ns.port.getHandle(SING_PORT);
     writeGatherScript(ns);
 
     ns.atExit(() => ns.write(FACTIONS_FILE, '', 'w'));
@@ -135,7 +135,7 @@ export async function main(ns) {
         } catch {}
 
         // Process commands via temp scripts — singularity calls only cost RAM during exec
-        while (!cmdPort.empty()) {
+        while (!cmdPort.isEmpty()) {
             try {
                 const cmd = JSON.parse(cmdPort.read());
                 switch (cmd.type) {

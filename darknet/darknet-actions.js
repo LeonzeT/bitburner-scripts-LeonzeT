@@ -4,7 +4,7 @@
  * Holds the expensive API calls so darknet-worker.js doesn't pay their static RAM cost:
  *   ns.dnet.openCache      2.0 GB
  *   ns.dnet.phishingAttack 2.0 GB
- *   ns.dnet.packetCapture  6.0 GB
+ *   ns.dnet.heartbleed  6.0 GB
  *   base                   1.6 GB
  *   ─────────────────────────────
  *   Total                 11.6 GB  (only while running, ~seconds per invocation)
@@ -25,7 +25,7 @@ export async function main(ns) {
     const arg2   = ns.args[2] ?? 0;
     const PORT   = 3;
     const myHost = ns.getHostname();
-    const report = (msg) => ns.tryWritePort(PORT, JSON.stringify(msg));
+    const report = (msg) => ns.port.tryWrite(PORT, JSON.stringify(msg));
 
     if (action === "all_caches") {
         // Open every .cache file on this server
@@ -54,12 +54,12 @@ export async function main(ns) {
     }
 
     if (action === "packet") {
-        // packetCapture requires direct connection to target — must be exec'd on adjacent server
+        // heartbleed requires direct connection to target — must be exec'd on adjacent server
         try {
-            const result = await ns.dnet.packetCapture(arg1);
+            const result = await ns.dnet.heartbleed(arg1);
             // Return raw data via port so the cracker (re-exec'd after this) can use it
             report({ t: "packet_result", host: myHost, target: arg1, success: result.success,
-                     data: result.success ? (result.data ?? "") : "" });
+                     data: result.success ? result.logs.join(" ") : "" });
         } catch {
             report({ t: "packet_result", host: myHost, target: arg1, success: false, data: "" });
         }

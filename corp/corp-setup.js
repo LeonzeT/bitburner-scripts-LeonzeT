@@ -1,3 +1,4 @@
+import { setupComplete as isComplete } from "/corp/setup-state.js";
 const SETUP_PHASE_FILE = '/corp-setup-phase.txt';
 const SETUP_DONE_FLAG = '/corp-setup-done.txt';
 const SETUP_ROUTE_FILE = '/corp-setup-route.txt';
@@ -99,7 +100,7 @@ export async function main(ns) {
     const AUTOPILOT_SCRIPT = getAutopilotScript(ns);
 
     function getTargetForPhase(phase, done) {
-        if (done || phase >= 10) return AUTOPILOT_SCRIPT;
+        if (isComplete(phase, done)) return AUTOPILOT_SCRIPT;
         if (phase <= 2) return ROUND1_SCRIPT;
         if (phase <= 3) return ROUND2_BUILDOUT_SCRIPT;
         if (phase <= 4) return ROUND2_WAIT_SCRIPT;
@@ -144,7 +145,7 @@ export async function main(ns) {
             return info;
         }
 
-        if (info.public || done || phase >= 10) {
+        if (info.public || isComplete(phase, done)) {
             info.target = AUTOPILOT_SCRIPT;
             info.reason = info.public ? 'corporation is public' : (done ? 'setup marked done' : `saved phase ${phase} >= 10`);
             return info;

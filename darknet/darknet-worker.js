@@ -23,7 +23,7 @@ export async function main(ns) {
     const doPhish  = flags["phish"];
     const doPacket = flags["packet-capture"];
     const PORT     = 3;
-    const report   = (msg) => ns.tryWritePort(PORT, JSON.stringify(msg));
+    const report   = (msg) => ns.port.tryWrite(PORT, JSON.stringify(msg));
 
     // Open our own caches
     for (const file of ns.ls(myHost, ".cache")) {
@@ -68,10 +68,10 @@ export async function main(ns) {
     for (const host of neighbours) {
         if (!ns.dnet.isDarknetServer(host)) continue;
         let authDetails;
-        try { authDetails = ns.dnet.getServerAuthDetails(host); } catch { continue; }
+        try { authDetails = ns.dnet.getServerDetails(host); } catch { continue; }
         if (!authDetails.isOnline) continue;
 
-        if (authDetails.hasAdminRights) {
+        if (ns.hasRootAccess(host)) {
             if (!authDetails.hasSession && knownPasswords[host] !== undefined) {
                 ns.dnet.connectToSession(host, knownPasswords[host]);
             }
@@ -380,9 +380,9 @@ async function solveAndAuth(ns, host, authDetails, doPacket) {
         case "OpenWebAccessPoint": {
             if (!doPacket) return fail;
             try {
-                const result = await ns.dnet.packetCapture(host);
+                const result = await ns.dnet.heartbleed(host);
                 if (!result.success) return fail;
-                const raw    = result.data ? result.data : "";
+                const raw    = result.logs.join(" ");
                 const tokens = raw.split(/[\s,.:;!?"'()\[\]{}]+/);
                 // Only try tokens that are the right length and not too long
                 const candidates = tokens.filter(function(t) {
@@ -396,7 +396,7 @@ async function solveAndAuth(ns, host, authDetails, doPacket) {
             return fail;
 
         default:
-            ns.tryWritePort(3, JSON.stringify({ t: "failed", host, model: modelId }));
+            ns.port.tryWrite(3, JSON.stringify({ t: "failed", host, model: modelId }));
             return fail;
     }
 }

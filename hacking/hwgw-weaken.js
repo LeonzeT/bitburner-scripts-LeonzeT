@@ -35,7 +35,7 @@ export async function main(ns) {
     // ns.weaken() returns the security decrease applied to the server.
     const securityDecrease = await ns.weaken(target);
 
-    const port = ns.getPortHandle(1);
+    const port = ns.port.getHandle(1);
     // Don't signal the batcher port for prep workers — they use role='PREP'
     // and batchId=-1, which the batcher would count as anomalies.
     if (role !== 'PREP') {

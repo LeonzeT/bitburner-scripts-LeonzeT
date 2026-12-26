@@ -1,10 +1,10 @@
+import { setupComplete as isComplete } from "/corp/setup-state.js";
 /** @param {NS} ns */
 export async function main(ns) {
     ns.disableLog("ALL");
 
     const SETUP_DONE_FLAG = "/corp-setup-done.txt";
     const SETUP_PHASE_FILE = "/corp-setup-phase.txt";
-    const SETUP_COMPLETE_PHASE = 6;
     const CHILD_LAUNCH_BUFFER = 32;
 
     function resolveSiblingPath(key, fallbackFile) {
@@ -22,7 +22,7 @@ export async function main(ns) {
     const AUTOPILOT_SCRIPT = resolveSiblingPath("corp-autopilot", "corp-autopilot.js");
 
     const hasCorp = ns.corporation.hasCorporation();
-    const setupDone = ns.fileExists(SETUP_DONE_FLAG, "home");
+    const setupDone = ns.read(SETUP_DONE_FLAG).trim().toLowerCase() === 'true';
     const setupPhase = Number.parseInt(ns.read(SETUP_PHASE_FILE) || '0', 10) || 0;
 
     function freeHomeRam() {
@@ -39,7 +39,7 @@ export async function main(ns) {
         return !!ns.run(script);
     }
 
-    if (!hasCorp || !setupDone || setupPhase < SETUP_COMPLETE_PHASE) {
+    if (!hasCorp || !isComplete(setupPhase, setupDone)) {
         tryLaunch(SETUP_SCRIPT, CHILD_LAUNCH_BUFFER);
         return;
     }
