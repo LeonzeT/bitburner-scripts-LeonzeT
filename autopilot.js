@@ -1,3 +1,4 @@
+import { NMI, PRIORITY_AUGS, AUG_RESERVE, managedMode, chooseAugGoal, chooseRaid, isManagedFactionWorker, inactiveBladeburner, safeBackgroundWork, readAugReserve } from "./Infil/reputation-policy.js";
 import { candidates as adaptiveCandidates, chooseAdaptivePlan, estimateMarket, sampleIncome } from './Infil/adaptive-policy.js';
 import { LEASE, TELEMETRY, readLease, releaseLease, incompatibleController } from './Infil/ui-lease.js';
 import { chooseBootstrapTarget, bootstrapAllowed, uiConflict } from './Infil/bootstrap-policy.js';
@@ -30,7 +31,8 @@ const argsSchema = [ // The set of all command line arguments
     ['wait-for-4s-threshold', 0.9], // Set to 0 to not reset until we have 4S. If money is above this ratio of the 4S Tix API cost, don't reset until we buy it.
     ['disable-wait-for-4s', false], // If true, will doesn't wait for the 4S Tix API to be acquired under any circumstantes
     ['disable-rush-gangs', false], // Set to true to disable focusing work-for-faction on Karma until gangs are unlocked
-    ['infiltration-mode', 'off'], // off, bootstrap, adaptive (pilot): safe cash raids while player idle
+    ['infiltration-mode', 'off'], // off, bootstrap, reputation (targeted augs), adaptive (targeted + post-NMI idle cash)
+    ['infiltration-priority-augs', PRIORITY_AUGS], // target rep for these joined, currently affordable augmentations after NMI
     ['disable-casino-crimes', false], // Don't start a background crime for casino money.
     ['disable-casino', false], // Set to true to disable running the casino.js script automatically
     ['spend-hashes-on-server-hacking-threshold', 0.1], // Threshold for how good hacking multipliers must be to merit spending hashes for boosting hack income. Set to a large number to disable this entirely.
@@ -101,6 +103,7 @@ export async function main(ns) {
     let wdHack = (/**@returns{null|number}*/() => null)(); // If the WD server is available (i.e. TRP is installed), caches the required hack level
     let seedActive = false, seedRetry = 0, seedInfilAttempted = false, seedInfilPid = 0;
     let adaptiveNextCheck = 0, adaptiveSample = null;
+    let repNextCheck = 0, priorityHoldUntil = 0, priorityGoal = null, priorityHoldStarted = false, managedWorkKey = null;
     let ranCasino = false; // Flag to indicate whether we've stolen 10b from the casino yet
     let reservedPurchase = 0; // The amount of player money that has been reserved to purchase augmentations
     let alreadyJoinedDaedalus = false, autoJoinDaedalusUnavailable = false, reservingMoneyForDaedalus = false, disableStockmasterForDaedalus = false; // Flags to indicate that we should be keeping 100b cash on hand to earn an invite to Daedalus
@@ -286,14 +289,14 @@ export async function main(ns) {
         // Yield without loading other activities or using the stale cash snapshot.
         if (seedInfilPid) {
             if (ns.isRunning(seedInfilPid)) return true;
-            if (options["infiltration-mode"] === "adaptive") {
+            if (managedMode(options["infiltration-mode"])) {
                 releaseLease(ns,seedInfilPid);
                 // Failed/aborted runs must not repeatedly monopolize the UI.
                 // Match telemetry to the exact worker PID, not an earlier raid.
                 let ended=null;
                 try {ended=JSON.parse(ns.read(TELEMETRY));}catch {}
                 if (ended?.pid!==seedInfilPid || ended.completed!==1 || ended.error)
-                    adaptiveNextCheck=Math.max(adaptiveNextCheck,Date.now()+120000);
+                    { adaptiveNextCheck=Math.max(adaptiveNextCheck,Date.now()+120000); repNextCheck=Math.max(repNextCheck,Date.now()+120000); priorityHoldUntil=0; }
             }
             seedInfilPid = 0;
             seedRetry = 0;
@@ -311,7 +314,11 @@ export async function main(ns) {
         catch (error) {
             log_once(ns, 'WARNING: Casino startup deferred. ' + String(error).split('\n')[0]);
         }
-        if (options['infiltration-mode'] === 'adaptive') {
+        if (managedMode(options['infiltration-mode'])) {
+            try { if (await tryPriorityInfiltration(ns,player)) return true; }
+            catch(err) { log_once(ns,'INFO: Augmentation infiltration deferred: '+String(err).split('\n')[0]); }
+        }
+        if (options['infiltration-mode'] === 'adaptive' && !priorityGoal) {
             try { if (await tryAdaptiveInfiltration(ns,player)) return true; }
             catch (err) { log_once(ns,'INFO: Idle infiltration deferred: '+String(err).split('\n')[0]); }
         }
@@ -320,7 +327,7 @@ export async function main(ns) {
         await checkIfBnIsComplete(ns, player);
         await maybeAcceptStaneksGift(ns, player);
         await checkOnRunningScripts(ns, player);
-        await maybeInstallAugmentations(ns, player);
+        if (!managedMode(options["infiltration-mode"]) || Date.now() >= priorityHoldUntil) await maybeInstallAugmentations(ns, player);
         return shouldWeKeepRunning(ns); // Return false to shut down autopilot.js if we installed augs, or don't have enough home RAM
     }
     /** Ram-dodge getting player info.
@@ -1014,7 +1021,7 @@ export async function main(ns) {
             }
             // Prevent daemon from starting "work-for-faction.js" since we now manage that script
             if (seedActive) daemonArgs.push('--initial-study-time', 0);
-            if (options['infiltration-mode'] === 'adaptive') daemonArgs.push('--infiltration-ui-lease');
+            if (managedMode(options['infiltration-mode'])) daemonArgs.push('--infiltration-ui-lease');
             daemonArgs.push('--disable-script', getFilePath(resolveScript('work-for-factions')));
             daemonArgs.push('--disable-script', getFilePath(resolveScript('stockmaster')));
             // When hwgw-manager.js is installed:
@@ -1073,11 +1080,14 @@ export async function main(ns) {
             existingReservedRam < desiredReservedRam ||
             // Special cases: We also must relaunch daemon if it is running with certain flags we wish to remove
             (["--xp-only"].some(arg => !daemonArgs.includes(arg) && existingDaemon.args.includes(arg)))
+        if (!launchDaemon && existingDaemon && !daemonStartTime) daemonStartTime=Date.now();
         if (launchDaemon) {
             if (existingDaemon) {
                 daemonRelaunchMessage ??= `Relaunching daemon.js with new arguments since the current instance doesn't include all the args we want.`;
                 log(ns, daemonRelaunchMessage);
             }
+            if (existingDaemon && managedMode(options['infiltration-mode']) && !existingDaemon.args.includes('--infiltration-ui-lease'))
+                await killScript(ns,resolveScript('daemon'),runningScripts,existingDaemon);
             let daemonPid = launchScriptHelper(ns, resolveScript('daemon'), daemonArgs);
             daemonStartTime = Date.now();
             // Open the tail window if it's the start of a new BN. Especially useful to new players.
@@ -1095,6 +1105,11 @@ export async function main(ns) {
         // Use: run autopilot.js --skip-factions Aevum Sector-12 (etc.)
         // These are added to work-for-factions.js --skip, which prevents joining on invite
         // AND prevents working for them even if already joined.
+        if (managedMode(options['infiltration-mode'])) {
+            workForFactionsArgs.push('--infiltration-managed');
+            if (!installedAugmentations.includes(NMI) && !player.factions.includes('Tian Di Hui') &&
+                !options['skip-factions'].includes('Tian Di Hui')) workForFactionsArgs.push('--first','Tian_Di_Hui');
+        }
         if (options['skip-factions']?.length > 0)
             workForFactionsArgs.push('--skip', ...options['skip-factions']);
         // Relay the options to suppress tail windows and ignore bladeburner
@@ -1112,7 +1127,9 @@ export async function main(ns) {
             rushGang = !options['disable-rush-gangs'] && !playerInGang;
             // Detect if a resolveScript('work-for-factions') instance is running with args that don't match our goal. We aren't too picky,
             // (so the player can run with custom args), but should have --crime-focus if (and only if) we're still working towards a gang.
-            const wrongWork = findScript(resolveScript('work-for-factions'), !rushGang ? s => s.args.includes("--crime-focus") :
+            const wrongWork = findScript(resolveScript('work-for-factions'), s => managedMode(options['infiltration-mode']) &&
+                !s.args.includes('--infiltration-managed') && s.args.every(a=>['--fast-crimes-only','--no-tail-windows','--no-bladeburner-check'].includes(a))) ||
+                findScript(resolveScript('work-for-factions'), !rushGang ? s => s.args.includes("--crime-focus") :
                 s => !rushGangsArgs.every(a => s.args.includes(a))); // Require all rushGangsArgs if we're not in a gang yet.
             // If running with the wrong args, kill it so we can start it with the desired args
             if (wrongWork) await killScript(ns, resolveScript('work-for-factions'), null, wrongWork);
@@ -1505,11 +1522,130 @@ export async function main(ns) {
         return true;
     }
 
+    // One bounded raid per AP pass. Re-read actual reputation and cash before
+    // choosing a subsequent run; never assume a victory was redeemed.
+    async function tryPriorityInfiltration(ns, player) {
+        const now=Date.now();
+        if(now<repNextCheck || !(ranCasino||options['disable-casino']) || !(4 in unlockedSFs) ||
+            resetInfo.currentNode===8 || reservingMoneyForDaedalus || prioritizeHackForWd ||
+            prioritizeHackForDaedalus || ns.getServerMaxRam("home")<32 || readLease(ns,now)) return false;
+        repNextCheck=now+5000;
+        const dict=(method,values)=>getNsDataThroughFile(ns,
+            'Object.fromEntries(ns.args.map(x=>[x,ns.singularity.'+method+'(x)]))','/Temp/infil-priority-'+method+'.txt',values);
+        const owned=await getNsDataThroughFile(ns,'ns.singularity.getOwnedAugmentations(true)','/Temp/infil-priority-owned.txt');
+        if(!Array.isArray(owned))return false;
+        const priority=options['infiltration-priority-augs'].filter(x=>typeof x==='string'&&x!==NMI);
+        const providers=await dict('getAugmentationsFromFaction',player.factions);
+        const names=(installedAugmentations.includes(NMI)?priority:[NMI]).filter(a=>
+            !owned.includes(a)&&Object.values(providers).some(v=>v.includes(a)));
+        let goal=null;
+        if(owned.includes(NMI)&&!installedAugmentations.includes(NMI))goal={action:"install",aug:NMI};
+        else if(names.length) {
+            const prices=await dict('getAugmentationPrice',names), requirements=await dict('getAugmentationRepReq',names),
+                prereqs=await dict('getAugmentationPrereq',names), reps=await dict('getFactionRep',player.factions),
+                workTypes=await dict('getFactionWorkTypes',player.factions);
+            goal=chooseAugGoal({owned,installed:installedAugmentations,providers,priority,prices,requirements,prereqs,reps,
+                workTypes,money:player.money,skip:options['skip-factions'].map(f=>String(f).replaceAll('_',' '))});
+        }
+        priorityGoal=goal;
+        if(goal?.aug===NMI && goal.price>0)ns.write(AUG_RESERVE,JSON.stringify({price:goal.price,pid:ns.pid,until:now+120000}),"w");
+        else ns.write(AUG_RESERVE,"","w");
+        if(!goal){priorityHoldUntil=0;return false;}
+        if(goal.action==="install") {
+            if(await shouldDelayInstall(ns,player,{}))return false;
+            if(7 in unlockedSFs && await getNsDataThroughFile(ns,'ns.bladeburner.inBladeburner()')) {
+                const action=await getNsDataThroughFile(ns,'ns.bladeburner.getCurrentAction()');
+                if(action && /black/i.test(action.type))return false;
+            }
+            const running=await getRunningScripts(ns);
+            if(findScriptHelper('ascend',running))return true;
+            const pid=launchScriptHelper(ns,'ascend.js',['--install-augmentations',true,'--on-reset-script',ns.getScriptName()]);
+            if(pid){log(ns,'INFO: NMI queued; installing immediately with normal ascend workflow.',true);return true;}
+            return false;
+        }
+        if(reservedPurchase || installCountdown>Date.now())return false;
+        const running=await getRunningScripts(ns);
+        const inDivision=(7 in unlockedSFs)?await getNsDataThroughFile(ns,'ns.bladeburner.inBladeburner()'):false;
+        const worker=running.find(isManagedFactionWorker);
+        if(worker?.args.includes("--crime-focus") && goal.aug!==NMI)return false;
+        const inactiveBB=p=>inactiveBladeburner(p,inDivision,player.skills);
+        const blockers=running.filter(p=>!isManagedFactionWorker(p)&&!inactiveBB(p));
+        const mature=daemonStartTime>0 && Date.now()-daemonStartTime>60000;
+        if(incompatibleController(blockers,mature))return false;
+        const work=await getNsDataThroughFile(ns,'ns.singularity.getCurrentWork()','/Temp/infil-priority-work.txt');
+        // If the previous raid left a background crime/faction action in
+        // progress, the AP-owned lease record proves it came from this workflow.
+        const key=w=>w?JSON.stringify([w.type,w.factionName,w.companyName,w.crimeType]):null;
+        const currentManaged=!!worker || (managedWorkKey!==null && key(work)===managedWorkKey);
+        if(!safeBackgroundWork(work,currentManaged,installedAugmentations.includes(NMI)))return false;
+        if(goal.action==="buy") {
+            if(await shouldDelayInstall(ns,player,{}))return false;
+            // Directly buy the critical aug before cheaper augs inflate its price.
+            const bought=await getNsDataThroughFile(ns,'ns.singularity.purchaseAugmentation(ns.args[0],ns.args[1])',
+                '/Temp/infil-priority-purchase.txt',[goal.faction,NMI]);
+            if(bought){
+                log(ns,'SUCCESS: Purchased '+NMI+' from '+goal.faction+'. Installing on next pass.',true);
+                priorityHoldUntil=Date.now()+120000;repNextCheck=0;return true;
+            }
+            return false;
+        }
+        let telemetry=null;
+        try{telemetry=JSON.parse(ns.read(TELEMETRY));}catch{}
+        const market=estimateMarket(telemetry,now,resetInfo.lastAugReset);
+        const plan=chooseRaid({player,goal,marketFloors:market.floors,repMultiplier:bitNodeMults?.InfiltrationRep,
+            moneyMultiplier:bitNodeMults?.InfiltrationMoney});
+        ns.write('/Temp/infiltration-priority.txt',JSON.stringify({time:now,goal,plan}),"w");
+        if(!plan)return false;
+        if(goal.aug===NMI && !priorityHoldStarted){priorityHoldStarted=true;priorityHoldUntil=now+20*60000;}
+        if(plan.action==="wait"){repNextCheck=now+Math.max(5000,Math.ceil(plan.wait*1000));return false;}
+        const file='Infil/direct-infil.js',ram=getScriptRamSafe(file);
+        if(!ram || getFreeHomeRam()<Math.max(ram,helperRam(ns,'singularity.getCurrentWork'),helperRam(ns,'ps')))return false;
+        ns.write(LEASE,JSON.stringify({pid:ns.pid,until:now+120000}),"w");
+        let adopted=false;
+        try{
+            await ns.sleep(250);
+            const current=await getRunningScripts(ns);
+            if(incompatibleController(current.filter(p=>!isManagedFactionWorker(p)&&!inactiveBB(p)),mature))return false;
+            // Pause only our tagged faction worker and an inactive Bladeburner
+            // waiter, not their underlying game work or any hacks/stocks.
+            for(const p of current.filter(p=>isManagedFactionWorker(p)||inactiveBB(p))) {
+                if(!await killScript(ns,p.filename,current,p)&&ns.isRunning(p.pid))return false;
+            }
+            // No pending faction/Bladeburner helper may race the UI after the
+            // controller is stopped. Re-read once the transient children settle.
+            await ns.sleep(400);
+            const again=await getRunningScripts(ns);
+            if(incompatibleController(again,mature))return false;
+            const recheck=await getNsDataThroughFile(ns,'ns.singularity.getCurrentWork()','/Temp/infil-priority-work.txt');
+            if(!safeBackgroundWork(recheck,currentManaged,installedAugmentations.includes(NMI)))return false;
+            if(currentManaged)managedWorkKey=key(recheck);
+            if(plan.city!==player.city) {
+                if(recheck?.type==="COMPANY")return false; // don't move a worker away from its company
+                if(!await getNsDataThroughFile(ns,'ns.singularity.travelToCity(ns.args[0])','/Temp/infil-priority-travel.txt',[plan.city]))return false;
+            }
+            if(getFreeHomeRam()<ram)return false;
+            const minDemand=Math.max(.35,plan.target.optimal.minimumActualDemand-.03);
+            const args=['--bootstrap','--priority','--start','--reward',goal.action==='rep'?'rep':'money',
+                '--company',plan.target.name,'--runs',1,'--min-demand',minDemand,'--wait',75];
+            if(goal.action==='rep')args.push('--faction',goal.faction,'--min-rep',Math.max(1,Math.floor(Math.min(goal.need,plan.expected*.5))));
+            else args.push('--min-cash',Math.max(1,Math.floor(Math.min(goal.price-player.money,plan.expected*.5))));
+            const pid=launchScriptHelper(ns,file,args,false);
+            if(!pid)return false;
+            seedInfilPid=pid;adopted=true;
+            ns.write(LEASE,JSON.stringify({pid,until:Date.now()+120000}),"w");
+            log(ns,'INFO: Infiltrating '+plan.target.name+' for '+goal.aug+' via '+goal.faction+' ('+goal.action+').',true);
+            return true;
+        }finally{
+            if(!adopted)releaseLease(ns,ns.pid);
+            // Ensure the normal controllers get a chance to resume promptly.
+            lastScriptsCheck=0;
+        }
+    }
+
     async function tryAdaptiveInfiltration(ns, player) {
         const now=Date.now();
-        // This is a conservative cash-only idle pilot. It never replaces current
-        // faction/crime/grafting work, skips BN8, and waits for normal startup.
-        if (options['infiltration-mode']!=='adaptive' || now<adaptiveNextCheck || !(ranCasino || options['disable-casino']) ||
+        // Post-NMI cash pilot: preserve background work, defer grafting and BN8.
+        if (options['infiltration-mode']!=='adaptive' || !installedAugmentations.includes(NMI) || now<adaptiveNextCheck || !(ranCasino || options['disable-casino']) ||
             getTimeInAug()<60000 || reservedPurchase || reservingMoneyForDaedalus ||
             installCountdown || prioritizeHackForWd || prioritizeHackForDaedalus ||
             resetInfo.currentNode===8 || !(4 in unlockedSFs) || ns.getServerMaxRam("home")<32) return false;
@@ -1523,7 +1659,7 @@ export async function main(ns) {
         adaptiveSample=measured.sample;
         if (measured.rate===null) return false;
         const idle=await getNsDataThroughFile(ns,'ns.singularity.getCurrentWork()','/Temp/infil-adaptive-work.txt');
-        if (idle!==null) return false;
+        if (!safeBackgroundWork(idle,false,true)) return false;
         let telemetry=null;
         try {telemetry=JSON.parse(ns.read(TELEMETRY));}catch {}
         const market=estimateMarket(telemetry,now,resetInfo.lastAugReset);
@@ -1542,13 +1678,20 @@ export async function main(ns) {
             await ns.sleep(250);
             const running=await getRunningScripts(ns);
             const mature=daemonStartTime>0 && Date.now()-daemonStartTime>60000;
-            if (incompatibleController(running,mature)) return false;
+            const inDivision=(7 in unlockedSFs)?await getNsDataThroughFile(ns,'ns.bladeburner.inBladeburner()'):false;
+            const inactiveBB=p=>inactiveBladeburner(p,inDivision,player.skills);
+            if (incompatibleController(running.filter(p=>!isManagedFactionWorker(p)&&!inactiveBB(p)),mature)) return false;
+            for(const p of running.filter(p=>isManagedFactionWorker(p)||inactiveBB(p))) {
+                if(!await killScript(ns,p.filename,running,p)&&ns.isRunning(p.pid))return false;
+            }
+            await ns.sleep(400);
+            if(incompatibleController(await getRunningScripts(ns),mature))return false;
             if (getFreeHomeRam()<helperRam(ns,'singularity.getCurrentWork')) return false;
             const recheck=await getNsDataThroughFile(ns,'ns.singularity.getCurrentWork()','/Temp/infil-adaptive-work.txt');
-            if (recheck!==null || getFreeHomeRam()<ram) return false;
+            if (!safeBackgroundWork(recheck,false,true) || getFreeHomeRam()<ram) return false;
             const minCash=Math.max(1e6,Math.ceil(measured.rate*.2*plan.target.duration));
             const minDemand=Math.max(.5,plan.target.optimal.minimumActualDemand-.02);
-            const args=['--bootstrap','--start','--reward','money','--company',plan.target.name,
+            const args=['--bootstrap','--priority','--start','--reward','money','--company',plan.target.name,
                 '--runs',1,'--min-cash',minCash,'--min-demand',minDemand,'--wait',70];
             const pid=launchScriptHelper(ns,file,args,false);
             if (!pid) return false;
@@ -1579,7 +1722,7 @@ export async function main(ns) {
         }
         if (player.money < goal) {
             seedRetry = Date.now()+10000;
-            if (['bootstrap','adaptive'].includes(options['infiltration-mode']) && await tryBootstrapInfiltration(ns,player,goal))
+            if (['bootstrap','adaptive','reputation'].includes(options['infiltration-mode']) && await tryBootstrapInfiltration(ns,player,goal))
                 return 'infiltration-attempted';
             seedActive = await earnCasinoSeed(ns,player,goal);
             if (!seedActive) log_once(ns,'INFO: Waiting for '+formatMoney(goal)+' cash for the casino.');
@@ -1612,7 +1755,7 @@ export async function main(ns) {
         // the RAM needed for the casino's initial money-source helper. Casino
         // already knows how to restart Autopilot on completion, so relinquish
         // our memory after a successful launch instead of deadlocking startup.
-        const yieldRam = ['bootstrap','adaptive'].includes(options['infiltration-mode']) &&
+        const yieldRam = ['bootstrap','adaptive','reputation'].includes(options['infiltration-mode']) &&
             getFreeHomeRam() < casinoRam + helperRam(ns,'getMoneySources');
         const pid = launchScriptHelper(ns, 'casino.js', ['--kill-all-scripts', '--on-completion-script', ns.getScriptName()]);
         if (pid) {
@@ -1876,8 +2019,8 @@ export async function main(ns) {
         const minStockPercent = Math.max(0, 0.8 - 0.1 * getTimeInBitnode() / 3.6E6); // Reduce by 10% per hour in the BN
         const reserveCap = 1E12; // As we start start to earn crazy money, we will hit the stock market cap, so cap the maximum reserve
         // Dynamically update reserved cash based on how much money is already converted to stocks.
-        const reserve = corporationBudget(player, stocksValue,
-            Math.min(reserveCap, Math.max(0, player.money * minStockPercent, minStockValue - stocksValue)));
+        const reserve = Math.max(readAugReserve(ns), corporationBudget(player, stocksValue,
+            Math.min(reserveCap, Math.max(0, player.money * minStockPercent, minStockValue - stocksValue))));
         return currentReserve == reserve ? true : ns.write("reserve.txt", reserve, "w"); // Reserve for stocks
         // NOTE: After several iterations, I decided that the above is actually best to keep in all scenarios:
         // - Casino.js ignores the reserve, so the above takes care of ensuring our casino seed money isn't spent

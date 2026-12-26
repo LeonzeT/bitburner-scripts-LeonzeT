@@ -1,3 +1,4 @@
+import { readAugReserve } from "../Infil/reputation-policy.js";
 import {
     freeHomeRam, stockRam, helperRam,
     instanceCount, getConfiguration, getNsDataThroughFile, runCommand, getActiveSourceFiles, tryGetBitNodeMultipliers,
@@ -125,7 +126,7 @@ export async function main(ns) {
         do {
             await ns.sleep(sleepInterval);
             try {
-                const reserve = options['reserve'] != null ? options['reserve'] : Number(ns.read("reserve.txt") || 0);
+                const reserve = Math.max(readAugReserve(ns), options['reserve'] != null ? options['reserve'] : Number(ns.read("reserve.txt") || 0));
                 player = await getPlayerInfo(ns);
                 success = await tryGetStockMarketAccess(ns, player.money - reserve);
             } catch (err) {
@@ -160,7 +161,7 @@ export async function main(ns) {
     let pre4s = true;
     while (true) {
         try {
-            const reserve = options['reserve'] != null ? options['reserve'] : Number(ns.read("reserve.txt") || 0);
+            const reserve = Math.max(readAugReserve(ns), options['reserve'] != null ? options['reserve'] : Number(ns.read("reserve.txt") || 0));
             if (freeHomeRam(ns) + 1e-9 < stockRam(ns)) {
                 await ns.sleep(sleepInterval);
                 continue;

@@ -1,0 +1,67 @@
+// Targeted, opt-in augmentations. No automatic membership changes or donations.
+import { CITY } from "./bootstrap-policy.js";
+import { candidates, chooseAdaptivePlan } from "./adaptive-policy.js";
+export const NMI = "Neuroreceptor Management Implant";
+export const PRIORITY_AUGS = ["CashRoot Starter Kit","BitWire","Synaptic Enhancement Implant",
+    "Neurotrainer I","Neural-Retention Enhancement","Cranial Signal Processors - Gen I","DataJack"];
+export const AUG_RESERVE = "/Temp/infiltration-aug-reserve.txt";
+export const managedMode = mode => mode === "reputation" || mode === "adaptive";
+export function readAugReserve(ns,now=Date.now()) {
+    try {const x=JSON.parse(ns.read(AUG_RESERVE));return x.until>now&&x.until<=now+120000&&
+        Number.isFinite(x.price)&&x.price>0&&ns.isRunning(x.pid)?x.price:0;}catch{return 0;}
+}
+// Only joined providers; work-types excludes the gang, so prefer a normal
+// faction for trading. A gang can still sell an aug if its current rep suffices.
+export function chooseAugGoal({owned,installed,providers,priority,prices,requirements,prereqs,reps,workTypes,money,skip=[]}) {
+    if(!Array.isArray(owned)||!Array.isArray(installed))return null;
+    if(owned.includes(NMI)&&!installed.includes(NMI))return {action:"install",aug:NMI};
+    const names=installed.includes(NMI)?priority:[NMI];
+    for(const aug of names){
+        if(owned.includes(aug)||!Number.isFinite(prices[aug])||prices[aug]<0||
+           !Number.isFinite(requirements[aug])||!Array.isArray(prereqs[aug])||
+           !prereqs[aug].every(p=>owned.includes(p)))continue;
+        const factions=Object.keys(providers).filter(f=>!skip.includes(f)&&providers[f]?.includes(aug)&&
+            Number.isFinite(reps[f]));
+        const eligible=factions.filter(f=>reps[f]>=requirements[aug]||workTypes[f]?.length);
+        if(!eligible.length)continue;
+        eligible.sort((a,b)=>reps[b]-reps[a]);
+        const faction=eligible[0], price=prices[aug], need=Math.max(0,requirements[aug]-reps[faction]);
+        // Other augs are rep targets only, and use the normal purchase/install
+        // planner. Don't hoard cash or farm rep for presently unaffordable extras.
+        if(aug!==NMI && (money<price||need<=0))continue;
+        return {action:need>0?"rep":money>=price?"buy":"money",aug,faction,price,need,
+            required:requirements[aug],rep:reps[faction]};
+    }
+    return null;
+}
+export function chooseRaid({player,goal,marketFloors,repMultiplier,moneyMultiplier}) {
+    if(!goal||!["rep","money"].includes(goal.action))return null;
+    const mode=goal.action==="rep"?"rep":"money";
+    const multiplier=mode==="rep"?repMultiplier:moneyMultiplier;
+    const choices=[];
+    for(const city of Object.keys(CITY)){
+        const travel=city===player.city?0:200000;
+        if(travel && (player.money<1000000||player.money<travel))continue;
+        // Prefer a conservative difficulty margin and keep each run bounded.
+        const targets=candidates({city,skills:player.skills,multiplier,mode,maxFloors:15,navigationSeconds:city===player.city?3:6})
+            .filter(t=>t.difficulty<=3.35);
+        const plan=chooseAdaptivePlan({targets,marketFloors,currentWork:null,mode,idleSeconds:75,minCash:1,
+            remainingReputation:goal.need});
+        if(plan.action==="run"||plan.action==="wait")choices.push({...plan,city,travel});
+    }
+    choices.sort((a,b)=>b.score-a.score || a.travel-b.travel);
+    return choices[0]||null;
+}
+export function isManagedFactionWorker(p) {
+    return /(?:^|\/)work-for-factions\.js$/i.test(p.filename)&&
+        (p.args||[]).includes("--infiltration-managed");
+}
+export function inactiveBladeburner(p, inDivision, skills) {
+    return /(?:^|\/)bladeburner\.js$/i.test(p.filename)&&!inDivision&&
+        ["strength","defense","dexterity","agility"].some(k=>skills?.[k]<100);
+}
+export function safeBackgroundWork(work,ownedWorker,installedNmi) {
+    if(work===null)return true;
+    return !!(ownedWorker && ["FACTION","CRIME","COMPANY"].includes(work?.type) ||
+        installedNmi && ["FACTION","CRIME","COMPANY"].includes(work?.type));
+}

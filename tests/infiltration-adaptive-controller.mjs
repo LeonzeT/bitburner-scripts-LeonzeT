@@ -1,3 +1,4 @@
+import {NMI,managedMode,isManagedFactionWorker,inactiveBladeburner,safeBackgroundWork} from "../Infil/reputation-policy.js";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { candidates as adaptiveCandidates, chooseAdaptivePlan, estimateMarket, sampleIncome } from "../Infil/adaptive-policy.js";
@@ -29,7 +30,7 @@ const ap=readFileSync(new URL("../autopilot.js",import.meta.url),"utf8"),
 const fn=(source,name)=>{const at=source.indexOf('function '+name+'(');assert.ok(at>=0,name);return source.slice(source.lastIndexOf('\n',at)+1,source.indexOf('\n    }',at)+6);};
 function fixture({work=null,afterLeaseWork=work,free=32,homeRam=64,sf=true,running=[],mature=true,node=2,mode="adaptive",
     income=30000,moneyMult=3,reservedPurchase=0,installCountdown=0,prioritizeHackForWd=false,launch=true,
-    telemetry=null}={}) {
+    telemetry=null, nmi=true}={}) {
     let now=time+600000, checks=0, alive=false, launched=0, cash=0, playerReads=0;
     const disk=new Map(),events=[];
     if(telemetry)disk.set(TELEMETRY,JSON.stringify(telemetry));
@@ -37,7 +38,7 @@ function fixture({work=null,afterLeaseWork=work,free=32,homeRam=64,sf=true,runni
     const ns={pid:4,getServerMaxRam:()=>homeRam,read:f=>disk.get(f)||"",
         write:(f,v)=>disk.set(f,v),sleep:async n=>{now+=n;},isRunning:p=>p===4||p===8&&alive};
     const player={city:"Sector-12",money:1e9,skills:{strength:1,defense:1,dexterity:1,agility:1,charisma:1,intelligence:0}};
-    const ctx={ns,player,Date:fakeDate,options:{"infiltration-mode":mode,"disable-casino":false},
+    const ctx={ns,player,Date:fakeDate,NMI,managedMode,isManagedFactionWorker,inactiveBladeburner,safeBackgroundWork,installedAugmentations:nmi?[NMI]:[],tryPriorityInfiltration:()=>false,killScript:()=>false,options:{"infiltration-mode":mode,"disable-casino":false},
         resetInfo:{currentNode:node,lastAugReset:0},bitNodeMults:{InfiltrationMoney:moneyMult},unlockedSFs:sf?{4:3}:{},
         reservedPurchase,reservingMoneyForDaedalus:false,installCountdown,prioritizeHackForWd,prioritizeHackForDaedalus:false,
         getTimeInAug:()=>now,getScriptRamSafe:()=>1.6,getFreeHomeRam:()=>free,helperRam:()=>2.1,
@@ -50,7 +51,7 @@ function fixture({work=null,afterLeaseWork=work,free=32,homeRam=64,sf=true,runni
         getPlayerInfo:()=>{playerReads++;return player;},updateCachedData:noop,getStocksValue:()=>0,
         maybeDoCasino:noop,manageReservedMoney:noop,checkOnDaedalusStatus:noop,checkIfBnIsComplete:noop,
         maybeAcceptStaneksGift:noop,checkOnRunningScripts:noop,maybeInstallAugmentations:noop,shouldWeKeepRunning:()=>true};
-    const api=new Function(...Object.keys(ctx),'let ranCasino=true,seedInfilPid=0,seedRetry=0,adaptiveNextCheck=0,adaptiveSample=null;'+
+    const api=new Function(...Object.keys(ctx),'let ranCasino=true,seedInfilPid=0,seedRetry=0,adaptiveNextCheck=0,adaptiveSample=null,repNextCheck=0,priorityHoldUntil=0,priorityGoal=null;'+
         fn(ap,"tryAdaptiveInfiltration")+'\n'+fn(ap,"mainLoop")+'\nreturn {attempt:()=>tryAdaptiveInfiltration(ns,player),loop:()=>mainLoop(ns)};')(...Object.values(ctx));
     return {ns,disk,events,api,get launched(){return launched},get playerReads(){return playerReads},
         advance(){now+=31000;cash+=income;},finish(){alive=false;}};
@@ -64,7 +65,7 @@ assert.equal(JSON.parse(f.disk.get(LEASE)).pid,8);
 const playerReads=f.playerReads;await f.api.loop();
 assert.equal(f.playerReads,playerReads); // no work, resetting, or casino while worker alive
 f.finish();await f.api.loop();assert.equal(f.disk.get(LEASE),"");assert.ok(f.playerReads>playerReads);
-for (const options of [{sf:false},{homeRam:8},{node:8,moneyMult:0},{mode:"bootstrap"},{work:{type:"FACTION"}},{afterLeaseWork:{type:"CRIME"}},
+for (const options of [{sf:false},{homeRam:8},{node:8,moneyMult:0},{mode:"bootstrap"},{work:{type:"GRAFTING"}},{afterLeaseWork:{type:"GRAFTING"}},{nmi:false},
     {running:[{filename:"daemon/daemon.js",args:[]}]},{running:[{filename:"daemon/daemon.js",args:["--infiltration-ui-lease"]}],mature:false},
     {running:[{filename:"work-for-factions.js"}]},{running:[{filename:"Tasks/backdoor-all-servers.js"}]},{free:1},{reservedPurchase:1},{installCountdown:1},
     {prioritizeHackForWd:true},{income:1e13},{launch:false},{telemetry:{start:time+600000,demand:0,completed:0}}]){

@@ -137,6 +137,14 @@ export function previewCash(doc) {
     const value=Number(m[1].replace(/,/g,""))*scale;
     return Number.isFinite(value) ? value : null;
 }
+export function previewRep(doc) {
+    const labels=[...doc.querySelectorAll("li")].map(e=>(e.textContent||"").trim());
+    const m=labels.find(t=>/^Reputation:/i.test(t))?.match(/^Reputation:\s*([0-9][0-9,.]*)\s*([kmbtq]?)$/i);
+    if(!m)return null;
+    const scale=({"":1,k:1e3,m:1e6,b:1e9,t:1e12,q:1e15})[m[2].toLowerCase()];
+    const value=Number(m[1].replace(/,/g,""))*scale;
+    return Number.isFinite(value)?value:null;
+}
 export function previewMarket(doc) {
     const labels=[...doc.querySelectorAll("li")].map(e=>(e.textContent||"").trim());
     const m=labels.find(t=>/^Market demand:/i.test(t))?.match(/^Market demand:\s*([0-9][0-9,.]*)\s*%/i);
@@ -159,7 +167,8 @@ function executeClick(button) {
 }
 export async function runSession(doc, options) {
     const {sleep, log, waitMs = 180000, reward = "manual", company = "", autoStart = false,
-        delay = 15, runs = 1, now = Date.now, bootstrap = false, minCash = 0, minDemand = 0, onActive = () => {}, onPreview = () => {}} = options;
+        delay = 15, runs = 1, now = Date.now, bootstrap = false, faction = "", minRep = 0, priority = false, minCash = 0, minDemand = 0, onActive = () => {}, onPreview = () => {}} = options;
+    let victoryAt = null, selectOpened = false;
     let active = null, resultLength = 0, successes = 0, completed = 0, actedAt = now(), findAt = now(),
         stageSeen = null, steps = 0, navigationAt = 0, claimed = false, justCompleted = false;
     while (now() - findAt <= waitMs) {
@@ -179,9 +188,15 @@ export async function runSession(doc, options) {
                 } else if (companyElements.length === 1 && !infiltration) {
                     companyElements[0].click();
                     navigationAt = now() + 1000;
-                } else if (bootstrap && doc.querySelector("#terminal-input") &&
+                } else if (priority && !doc.querySelector('[role="dialog"]') &&
+                    findUniqueButton(doc,t=>t==="Do something else simultaneously")) {
+                    if(!executeClick(findUniqueButton(doc,t=>t==="Do something else simultaneously")))
+                        return {completed,successes,error:"Could not background existing work"};
+                    navigationAt=now()+500;
+                } else if (bootstrap && (priority || doc.querySelector("#terminal-input")) &&
                            !doc.querySelector('[role="dialog"]')) {
                     const city = findUniqueButton(doc,t => t === "City",'button,[role="button"]');
+                    if (!city && priority) {await sleep(100);continue;}
                     if (!city || !executeClick(city))
                         return {completed, successes, error: "Cannot open City from Terminal"};
                     navigationAt = now() + 1000;
@@ -192,7 +207,7 @@ export async function runSession(doc, options) {
         if (company && state.location.name !== company) return {completed, successes, error: "Unexpected company; stopped"};
         if (active !== state) {
             active = state; onActive(state); resultLength = state.results.length; stageSeen = null; steps = 0;
-            findAt = now(); actedAt = now(); claimed = false; justCompleted = false;
+            findAt = now(); actedAt = now(); claimed = false; justCompleted = false; victoryAt=null; selectOpened=false;
             log("Infiltration model found: " + state.location.name);
         }
         if (state.results.length > resultLength) {
@@ -204,11 +219,33 @@ export async function runSession(doc, options) {
             if (state.level !== state.maxLevel || state.results.length < state.maxLevel ||
                 [...state.results].some(c => c !== "✓")) return {completed, successes, error: "Unexpected victory state"};
             if (!claimed) {
-                completed++; log("Infiltration complete: " + state.location.name + " (" + state.maxLevel + " levels)");
-                if (reward === "manual") return {completed, successes};
-                const button = findUniqueButton(doc, t => t.startsWith("Sell for"));
+                if(victoryAt===null) {victoryAt=now();log("Infiltration complete: " + state.location.name + " (" + state.maxLevel + " levels)");}
+                if (reward === "manual") return {completed:completed+1, successes};
+                if(reward==="rep") {
+                    if(now()-victoryAt>6000)return {completed,successes,error:"Could not verify selected faction; claim manually"};
+                    const displays=[...doc.querySelectorAll(".MuiSelect-select,[role=combobox]")];
+                    const unique=[...new Set(displays)];
+                    if(unique.length!==1){await sleep(100);continue;}
+                    const display=unique[0];
+                    if((display.textContent||"").trim()!==faction) {
+                        if(!selectOpened) {
+                            // MUI Select opens on mouseDown, not click.
+                            const prop=Object.keys(display).find(k=>k.startsWith("__reactProps$"));
+                            const handler=prop&&display[prop]?.onMouseDown;
+                            if(typeof handler==="function") handler({button:0,currentTarget:display,target:display,preventDefault(){},stopPropagation(){}});
+                            else display.dispatchEvent(new doc.defaultView.MouseEvent("mousedown",{bubbles:true,button:0}));
+                            selectOpened=true;
+                        } else {
+                            const matches=[...doc.querySelectorAll('[role="option"]')].filter(e=>(e.textContent||"").trim()===faction);
+                            if(matches.length===1)matches[0].click();
+                        }
+                        await sleep(100);continue;
+                    }
+                    if(doc.querySelector('[role="listbox"]')){await sleep(100);continue;}
+                }
+                const button = findUniqueButton(doc, t => reward==="rep"?t.startsWith("Trade for")&&t.endsWith("reputation"):t.startsWith("Sell for"));
                 if (!button || !executeClick(button)) return {completed, successes, error: "Victory reached; claim reward manually"};
-                claimed = true; justCompleted = true; findAt = now(); navigationAt = now() + 800;
+                completed++; claimed = true; justCompleted = true; findAt = now(); navigationAt = now() + 800;
             }
             if (now() - findAt > 5000) return {completed, successes, error: "Could not confirm reward screen closed; stopped"};
             await sleep(50); continue;
@@ -219,11 +256,12 @@ export async function runSession(doc, options) {
                 if (bootstrap) {
                     const cash = previewCash(doc);
                     const demand = previewMarket(doc);
-                    onPreview({cash,demand,floors:state.maxLevel,start:now()});
+                    const rep = previewRep(doc);
+                    onPreview({cash,rep,faction,reward,demand,floors:state.maxLevel,start:now()});
                     if (minDemand>0 && (demand===null || demand<minDemand))
                         return {completed, successes, error: "Current market demand is too low"};
-                    if (cash === null || cash < minCash)
-                        return {completed, successes, error: "Current infiltration reward cannot cover the casino seed"};
+                    if (reward==="rep" ? rep===null || rep<minRep : cash === null || cash < minCash)
+                        return {completed, successes, error: "Current infiltration reward is below the required minimum"};
                 }
                 const button = findUniqueButton(doc, t => t === "Start");
                 if (!button) return {completed, successes, error: "Start not available: difficulty may be impossible"};
@@ -253,13 +291,14 @@ export async function runSession(doc, options) {
     return {completed, successes, error: "Timed out waiting for infiltration"};
 }
 export async function main(ns) {
-    const f = ns.flags([["start", false], ["reward","manual"], ["company",""], ["runs",1], ["delay",15], ["wait",180], ["bootstrap",false], ["min-cash",0], ["min-demand",0], ["help",false]]);
-    if (f.help || f._.length || !["manual","money"].includes(f.reward) ||
+    const f = ns.flags([["start", false], ["reward","manual"], ["faction",""], ["priority",false], ["min-rep",0], ["company",""], ["runs",1], ["delay",15], ["wait",180], ["bootstrap",false], ["min-cash",0], ["min-demand",0], ["help",false]]);
+    if (f.help || f._.length || !["manual","money","rep"].includes(f.reward) || (f.reward==="rep"&&(!f.faction||!f.priority||!f.bootstrap)) ||
         !int(f.runs) || f.runs < 1 || f.runs > 100 || !Number.isFinite(f.delay) || f.delay < 10 || f.delay > 50 ||
         !Number.isFinite(f.wait) || f.wait < 10 || f.wait > 600 ||
         (f.runs > 1 && (!f.company || f.reward !== "money" || !f.start)) ||
-        (f.bootstrap && (!f.company || f.reward !== "money" || !f.start || f.runs !== 1 ||
-            !Number.isFinite(f["min-cash"]) || f["min-cash"] <= 0 || !Number.isFinite(f["min-demand"]) || f["min-demand"]<0 || f["min-demand"]>1))) {
+        (f.bootstrap && (!f.company || !["money","rep"].includes(f.reward) || !f.start || f.runs !== 1 ||
+            (f.reward==="money"&&(!Number.isFinite(f["min-cash"]) || f["min-cash"] <= 0)) ||
+            (f.reward==="rep"&&(!Number.isFinite(f["min-rep"])||f["min-rep"]<=0)) || !Number.isFinite(f["min-demand"]) || f["min-demand"]<0 || f["min-demand"]>1))) {
         ns.tprint("Usage: run Infil/direct-infil.js [--start] [--reward manual|money] [--company NAME --runs N] [--delay 15] [--wait 180] [--bootstrap --min-cash N --min-demand FRACTION]");
         ns.tprint("Visit the company and click Infiltrate Company first, or specify an exact company in your current city.");
         ns.tprint("Multiple runs require --company, --start, and --reward money.");
@@ -284,7 +323,7 @@ export async function main(ns) {
     try {
         const outcome = await runSession(doc, {
             sleep: ms => ns.sleep(ms), log: msg => ns.print(msg), autoStart: f.start,
-            reward: f.reward, company: f.company, runs: f.runs, delay: f.delay, waitMs: f.wait * 1000,
+            reward: f.reward, faction:f.faction, priority:f.priority, minRep:f["min-rep"], company: f.company, runs: f.runs, delay: f.delay, waitMs: f.wait * 1000,
             bootstrap: f.bootstrap, minCash: f["min-cash"], onActive: s => { ownedState = s; },
             minDemand:f["min-demand"], onPreview: p=>{preview=p;},
         });

@@ -1,4 +1,5 @@
 // node tests/early-income.mjs
+import {managedMode,readAugReserve} from "../Infil/reputation-policy.js";
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 const read=p=>readFileSync(new URL('../'+p,import.meta.url),'utf8');
@@ -16,7 +17,7 @@ function boot({money=1000,city='Sector-12',sf=true,free=32,work=null,earned=0,di
         singularity:{getCurrentWork:()=>work,getCrimeChance:n=>chances[['Shoplift','Mug','Deal Drugs','Homicide'].indexOf(n)],
         commitCrime:(crime,focus)=>{assert.equal(focus,false);events.push(crime);work={type:'CRIME',crimeType:crime};return 2000},
         stopAction:()=>{events.push('stop');work=null}}};
-    const ctx={ns,player,events,options:{'disable-casino':disabled},unlockedSFs:sf?{4:3}:{},resetInfo:{currentNode:2},
+    const ctx={ns,player,events,managedMode,readAugReserve,options:{'disable-casino':disabled},unlockedSFs:sf?{4:3}:{},resetInfo:{currentNode:2},
         installedAugmentations:[],reservedPurchase:0,reservingMoneyForDaedalus:false,bitNodeMults:{CrimeMoney:1},
         getPlayerInfo:()=>player,getStocksValue:()=>0,getTimeInAug:()=>1000,getTimeInBitnode:()=>1000,
         getPlayerMoneySources:()=>({sinceInstall:{casino:earned}}),getFreeHomeRam:()=>free,

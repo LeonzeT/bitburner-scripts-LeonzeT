@@ -1,0 +1,62 @@
+# Augmentation-targeted infiltration pilot (Bitburner 3.0.2)
+
+Opt in on a separate experimental branch; stable and bootstrap branches are unchanged.
+Stop the old automation before syncing so already-running scripts don't retain old code.
+Back up your game first; the intended behavior includes normal augmentation resets.
+```
+run sync.js infil-reputation-pilot
+run autopilot.js --infiltration-mode adaptive
+```
+Alternatively use `--infiltration-mode reputation` for augmentation targets and the
+casino seed only, without general post-NMI cash raids. Autopilot persists this
+option through augmentation and BitNode resets. Both modes require SF4 for
+automated reputation scheduling; the original seed mode works without SF4.
+
+## Policy
+- Casino startup still takes precedence.
+- NMI is the first target. Select a joined faction selling it with the lowest
+  remaining reputation and normal work eligibility; gang membership does not
+  hide NMI at other factions. Prioritize Tian Di Hui invites when not yet joined.
+- Select a suitable company across cities, accounting for travel and rate of
+  reputation gain and market demand; confirm actual in-game previews. Maximum
+  15 floors and a conservative modeled difficulty ceiling. Select and verify
+  the exact faction in the victory dropdown. Re-read live reputation after each
+  run. Never assume a payout, buy blindly or join a city faction as a side effect.
+- Protect NMI's live price from discretionary spending; if reputation is
+  sufficient but cash isn't, sell information for money instead. When both
+  conditions are met, purchase NMI directly and launch normal ascend to install,
+  subject to existing reset protections (grafting, Daedalus, near-4S, BN10 etc).
+  Do not simply queue it indefinitely. Other eligible priorities are rep-only
+  and feed the normal purchase/install planner.
+- Default extra targets: CashRoot Starter Kit, BitWire, Synaptic Enhancement
+  Implant, Neurotrainer I, Neural-Retention Enhancement, Cranial Signal
+  Processors - Gen I, DataJack. Only target joined providers with all prerequisites
+  and present affordability. Set `--infiltration-priority-augs` to configure the
+  list; owned and already-rep-qualified targets are skipped.
+- General adaptive cash raids are disabled until NMI is actually installed.
+  Tagged faction management is briefly paused, while existing faction/crime/
+  company work continues in the background. Hacking, HWGW, stock trading and
+  gangs are not killed for raids. A not-yet-joined Bladeburner waiter may be
+  briefly paused; active Bladeburner, grafting, custom faction controllers and
+  conflicting UI operations defer. BN8 remains excluded. Normal ascend, as
+  before, stops scripts and liquidates stocks at a reset.
+- After gang membership, managed faction worker no longer endlessly commits
+  Homicide only to idle; explicit requirements and gang-rush crimes are retained.
+- Read `/Temp/infiltration-priority.txt` for the chosen goal and company,
+  `/Temp/infiltration-last.json` for the actual last worker result, and
+  `log.autopilot.txt` for resets. Failed raids back off for two minutes;
+  a successful NMI pursuit delays an ordinary reset for at most 20 minutes.
+
+## Verification
+```
+node tests/infiltration-reputation.mjs
+node tests/infiltration-bootstrap.mjs
+node tests/infiltration-adaptive-controller.mjs
+node tests/infiltration-adaptive-sim.mjs
+node tests/early-income.mjs
+node tests/direct-infil-model.test.mjs
+```
+Controller paths are tested with mock Singularity APIs, including an
+anonymized BN2-like snapshot and exact simulated voucher redemption. Game
+model tests exercise eight official 3.0.2 game classes (6400 trials). These
+are not a complete live SF4 installation/ascension test.

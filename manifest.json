@@ -1,10 +1,11 @@
 {
   "Infil/adaptive-policy.js": "1482286ea3371953b569f8040525778c89bfaf0648223d9e1a213a31f4bc7bfe",
   "Infil/autoinfil.js": "be260958a708345a7c7cc6f1ba382a8a9a94674c75886956b46edf8acea54d3d",
-  "Infil/bootstrap-policy.js": "9d5db08d4763a87d4c8762b971be516a4fe79232da59a555195f4cc4f48f7402",
-  "Infil/direct-infil.js": "27fe8f18a1ecc8c4f3314890ef3970126014e43bcffe7d285e7f99748a70603c",
+  "Infil/bootstrap-policy.js": "7f18b60e207d7501218341c21df79838ddee70811279a300ca70c58834be0677",
+  "Infil/direct-infil.js": "293929ffd3d444ec6882ca872909d8ceb8c1523e0e075e6eea9df46955973f1d",
   "Infil/infil-nav.js": "27711eeae948991508046456e13f1c0bda798ffe649949dedb694d28328f6f9f",
   "Infil/infiltrator.js": "6c61d1abc3f4d579784a239980568d23b662bbe28b68f2f071a4341f10609a27",
+  "Infil/reputation-policy.js": "86942972b84188a0035aee7b165802822b0802fc980b14caa791134984458ebd",
   "Infil/ui-lease.js": "81a5e75a4da3b14b7d339b112b3d967414486bfc7e7f1aa775d08d932076721d",
   "Remote/grow-target.js": "34699ba7548699bdfe6f8176eac613938d96ff21fad70cc726d8882f0180e704",
   "Remote/hack-target.js": "0be8f3d20ac86f9ee6ec2255bf8967206b94d7ff6c98011096a90bb697766cd6",
@@ -29,7 +30,7 @@
   "analysis/profit-scan.js": "c83332b6bfbf72915060b1e4f2a33a36d77ca61d62104a060dc495a702fa15a4",
   "analyze-hack.js": "37c81eb7b03348caf35ddf31f1d2f41e1eb28fdb1eadb1de063f249d18b1804f",
   "ascend.js": "19642df01fc9f5c2080e97e375fb43b5a9b7f33260e2379c2fa598f703053496",
-  "autopilot.js": "9c6ce5e00557586e4afba085c6286d09d84894f50ebb32f8b1c7d200790900a9",
+  "autopilot.js": "2cc1d435e4119dc46c27785db7f30b6a51b37c9b84932164426c9de4a794b30f",
   "bitburner-update.js": "cad42c96d11f5211351f5cbba98720911f8156dec5c9090377345d8a351aa972",
   "bladeburner/bladeburner.js": "9160205836e00cc4c4090d270896c95c15a89b69ed2190fc3b81465db0a3e8cc",
   "casino.js": "43216151aaecd6c2fab45fa1c149755bc98428129b7b33761214ec95288f4077",
@@ -117,7 +118,7 @@
   "stocks/close-all-stock.js": "dfb99fa3f81db86119909bf0a72dec4340c7bf1c68fdd1aeeac849a0e1261be4",
   "stocks/stock-info.js": "51eaed797ce8ab83dcf4bf6da373b039c47561f262bd1cd6d8e6410fdf178031",
   "stocks/stock-monitor.js": "4bee28b4940206abed743d931719fdfc2004a726f4490184e6cc6d5f536e4b05",
-  "stocks/stockmaster.js": "77536a91da04d92c892d4e0e11bc7d00114763d42851184d3d37220c36f3fd4c",
+  "stocks/stockmaster.js": "9e983700d3a227bb1eb85876ed734bbab6bdb7574446f0c493a166e3da7066d6",
   "sync.js": "e1d5cac9b2b247031043560ba0f3cd47bb2757c33ab67592f8a14a4d444b566a",
   "template.js": "f98e7f1d9f7d26b8ec23b6e39d5d36337d13f1ab530654ce2d4e096315cbc823",
   "test.js": "50c1d06199c9057bf39aaed7c48a23b16801137eca40ee3df38b07c1ddf4005d",
@@ -126,5 +127,5 @@
   "utils/list-pservs.js": "56fce8eb65605731370c7faa090bd12cee1e474319478256d48616e2135baf84",
   "utils/server-info.js": "98c6b4d94e42fb9f21048bae18049908f6539bbe8b748868c9fe78e8dd312324",
   "utils/share-ram.js": "915903bac57e641cb328347ff28f3c8152fc0ea19cf343785a9bc0440ebff026",
-  "work-for-factions.js": "107ecf99be1beea944c54814b928dd76363c03fdd4434be1383d8e1ed7274e1c"
+  "work-for-factions.js": "0a4ecdba519de2fae95d3c77ed21beeeb66322ba7066084479b610f60d2701e2"
 }

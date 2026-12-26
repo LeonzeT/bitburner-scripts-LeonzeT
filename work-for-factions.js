@@ -24,6 +24,7 @@ const argsSchema = [
     ['prioritize-invites', false], // Prioritize working for as many invites as is practical before starting to grind for faction reputation
     ['get-invited-to-every-faction', false], // You want to be in every faction? You got it!
     ['karma-threshold-for-gang-invites', -40000], // Prioritize working for gang invites once we have this much negative Karma
+    ['infiltration-managed', false], // Autopilot may briefly pause this worker for an augmentation raid
     ['disable-treating-gang-as-sole-provider-of-its-augs', false], // Set to true if you still want to grind for rep with factions that only have augs your gang provides
     ['no-bladeburner-check', false], // By default, will avoid working if bladeburner is active and "The Blade's Simulacrum" isn't installed
 ];
@@ -261,7 +262,7 @@ async function loadStartupData(ns) {
         const gangAugs = dictFactionAugs[playerGang] ?? [];
         ns.print(`Your gang ${playerGang} provides easy access to ${gangAugs.length} augs. Ignoring these augs from the original factions that provide them.`);
         for (const faction of allKnownFactions.filter(f => f != playerGang))
-            dictFactionAugs[faction] = (dictFactionAugs[faction] ?? []).filter(a => !gangAugs.includes(a));
+            dictFactionAugs[faction] = (dictFactionAugs[faction] ?? []).filter(a => !gangAugs.includes(a) || (options['infiltration-managed'] && a === "Neuroreceptor Management Implant"));
     }
 
     mostExpensiveAugByFaction = Object.fromEntries(allKnownFactions.map(f => [f,
@@ -490,7 +491,7 @@ async function mainLoop(ns) {
             `with highest-favor faction: ${mostFavorFaction} (${(dictFactionFavors[mostFavorFaction] || 0).toFixed(2)} favor)`);
         foundWork = await workForSingleFaction(ns, mostFavorFaction, false, false, targetRep);
     }
-    if (!foundWork && !options['no-crime']) { // Otherwise, kill some time by doing crimes for a little while
+    if (!foundWork && !options['no-crime'] && !(options['infiltration-managed'] && playerGang && !options['crime-focus'])) { // Otherwise, kill some time by doing crimes for a little while
         // Skip idle crime if bladeburner is active and needs focus — let it run instead
         playerInBladeburner = playerInBladeburner || (!hasSimulacrum && !options['no-bladeburner-check'] &&
             await getNsDataThroughFile(ns, 'ns.bladeburner.inBladeburner()'));

@@ -1,3 +1,4 @@
+import {managedMode,readAugReserve} from "../Infil/reputation-policy.js";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { chooseBootstrapTarget, bootstrapAllowed, uiConflict, cashAtFullDemand } from "../Infil/bootstrap-policy.js";
@@ -47,7 +48,7 @@ function boot({mode="bootstrap",money=1000,city="Sector-12",sf=false,free=32,wor
     const ctx={ns,player:p,events,options:{"infiltration-mode":mode,"disable-casino":disabled},unlockedSFs:sf?{4:3}:{},
         resetInfo:{currentNode:node},installedAugmentations:[],reservedPurchase,reservingMoneyForDaedalus:false,
         bitNodeMults:{InfiltrationMoney:mult,CrimeMoney:1},
-        chooseBootstrapTarget, bootstrapAllowed, uiConflict,
+        chooseBootstrapTarget, bootstrapAllowed, uiConflict,managedMode,readAugReserve,
         getPlayerInfo:()=>p, getStocksValue:()=>0,getTimeInAug:()=>elapsed,getTimeInBitnode:()=>elapsed,
         getPlayerMoneySources:()=>({sinceInstall:{casino:0}}),getFreeHomeRam:()=>free,
         helperRam:(ns,...f)=>1.6+f.reduce((n,k)=>n+(k.endsWith("getCurrentWork")?.5:1),0),
@@ -60,7 +61,7 @@ function boot({mode="bootstrap",money=1000,city="Sector-12",sf=false,free=32,wor
         checkOnDaedalusStatus:noop,checkIfBnIsComplete:noop,maybeAcceptStaneksGift:noop,maybeInstallAugmentations:()=>events.push("install"),
         log:noop,log_once:(ns,s)=>{if(s.includes("deferred"))throw Error(s)},formatMoney:String,updateCachedData:noop,
         corporationBudget:(p,s,f)=>f,shouldWeKeepRunning:()=>true};
-    const step=new Function(...Object.keys(ctx),'"use strict";let ranCasino=false,seedActive=false,seedRetry=0,seedInfilAttempted=false,seedInfilPid=0;'+
+    const step=new Function(...Object.keys(ctx),'"use strict";let ranCasino=false,seedActive=false,seedRetry=0,seedInfilAttempted=false,seedInfilPid=0,priorityHoldUntil=0;'+
         ["mainLoop","earnCasinoSeed","tryBootstrapInfiltration","maybeDoCasino","manageReservedMoney"].map(fn).join("\n")+
         ';return async()=>{seedRetry=0;return await mainLoop(ns)}')(...Object.values(ctx));
     return {player:p,events,step,finish(){alive=false;p.money=outcome},externalCash(){p.money=500000;}};
@@ -107,5 +108,5 @@ const doc={querySelector(q){return q==="#terminal-input"&&page==="terminal"?{}:n
     return [];
 }};
 const out=await runSession(doc,{sleep:async n=>{now+=n},now:()=>now,log:()=>{},bootstrap:true,company:"Joe's Guns",minCash:299000,autoStart:true,reward:"money"});
-assert.equal(page,"intro");assert.equal(clicks,0);assert.ok(out.error.includes("cannot cover"));
+assert.equal(page,"intro");assert.equal(clicks,0);assert.ok(out.error.includes("below the required minimum"));
 console.log("Infiltration seed decision, navigation, cash preview, PID exclusion and casino handoff checks passed");
