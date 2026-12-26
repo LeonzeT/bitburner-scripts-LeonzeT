@@ -422,6 +422,10 @@ export async function main(ns) {
         // These scripts are spawned periodically (at some interval) to do their checks, with an optional condition that limits when they should be spawned
         // Note: Periodic script are generally run every 30 seconds, but intervals are spaced out to ensure they aren't all bursting into temporary RAM at the same time.
         periodicScripts = [
+            {   // Spend about 50% of un-reserved cash on home RAM upgrades (permanent) when they become available
+                interval: 30000, name: "/Tasks/ram-manager.js", args: () => ['--budget', 0.5, '--reserve', reservedMoney(ns)],
+                shouldRun: () => 4 in dictSourceFiles && shouldImproveHacking() // Only trigger if hack income is important
+            },
             // Buy tor as soon as we can if we haven't already, and all the port crackers
             { interval: 25000, name: "/Tasks/tor-manager.js", shouldRun: () => 4 in dictSourceFiles && !allHostNames.includes("darkweb") },
             { interval: 26000, name: "/Tasks/program-manager.js",
@@ -436,10 +440,6 @@ export async function main(ns) {
             { interval: 28500, name: "hacknet-upgrade-manager.js", shouldRun: shouldUpgradeHacknet, args: () => ["-c", "--max-payoff-time", "8h", "--max-spend", getPlayerMoney(ns) * 0.01] },
             // Buy upgrades regardless of payoff if they cost less than 0.1% of our money
             { interval: 29000, name: "hacknet-upgrade-manager.js", shouldRun: shouldUpgradeHacknet, args: () => ["-c", "--max-payoff-time", "1E100h", "--max-spend", getPlayerMoney(ns) * 0.001] },
-            {   // Spend about 50% of un-reserved cash on home RAM upgrades (permanent) when they become available
-                interval: 30000, name: "/Tasks/ram-manager.js", args: () => ['--budget', 0.5, '--reserve', reservedMoney(ns)],
-                shouldRun: () => 4 in dictSourceFiles && shouldImproveHacking() // Only trigger if hack income is important
-            },
             {   // Periodically check for new faction invites and join if deemed useful to be in that faction. Also determines how many augs we could afford if we installed right now
                 interval: 31000, name: "faction-manager.js", args: ['--verbose', 'false'],
                 // Don't start auto-joining factions until we're holding 1 billion (so coding contracts returning money is probably less critical) or we've joined one already
@@ -656,6 +656,15 @@ export async function main(ns) {
         if (runningOnServer != null) { // Ensure the script isn't already running
             if (verbose) log(ns, `INFO: Tool ${tool.name} is already running on server ${runningOnServer} as pid ${runningPid}.`);
             return true;
+        }
+        // The home upgrader includes both Singularity calls in its measured RAM.
+        // Skip a crowded pass without starting a retry loop or touching other jobs.
+        if (tool.name.endsWith('Tasks/ram-manager.js')) {
+            const free = homeServer.ramAvailable(true);
+            if (!fitsHome(free, tool.cost, 0)) {
+                ns.print(`Home RAM upgrade deferred. Need ${tool.cost.toFixed(2)} GB, ${free.toFixed(2)} GB free.`);
+                return false;
+            }
         }
         // Reserve room for the child process, not just its persistent controller.
         const scratch = tool.name === resolveScript('work-for-factions') ? factionRam(ns)

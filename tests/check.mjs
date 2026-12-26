@@ -273,3 +273,22 @@ const xp={...sim,args:['n00dles'],read:f=>xpFiles.get(f)??'',write:(f,v)=>xpFile
 await assert.rejects((await load('hacking/xp-grind.js')).main(xp),e=>e===end);
 assert.deepEqual(xpRuns,['d0','d1']);
 console.log('XP grind added the new server without replacing the existing worker');
+
+// The home upgrader must complete without starting any temporary process.
+const upgradeTask=await load('Tasks/ram-manager.js');
+async function upgradeScenario(balance,reserve,prices,otherSpend=0) {
+    let ram=32, purchases=0;
+    await upgradeTask.main({...ns,args:[],getScriptName:()=> 'Tasks/ram-manager.js',
+        flags:()=>({budget:0.5,reserve}),toast:noop,run:()=>assert.fail('unexpected temporary script'),
+        getServerMoneyAvailable:()=>balance,getServerMaxRam:()=>ram,
+        singularity:{getUpgradeHomeRamCost:()=>prices[purchases]??Infinity,
+            upgradeHomeRam:()=>{balance-=prices[purchases++];ram*=2;return true}},
+        sleep:async()=>{balance-=otherSpend}});
+    return {ram,purchases,balance};
+}
+assert.deepEqual(await upgradeScenario(1000,0,[100,200,400]),{ram:128,purchases:2,balance:700});
+assert.equal((await upgradeScenario(1000,950,[100])).purchases,0);
+assert.equal((await upgradeScenario(1000,500,[100,200],250)).purchases,1);
+assert.equal(helpers.fitsHome(4.55,6.25,0),false);
+assert.equal(helpers.fitsHome(6.25,6.25,0),true);
+console.log('Home RAM upgrades passed with no helper launches, including budget and reserve checks');
