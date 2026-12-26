@@ -23,7 +23,7 @@ export function incompatibleController(running,daemonMature) {
     return running.some(p=>{
         const file=String(p.filename||"").split("/").pop();
         if(/^daemon(?:\.js)?$/i.test(file)) return !(daemonMature && (p.args||[]).includes("--infiltration-ui-lease"));
-        return sensitiveScript(file);
+        return sensitiveScript(p.filename);
     });
 }
 

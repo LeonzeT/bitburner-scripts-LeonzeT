@@ -334,6 +334,12 @@ export async function main(ns) {
                     autoRaid.reward==="rep"&&(ended?.faction!==autoRaid.faction||!(ended.rep>0))||
                     autoRaid.reward==="money"&&!(ended?.cash>0));
                 const raidSucceeded=ended?.pid===seedInfilPid&&ended.completed===1&&!ended.error&&!raidMismatch;
+                if(autoRaid?.cashFallback){
+                    let prior={};try{prior=JSON.parse(ns.read("/Temp/infiltration-adaptive.txt"))||{};}catch{}
+                    ns.write("/Temp/infiltration-adaptive.txt",JSON.stringify({...prior,time:Date.now(),pid:seedInfilPid,
+                        reason:raidSucceeded?"cash raid completed":"cash raid did not complete",
+                        result:ended?.pid===seedInfilPid?ended:null}),"w");
+                }
                 // Keep our work active across the short gap to the next raid;
                 // it may finish a crime or earn rep while the UI is free.
                 if(backgroundRecord(ns)&&!retainRaidBackground(ns,seedInfilPid,resetInfo.lastAugReset,raidSucceeded,Date.now())){
@@ -1819,7 +1825,7 @@ export async function main(ns) {
         if(trainingPlan&&decision.action!=="ready")return wait("measured ongoing training is faster than immediate raid");
         if(decision.action==="ready")return wait("forecast batch already affordable; waiting for normal purchase planner");
         if(decision.action==="wait")return wait(decision.reason??"passive income or market recovery is faster",
-            decision.reason==="no reachable worthwhile batch from joined factions"&&!rejected.length);
+            decision.reason==="no reachable worthwhile batch from joined factions");
         const records=decision.batch.records;
         const aug=(decision.mode==="rep"?records.filter(a=>a.faction===decision.faction).sort((a,b)=>b.required-a.required)[0]:records[0]);
         return {goal:{action:decision.mode,aug:aug.name,faction:decision.faction??aug.faction,need:decision.deficit,
@@ -2127,56 +2133,99 @@ export async function main(ns) {
 
     async function tryAdaptiveInfiltration(ns, player) {
         const now=Date.now();
+        if(now<adaptiveNextCheck)return false;
+        const trace={city:player.city,rate:null,market:null,plan:null,cashFallback:priorityCashFallback};
+        const status=(reason,detail={})=>{
+            ns.write('/Temp/infiltration-adaptive.txt',JSON.stringify({time:Date.now(),...trace,reason,nextCheck:adaptiveNextCheck,...detail}),"w");
+            log_once(ns,'INFO: Cash infiltration: '+reason);
+            return false;
+        };
         // Post-NMI cash pilot: preserve background work, defer grafting and BN8.
-        if (options['infiltration-mode']!=='adaptive' || !installedAugmentations.includes(NMI) || now<adaptiveNextCheck || !(ranCasino || options['disable-casino']) ||
-            getTimeInAug()<60000 || reservedPurchase || reservingMoneyForDaedalus ||
-            installCountdown || prioritizeHackForWd || prioritizeHackForDaedalus ||
-            resetInfo.currentNode===8 || !(4 in unlockedSFs) || ns.getServerMaxRam("home")<32) return false;
+        const gate=options['infiltration-mode']!=='adaptive'?"adaptive mode disabled":!installedAugmentations.includes(NMI)?"NMI not installed":
+            !(ranCasino||options['disable-casino'])?"casino bootstrap not finished":getTimeInAug()<60000?"augmentation startup cooldown":
+            reservedPurchase||installCountdown?"augmentation installation reserved":reservingMoneyForDaedalus||prioritizeHackForWd||prioritizeHackForDaedalus?
+            "Daedalus or world daemon priority":resetInfo.currentNode===8?"BitNode 8 excluded":!(4 in unlockedSFs)?"Singularity unavailable":
+            ns.getServerMaxRam("home")<32?"home RAM below 32GB":null;
         adaptiveNextCheck=now+30000; // bounded polling; always give other controllers a chance
+        if(gate)return status(gate);
         const mult=bitNodeMults?.InfiltrationMoney;
-        if (!(mult>0)) return false;
+        if (!(mult>0)) return status("infiltration money multiplier unavailable");
         const file='Infil/direct-infil.js', ram=getScriptRamSafe(file);
-        if (!ram || getFreeHomeRam()<Math.max(ram,helperRam(ns,'getMoneySources'),helperRam(ns,'singularity.getCurrentWork'),helperRam(ns,'ps'))) return false;
+        const needed=Math.max(ram,helperRam(ns,'getMoneySources'),helperRam(ns,'singularity.getCurrentWork'),helperRam(ns,'ps'));
+        if(!ram||getFreeHomeRam()<needed)return status("cash worker missing or insufficient free home RAM",{ram,needed,free:getFreeHomeRam()});
         const snap=await getPlayerMoneySources(ns);
         const measured=sampleIncome(adaptiveSample,snap?.sinceInstall,now);
         adaptiveSample=measured.sample;
-        if (measured.rate===null) return false;
+        trace.rate=measured.rate;
+        if(measured.rate===null)return status("collecting passive cash sample");
         const idle=await getNsDataThroughFile(ns,'ns.singularity.getCurrentWork()','/Temp/infil-adaptive-work.txt');
+        trace.work=idle;
         const ownBackground=backgroundHolding(ns,resetInfo.lastAugReset,now)&&sameBackgroundWork(backgroundRecord(ns),idle);
-        if (!safeBackgroundWork(idle,ownBackground,true)) return false;
+        if(!safeBackgroundWork(idle,ownBackground,true))return status("protected or unavailable player work");
         let telemetry=null;
         try {telemetry=JSON.parse(ns.read(TELEMETRY));}catch {}
         const market=estimateMarket(telemetry,now,resetInfo.lastAugReset);
+        trace.market=market;
         const targets=adaptiveCandidates({city:player.city,skills:player.skills,multiplier:mult,maxFloors:now<raidRiskUntil?raidRiskFloors:15})
             .map(t=>({...t,safety:raidSafety(player,t,{damageMultiplier:installedAugmentations.includes("SoA - phyzical WKS harmonizer") ? .5 : 1})}))
             .filter(t=>t.safety.safe)
             .filter(t=>!companyRejected(rejectedInstallCompanies,player.city,t.name,"money",now));
         const plan=chooseAdaptivePlan({targets,marketFloors:market.floors,currentWork:null,
             incomeRate:measured.rate,idleSeconds:45});
-        ns.write('/Temp/infiltration-adaptive.txt',JSON.stringify({time:now,rate:measured.rate,market,plan}),"w");
-        if (plan.action!=='run') return false;
-        if (readLease(ns,Date.now())) return false;
-        // Hold the cooperative reservation before checking the process list.
-        // Our daemon only accepts the reservation if explicitly launched with
-        // its corresponding option; old or unguarded daemons are incompatible.
+        trace.plan=plan;
+        if(plan.action!=='run')return status(plan.action==='wait'?"market recovery cooldown":plan.reason??"no feasible cash raid");
+        const otherLease=readLease(ns,Date.now());
+        if(otherLease)return status("other UI lease active",{lease:otherLease});
+        // Reserve the cooperative UI before allowing periodic jobs to drain.
+        // Previously any read-only faction-manager/backdoor pass immediately
+        // aborted, every 30s, even when the daemon could finish it safely.
         ns.write(LEASE,JSON.stringify({pid:ns.pid,until:Date.now()+120000}),"w");
-        let adopted=false,startedBackground=false;
+        let adopted=false,startedBackground=false,pausedWorker=false;
         try {
             await ns.sleep(250);
-            const running=await getRunningScripts(ns);
+            const first=await getRunningScripts(ns);
             const mature=daemonStartTime>0 && Date.now()-daemonStartTime>60000;
             const inDivision=(7 in unlockedSFs)?await getNsDataThroughFile(ns,'ns.bladeburner.inBladeburner()'):false;
             const inactiveBB=p=>inactiveBladeburner(p,inDivision,player.skills);
-            if (incompatibleController(running.filter(p=>!isManagedFactionWorker(p)&&!inactiveBB(p)),mature)) return false;
-            for(const p of running.filter(p=>isManagedFactionWorker(p)||inactiveBB(p))) {
-                if(!await killScript(ns,p.filename,running,p)&&ns.isRunning(p.pid))return false;
+            if(!Array.isArray(first))return status("process list unavailable after lease");
+            const worker=first.find(isManagedFactionWorker);
+            const initial=classifyRaidBlockers(first.filter(p=>!isManagedFactionWorker(p)&&!inactiveBB(p)),mature);
+            if(initial.hard.length)return status("incompatible UI controller",{blockers:initial.hard});
+            for(const p of first.filter(p=>isManagedFactionWorker(p)||inactiveBB(p))) {
+                if(!await killScript(ns,p.filename,first,p)&&ns.isRunning(p.pid))return status("managed UI controller could not pause",{blockers:[p.filename]});
+                pausedWorker=true;
             }
+            // Let already-running cooperative work finish under our lease
+            // rather than killing it. The daemon can't start new UI-sensitive
+            // jobs during this short, bounded drain. Hard controllers are
+            // never interrupted and a long-running backdoor keeps priority.
+            const drainUntil=Date.now()+10000;
             await ns.sleep(400);
-            if(incompatibleController(await getRunningScripts(ns),mature))return false;
-            if (getFreeHomeRam()<helperRam(ns,'singularity.getCurrentWork')) return false;
+            while(true){
+                if(readLease(ns,Date.now())?.pid!==ns.pid)return status("UI lease lost while draining");
+                const running=await getRunningScripts(ns);
+                const conflicts=classifyRaidBlockers(running,mature);
+                if(conflicts.hard.length)return status("incompatible UI controller after lease",{blockers:conflicts.hard});
+                if(!conflicts.soft.length)break;
+                if(Date.now()>=drainUntil){
+                    adaptiveNextCheck=Date.now()+10000;
+                    return status("waiting for periodic UI controllers to finish",{blockers:conflicts.soft});
+                }
+                await ns.sleep(250);
+            }
+            if(getFreeHomeRam()<helperRam(ns,'singularity.getCurrentWork'))return status("not enough home RAM for work recheck",{free:getFreeHomeRam()});
             const recheck=await getNsDataThroughFile(ns,'ns.singularity.getCurrentWork()','/Temp/infil-adaptive-work.txt');
-            if (!safeBackgroundWork(recheck,ownBackground&&sameBackgroundWork(backgroundRecord(ns),recheck),true) || getFreeHomeRam()<ram) return false;
-            const worker=running.find(isManagedFactionWorker);
+            trace.work=recheck;
+            if(!safeBackgroundWork(recheck,!!worker||ownBackground&&sameBackgroundWork(backgroundRecord(ns),recheck),true))
+                return status("player work changed after lease");
+            if(getFreeHomeRam()<Math.max(ram,helperRam(ns,'getPlayer')))return status("not enough free RAM after lease",{ram,free:getFreeHomeRam()});
+            const livePlayer=await getPlayerInfo(ns);
+            if(livePlayer?.city!==player.city){
+                adaptiveNextCheck=Date.now()+1000;
+                return status("player city changed while preparing cash raid",{currentCity:livePlayer?.city??null});
+            }
+            const liveSafety=raidSafety(livePlayer,plan.target,{damageMultiplier:installedAugmentations.includes("SoA - phyzical WKS harmonizer") ? .5 : 1});
+            if(!liveSafety.safe)return status("cash raid no longer safe after work recheck",{safety:liveSafety});
             forgetChangedBackground(ns,recheck,resetInfo.lastAugReset);
             if(Date.now()>=backgroundRelinquishUntil&&recheck===null&&(!inDivision||installedAugmentations.includes("The Blade's Simulacrum"))){
                 try{startedBackground=!!await beginRaidBackground(ns,{player,goal:null,city:player.city,reset:resetInfo.lastAugReset,duration:plan.target.duration,
@@ -2186,30 +2235,32 @@ export async function main(ns) {
                     chooseWorkType:selectFactionWorkType,hasSF15:(unlockedSFs[15]??0)>=3,log:msg=>log(ns,msg,true)});}
                 catch(err){log_once(ns,"INFO: Could not start optional raid background work: "+String(err).split("\n")[0]);}
             }
-            if(getFreeHomeRam()<ram)return false;
+            if(getFreeHomeRam()<ram)return status("not enough free RAM after background work",{ram,free:getFreeHomeRam()});
             const minCash=Math.max(1e6,Math.ceil(measured.rate*.2*plan.target.duration));
             const minDemand=Math.max(.5,plan.target.optimal.minimumActualDemand-.02);
             const args=['--bootstrap','--priority','--start','--reward','money','--company',plan.target.name,
                 '--runs',1,'--min-cash',minCash,'--min-demand',minDemand,'--wait',70,
                 '--max-final-difficulty',plan.target.safety?.maxFinalDifficulty??3.35];
             const launchLease=readLease(ns,Date.now());
-            if(launchLease?.pid!==ns.pid)return false;
+            if(launchLease?.pid!==ns.pid)return status("UI lease lost before launch");
             const pid=launchScriptHelper(ns,file,args,false);
-            if (!pid) return false;
+            if(!pid)return status("cash worker launch returned zero",{ram,free:getFreeHomeRam()});
             seedInfilPid=pid; adopted=true;
             bindRaidBackground(ns,pid,resetInfo.lastAugReset);
-            adaptiveRaidIntent={city:player.city,company:plan.target.name,reward:"money"};
-            // Transfer lease to the actual worker. If Autopilot is killed while
-            // the worker finishes, daemon still observes the worker's ownership.
+            adaptiveRaidIntent={city:player.city,company:plan.target.name,reward:"money",cashFallback:true};
             ns.write(LEASE,JSON.stringify({pid,until:Date.now()+120000}),"w");
+            status("cash raid launched",{pid});
             log(ns,'INFO: Idle infiltration at '+plan.target.name+' for estimated '+formatMoney(plan.expected)+'.',true);
             return true;
-        } finally {
+        }catch(error){
+            return status("cash infiltration scheduler exception",{error:String(error).split("\n")[0]});
+        }finally{
             if (!adopted) {
                 if(startedBackground)await clearRaidBackground(ns,{reset:resetInfo.lastAugReset,query:getNsDataThroughFile,
                     freeRam:()=>getFreeHomeRam(),requiredRam:helperRam,ownerOnly:true,log:msg=>log(ns,msg,true)});
                 releaseLease(ns,ns.pid);
             }
+            if(pausedWorker)lastScriptsCheck=0;
         }
     }
 

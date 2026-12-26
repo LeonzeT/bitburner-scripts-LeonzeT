@@ -368,3 +368,15 @@ cutoff, AP releases or stops its exact optional raid worker and gives
 installation priority. A short quick-install timer naturally has no raid
 window. Diagnostics: /Temp/infiltration-install-countdown.txt and
 /Temp/infiltration-install-window.txt.
+
+## Idle-cash fallback diagnostics
+/Temp/infiltration-adaptive.txt includes the last plan, measured passive
+income, actual launch/defer reason, exact blocking controllers and confirmed
+worker result (or launch/payout failure). Under a cooperative UI lease the
+cash fallback waits up to ten seconds for already-running periodic readonly
+faction-manager, backdoor, and short-lived work helpers to finish. It does
+not interrupt them or purchase/install, grafting, or unmanaged controllers.
+A longer operation yields and retries; a tagged managed controller is
+paused only after hard conflicts are ruled out, and normal automation can
+resume afterward. A city or safety change while preparing triggers a new
+plan. Rejecting one company does not disable all alternative cash raids.
