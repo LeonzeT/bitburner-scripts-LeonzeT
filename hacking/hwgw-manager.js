@@ -1,4 +1,5 @@
 import { choices, best, allocate, position, usable } from './hwgw-plan.js';
+import { sameScript, runningTargetControllers, reconcileTargetControllers, quiesceTarget, stopTargetWorkers, matchesBatchSettings } from './hwgw-lifecycle.js';
 /**
  * hwgw-manager.js — HWGW Batcher Coordinator
  *
@@ -78,7 +79,7 @@ const BATCHER_WATCHDOG_INTERVAL = 30 * 1000;
 // Paths — resolved from /script-paths.json (0 GB — ns.read only). Falls back to bare filenames.
 const EXEC_HOSTS_FILE = "/Temp/hwgw-exec-hosts.txt";
 const STATUS_FILE = "/Temp/hwgw-status.txt";
-let BATCHER_SCRIPT, PREP_SCRIPT, WORKER_SCRIPTS;
+let MANAGER_SCRIPT, BATCHER_SCRIPT, PREP_SCRIPT, WORKER_SCRIPTS;
 
 // Worker script RAM costs, cached after the first resolveScripts() call.
 // getScriptRam() is called once at startup instead of on every target in
@@ -91,6 +92,7 @@ function resolveScripts(ns) {
         const raw = ns.read('/script-paths.json');
         if (raw && raw !== '') paths = JSON.parse(raw);
     } catch {}
+    MANAGER_SCRIPT = paths['hwgw-manager'] ?? 'hacking/hwgw-manager.js';
     BATCHER_SCRIPT = paths['hwgw-batcher'] ?? "hacking/hwgw-batcher.js";
     PREP_SCRIPT    = paths['hwgw-prep']    ?? "hacking/hwgw-prep.js";
     WORKER_SCRIPTS = [
@@ -154,6 +156,17 @@ export async function main(ns) {
   const logAlways = (msg) => ns.print(msg);
   const logQuiet = (msg) => ns.print(msg);
 
+  // Multiple managers started with different arguments would each claim the
+  // same workers. Keep the existing owner (or earliest live PID if no owner
+  // file exists); newer launches exit before touching claims or children.
+  const ownerFile = '/Temp/hwgw-owner.txt';
+  const managers = ns.ps('home').filter(p => sameScript(p.filename, MANAGER_SCRIPT) && p.pid !== ns.pid);
+  let ownerPid;
+  try { ownerPid = JSON.parse(ns.read(ownerFile) || '{}').pid; } catch {}
+  if (managers.some(p => p.pid === ownerPid || p.pid < ns.pid)) {
+    logAlways('Another HWGW manager is already running. Leaving its pipeline untouched.');
+    return;
+  }
   // ── Read home RAM reserve ─────────────────────────────────────────────────
   // IMPORTANT: reserve.txt stores DOLLAR amounts written by autopilot.js/daemon.js
   // for stockmaster and faction-manager (e.g. $8B augmentation purchase cost).
@@ -168,15 +181,18 @@ export async function main(ns) {
   // The full list is written to a coordination file so daemon.js knows to
   // leave those servers alone for hwgw workers.
   writeTempScripts(ns);
-  const lease = '/Temp/hwgw-owner.txt';
+  const lease = ownerFile;
   const heartbeat = () => ns.write(lease, JSON.stringify({pid: ns.pid, time: Date.now()}), 'w');
-  ns.write(EXEC_HOSTS_FILE, '[]', 'w');
+  // Do not publish an empty claim on restart while healthy children are alive.
+  // Refresh ownership, then replace the claims with the current rooted host set.
   heartbeat();
   ns.atExit(() => {
-    if (JSON.parse(ns.read(lease) || '{}').pid === ns.pid) {
-      ns.write(EXEC_HOSTS_FILE, '[]', 'w');
-      ns.write(lease, '{}', 'w');
-    }
+    try {
+      if (JSON.parse(ns.read(lease) || '{}').pid === ns.pid) {
+        ns.write(EXEC_HOSTS_FILE, '[]', 'w');
+        ns.write(lease, '{}', 'w');
+      }
+    } catch { /* malformed claim, don't overwrite another owner */ }
   });
   await crackAllServers(ns);
   await refreshPurchasedServerCache(ns);
@@ -239,9 +255,46 @@ export async function main(ns) {
   let fleetRevision = ns.read('/Temp/fleet-change.txt');
   let reclaiming = false;
   let targetExecSlices = new Map(); // target → assigned server list
-  let currentTargets = [];
   let lastPositionSnapshot = ''; // JSON of owned positions, for change detection
   const prepPids = new Map(); // target → prep PID (for gate-before-batcher)
+  const paths = {batcher:BATCHER_SCRIPT,prep:PREP_SCRIPT,workers:WORKER_SCRIPTS};
+  const lifecycle = {batchers:activeBatchers,preps:prepPids,quarantined:new Set()};
+  const rootedHosts = () => getAllRootedHosts(ns);
+  const reconcile = (targets,now=Date.now()) =>
+    reconcileTargetControllers(ns,paths,targets,lifecycle,now,rootedHosts,logQuiet);
+  const retire = (target) => {
+    const out = quiesceTarget(ns,paths,target,rootedHosts());
+    activeBatchers.delete(target);
+    prepPids.delete(target);
+    if (out.pending) lifecycle.quarantined.add(target);
+    else lifecycle.quarantined.delete(target);
+    if (out.count) logQuiet(`Stopped ${out.count} HWGW process(es) for retired target "${target}".`);
+  };
+  // Reuse live, non-duplicate children after manager restart rather than
+  // starting a second batcher/prep for the same target. Legacy duplicates
+  // have ambiguous workers; only those affected targets are reset.
+  const startup = reconcile(null);
+  let currentTargets = startup.targets.filter(t=>activeBatchers.has(t)||prepPids.has(t)||lifecycle.quarantined.has(t));
+  // A prior status can identify workers whose controller died before restart.
+  // Never touch workers on a target that still has a live controller.
+  try {
+    const prior = JSON.parse(ns.read(STATUS_FILE) || '{}');
+    for (const t of Array.isArray(prior.targets) ? prior.targets : []) {
+      if (typeof t !== 'string') continue;
+      if (!currentTargets.includes(t)) { retire(t); continue; }
+      // A deliberately changed manager configuration should still apply after
+      // restart. Compare only children provably owned by the previous manager;
+      // otherwise an independent singleton is retained rather than disrupted.
+      const inherited=runningTargetControllers(ns,paths,t).batchers[0];
+      if (inherited && inherited.pid===prior.batchers?.[t]?.pid &&
+          !matchesBatchSettings(inherited.args,{reserveRam,period,delta,
+            hackPercent:hackIncomeViableGlobal?hackPercent:.002})) {
+        retire(t);
+        currentTargets=currentTargets.filter(target=>target!==t);
+        logQuiet(`Restarting old HWGW target "${t}" because manager settings changed.`);
+      }
+    }
+  } catch { /* stale/missing status is safe */ }
   let lastForceTarget = null; // Last value of the force-target file, to detect changes
   plannedSlices = new Map();
 
@@ -251,11 +304,12 @@ export async function main(ns) {
   while (true) {
     heartbeat();
     const now = Date.now();
+    let blocked = reconcile(currentTargets,now).blocked;
 
     // ── Force-target override ─────────────────────────────────────────────
     // Written by the dashboard "Set Target" button via setForceTarget command.
-    // When the value changes, immediately kill the current batcher and relaunch
-    // on the new target — no waiting for the 5-minute TARGET_EVAL_INTERVAL.
+    // When the value changes, retire only nonselected targets and re-evaluate
+    // immediately — no waiting for the 5-minute TARGET_EVAL_INTERVAL.
     // An empty/blank file means "clear override, return to auto-select".
     try {
       const raw = ns.read('/Temp/hwgw-force-target.txt').trim();
@@ -264,19 +318,15 @@ export async function main(ns) {
         lastForceTarget = forceTarget;
         if (forceTarget) {
           logAlways(`Force-target set to "${forceTarget}" — switching immediately.`);
-          // Kill all current batchers, then clear currentTargets so the target
-          // eval block below sees a real change (newTargets=[forceTarget] vs [])
-          // and actually launches the batcher. If we set currentTargets=[forceTarget]
-          // here, the eval block sees no diff and silently does nothing.
+          // Keep the requested target's healthy existing controller, retire
+          // only other selected targets, then immediately re-evaluate slices.
           for (const t of currentTargets)
-            killBatcherForTarget(ns, t, activeBatchers, logQuiet);
-          currentTargets = [];
-          lastTargetEval = 0; // trigger immediate re-eval
+            if (t !== forceTarget) retire(t);
+          currentTargets = currentTargets.filter(t => t === forceTarget);
+          lastTargetEval = 0;
         } else {
           logAlways(`Force-target cleared — returning to auto-select.`);
-          for (const t of currentTargets)
-            killBatcherForTarget(ns, t, activeBatchers, logQuiet);
-          currentTargets = [];
+          // Scoring will retain the same target if it is still optimal.
           lastTargetEval = 0;
         }
       }
@@ -377,11 +427,20 @@ export async function main(ns) {
           logAlways(`Target update: ${currentTargets.join(", ")} → ${newTargets.join(", ")}`);
           for (const oldTarget of currentTargets) {
             if (!newTargets.includes(oldTarget)) {
-              killBatcherForTarget(ns, oldTarget, activeBatchers, logQuiet);
+              retire(oldTarget);
             }
           }
         }
+        const before = currentTargets;
         currentTargets = newTargets;
+        blocked = reconcile(currentTargets,now).blocked;
+        // A newly selected target may have old workers without a controller.
+        // Clear only its pipeline jobs before starting a fresh prep.
+        for (const t of currentTargets) {
+          if (before.includes(t) || activeBatchers.has(t) || prepPids.has(t) || blocked.has(t)) continue;
+          const orphaned = stopTargetWorkers(ns,paths,t,rootedHosts());
+          if (orphaned.pending) { lifecycle.quarantined.add(t); blocked.add(t); }
+        }
 
         // Assign per-target server slices so batchers don't contend for RAM.
         // Must happen before prep launch so prep also uses the correct slice.
@@ -391,13 +450,17 @@ export async function main(ns) {
         // This prevents prep from one target eating into the RAM another
         // batcher needs, which would cause immediate desyncs on that batcher.
         for (const t of currentTargets) {
-          if ((activeBatchers.has(t) && ns.isRunning(activeBatchers.get(t).pid)) || (prepPids.has(t) && ns.isRunning(prepPids.get(t)))) continue;
+          if (blocked.has(t) || activeBatchers.has(t) || prepPids.has(t)) continue;
+          // Recheck actual home processes immediately before exec (including
+          // argument variants and leading slash differences).
+          const existing = runningTargetControllers(ns,paths,t);
+          if (existing.batchers.length || existing.preps.length) continue;
           ns.write(`/Temp/hwgw-prep-${t}.txt`, "", "w");
           const slice = targetExecSlices.get(t) ?? execHosts;
           // Prep reads its per-target slice from /Temp/hwgw-exec-hosts-{target}.txt.
           if (ns.getScriptRam(PREP_SCRIPT, 'home') > ns.getServerMaxRam('home') - ns.getServerUsedRam('home')) continue;
-          const pp = ns.exec(PREP_SCRIPT, "home", 1, t,
-            "--reserve", reserveRam, "--quiet");
+          const pp = ns.exec(PREP_SCRIPT, "home", {threads:1,preventDuplicates:true}, t,
+            "--reserve", reserveRam, "--quiet", "--manager-prep");
           if (pp > 0) {
             logQuiet(`Launched prep for "${t}" on ${slice.length} servers (PID ${pp})`);
             prepPids.set(t, pp); // track for batcher gate
@@ -437,7 +500,9 @@ export async function main(ns) {
     // A batcher that crashes (unhandled exception, killed by user, etc.)
     // won't clean up after itself. We detect this by checking whether its
     // PID is still running, then restart it against the same target.
+    blocked = reconcile(currentTargets,now).blocked;
     for (const target of currentTargets) {
+      if (blocked.has(target)) continue;
       const batcherInfo = activeBatchers.get(target);
 
       if (batcherInfo) {
@@ -462,6 +527,9 @@ export async function main(ns) {
       }
       if (prepPidForTarget) prepPids.delete(target); // prep finished, clear the gate
 
+      // A stale PID map is never authority to launch a duplicate.
+      const existing = runningTargetControllers(ns,paths,target);
+      if (existing.batchers.length || existing.preps.length) continue;
       // Launch a new batcher for this target, using its dedicated server slice
       const targetSlice = targetExecSlices.get(target) ?? execHosts;
       const pid = launchBatcher(ns, target, hackPercent, period, delta,
@@ -521,7 +589,7 @@ function publishSlices(ns, targets) {
 // check free RAM again. Unrelated scripts remain charged against each host.
 function capacity(ns, name) {
   const max = ns.getServerMaxRam(name);
-  const own = ns.ps(name).reduce((sum, p) => sum + (WORKER_SCRIPTS.includes(p.filename)
+  const own = ns.ps(name).reduce((sum, p) => sum + (WORKER_SCRIPTS.some(file=>sameScript(p.filename,file))
     ? p.threads * ns.getScriptRam(p.filename, 'home') : 0), 0);
   return { name, gb: usable(Math.min(max, Math.max(0, max - ns.getServerUsedRam(name) + own)),
     { hack: HACK_RAM, grow: GROW_RAM, weaken: WEAKEN_RAM }) };
@@ -627,7 +695,7 @@ async function selectTargets(ns, maxTargets, minHackChance, minMoney, hackPercen
   }
   const controllerRam = ns.getScriptRam(BATCHER_SCRIPT, 'home');
   if (!(controllerRam > 0)) return [];
-  const existing = ns.ps('home').filter(p => p.filename === BATCHER_SCRIPT).length;
+  const existing = new Set(ns.ps('home').filter(p => sameScript(p.filename,BATCHER_SCRIPT)).map(p=>p.args?.[0])).size;
   const room = ns.getServerMaxRam('home') - ns.getServerUsedRam('home');
   const cap = Math.min(maxTargets > 0 ? maxTargets : 20,
     existing + Math.max(0, Math.floor(room / controllerRam)));
@@ -691,46 +759,7 @@ function launchBatcher(ns, target, hackPercent, period, delta, reserveRam,
   }
 
   if (ns.getScriptRam(BATCHER_SCRIPT, 'home') > ns.getServerMaxRam('home') - ns.getServerUsedRam('home')) return 0;
-  return ns.exec(BATCHER_SCRIPT, "home", 1, ...args);
-}
-
-/**
- * Kill the batcher running against a specific target, and kill all its
- * in-flight workers on purchased servers.
- *
- * @param {NS} ns
- * @param {string} target
- * @param {Map} activeBatchers
- * @param {Function} logFn
- */
-function killBatcherForTarget(ns, target, activeBatchers, logFn) {
-  const info = activeBatchers.get(target);
-  if (info) {
-    ns.kill(info.pid);
-    activeBatchers.delete(target);
-    logFn(`Killed batcher PID ${info.pid} for "${target}"`);
-  }
-
-  // Kill all worker scripts AND prep orchestrators targeting this server.
-  // CRITICAL: hwgw-prep.js runs on home (it's an orchestrator, not a worker).
-  // If we only kill weaken/hack/grow workers but leave the prep script alive,
-  // it will re-deploy new workers on the purchased servers, starving the new
-  // batcher of RAM and preventing it from ever starting.
-  const ALL_TARGET_SCRIPTS = [...WORKER_SCRIPTS, PREP_SCRIPT];
-  let killed = 0;
-  for (const host of getAllRootedHosts(ns)) {
-    for (const proc of ns.ps(host)) {
-      const isTargetScript = ALL_TARGET_SCRIPTS.includes(proc.filename);
-      // Workers store target as args[0]; multi-target prep has target anywhere in args
-      const targetsThisServer = proc.args[0] === target ||
-        (Array.isArray(proc.args) && proc.args.includes(target));
-      if (isTargetScript && targetsThisServer) {
-        ns.kill(proc.pid);
-        killed++;
-      }
-    }
-  }
-  if (killed > 0) logFn(`Killed ${killed} orphaned worker/prep processes for "${target}"`);
+  return ns.exec(BATCHER_SCRIPT, "home", {threads:1,preventDuplicates:true}, ...args);
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

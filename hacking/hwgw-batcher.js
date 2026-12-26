@@ -1,4 +1,5 @@
 import { choices, best, position, usable } from './hwgw-plan.js';
+import { runningTargetControllers, ensureTargetPrepped, stopTargetWorkers } from './hwgw-lifecycle.js';
 /**
  * hwgw-batcher.js — HWGW Batch Orchestrator
  *
@@ -54,7 +55,6 @@ const HACK_SECURITY_PER_THREAD   = 0.002;
 
 // Port numbers — must match the workers
 const WORKER_PORT = 1; // W1, H, W2, G completion reports
-const PREP_PORT   = 2; // Prep done/failed signals
 
 // Home server RAM policy — mirrors hwgw-prep.js.
 // Only pull home into the exec pool when it has >1 TB of RAM installed,
@@ -71,6 +71,7 @@ let SCRIPTS = null;
 // launchWorker() runs 4× per batch scheduled (potentially thousands of times per minute)
 // and calculateBatchParams() runs once per prep cycle. Both use these constants.
 let SCRIPT_RAM = { hack: 0, grow: 0, weaken: 0 };
+let BATCHER_PATH;
 const safeTempTag = (value) => String(value).replace(/[^A-Za-z0-9_-]/g, "_");
 const targetTempFile = (target, name, ext = "js") => `/Temp/hwgw-${name}-${safeTempTag(target)}.${ext}`;
 
@@ -81,6 +82,7 @@ function resolveScripts(ns) {
         const raw = ns.read('/script-paths.json');
         if (raw && raw !== '') paths = JSON.parse(raw);
     } catch {}
+    BATCHER_PATH = paths['hwgw-batcher'] ?? "hacking/hwgw-batcher.js";
     SCRIPTS = {
         weaken: paths['hwgw-weaken'] ?? "hacking/hwgw-weaken.js",
         hack:   paths['hwgw-hack']   ?? "hacking/hwgw-hack.js",
@@ -220,6 +222,15 @@ export async function main(ns) {
         return;
     }
 
+    const lifecyclePaths = {batcher:BATCHER_PATH,prep:SCRIPTS.prep,
+        workers:[SCRIPTS.hack,SCRIPTS.grow,SCRIPTS.weaken]};
+    // Direct launches (including argument variants) cannot start a second
+    // batch loop for a target already owned by an earlier live controller.
+    if (runningTargetControllers(ns,lifecyclePaths,target).batchers.some(p=>p.pid < ns.pid)) {
+        ns.print(`HWGW batcher for "${target}" already running; duplicate exiting.`);
+        return;
+    }
+
     // Home RAM reserve: always use the --reserve flag value (default 32 GB).
     // reserve.txt is NOT used here — it stores DOLLAR amounts for stockmaster,
     // not GB of RAM. hwgw-manager passes --reserve 32 explicitly.
@@ -263,6 +274,12 @@ export async function main(ns) {
     } catch {
         logQuiet(`No exec hosts file found — workers will use all available servers.`);
     }
+    // Remember every slice used this lifetime. After a fleet revision, stale
+    // jobs can still be on old hosts; a recovery must cancel them before prep.
+    const knownHosts = new Set(['home',...(execHosts ?? [])]);
+    const rememberHosts=()=>{ for(const host of execHosts ?? []) knownHosts.add(host); };
+    const stopOldBatches=()=>stopTargetWorkers(ns,lifecyclePaths,target,
+        [...knownHosts].filter(h=>ns.serverExists(h)),'batch');
     ns.disableLog("sleep");
     ns.disableLog("exec");
     ns.disableLog("scp");
@@ -307,6 +324,14 @@ export async function main(ns) {
     // so we keep the fallback path working correctly.
     const hasFormulas = false; // Formulas path removed to save ns.getServer(2GB)+ns.getPlayer(0.5GB)
 
+    // Standalone starts can inherit stale in-flight batch jobs from a prior
+    // crashed controller too. Preserve prep workers, but don't start a second
+    // H/G/W schedule until old batch jobs on our slice are gone.
+    const stale=stopOldBatches();
+    if(stale.pending) {
+        logAlways(`ERROR: Could not stop old batch jobs on "${target}"; refusing to overlap them.`);
+        return;
+    }
     log(`hwgw-batcher starting on target: "${target}"`);
     logQuiet(`  BitNode weaken/thread: ${actualWeakenPerThread.toFixed(4)} | Formulas: ${hasFormulas}`);
     logQuiet(`  Period: ${period}ms | Delta: ${delta}ms | HackPercent: ${(hackPercent*100).toFixed(1)}%`);
@@ -328,7 +353,7 @@ export async function main(ns) {
         // The batch loop assumes the server is at min security + max money.
         // If it isn't, our thread calculations will be wrong and batches
         // will desync immediately. We always verify before batching.
-        const prepped = await ensurePrepped(ns, target, reserveRam, log, logAlways, logQuiet);
+        const prepped = await ensureTargetPrepped(ns, lifecyclePaths, target, reserveRam, log, logAlways, logQuiet);
         if (!prepped) {
             logAlways(`FATAL: Could not prep "${target}". Exiting batcher.`);
             return;
@@ -354,7 +379,7 @@ export async function main(ns) {
         if (!params) {
             try {
                 const updated = JSON.parse(ns.read('/Temp/hwgw-exec-hosts-' + target + '.txt') || 'null');
-                if (Array.isArray(updated)) execHosts = new Set(updated);
+                if (Array.isArray(updated)) { execHosts = new Set(updated); rememberHosts(); }
             } catch { /* retry */ }
             logAlways(`ERROR: Could not calculate batch parameters for "${target}". Skipping.`);
             await ns.sleep(5000);
@@ -504,6 +529,7 @@ export async function main(ns) {
                     if (Array.isArray(hosts)) {
                         if (!execHosts || hosts.length !== execHosts.size || hosts.some(h => !execHosts.has(h))) draining = true;
                         execHosts = new Set(hosts);
+                        rememberHosts();
                     }
                 } catch { /* retain the last complete allocation */ }
                 const workerHosts  = getWorkerHosts(ns, execHosts);
@@ -556,12 +582,18 @@ export async function main(ns) {
         }
         log('Missing worker completions for ' + target + ', re-prepping.');
 
-        // Kill all in-flight workers so they don't land on an unprepped server
-        // and compound the problem. We target scripts by their filename and
-        // the target server argument.
-        killInFlightWorkers(ns, target, logQuiet);
+        // Direct cleanup is authoritative. A failed RAM-heavy temp exec used
+        // to be treated as success, letting stale batches land during prep.
+        let cleanup=stopOldBatches();
+        for(let attempt=0;cleanup.pending && attempt<3;attempt++) {
+            await ns.sleep(500);
+            cleanup=stopOldBatches();
+        }
+        if(cleanup.pending) {
+            logAlways(`ERROR: Existing workers for "${target}" still active; refusing unsafe re-prep.`);
+            return;
+        }
         batchesInFlight = 0;
-
         await ns.sleep(2000); // Brief pause before re-prep
     }
 }
@@ -746,187 +778,9 @@ function launchWorker(ns, launched, script, threads, target, delay, batchId, rol
 // PREP MANAGEMENT
 // ─────────────────────────────────────────────────────────────────────────────
 
-/**
- * Ensure the target server is prepped (min security, max money).
- * Launches hwgw-prep.js and waits for its completion signal on port 2.
- *
- * Returns true if prep succeeded, false if it failed (e.g. hacking
- * is disabled in this BN, or we hit the iteration limit).
- *
- * @param {NS} ns
- * @param {string} target
- * @param {number} reserveRam
- * @param {Function} logFn        progress messages — respects --quiet (terminal only when not quiet)
- * @param {Function} logErrorFn   errors/fatals   — always printed to terminal regardless of --quiet
- * @param {Function} logQuietFn   routine detail  — tail window only, never terminal
- */
-async function ensurePrepped(ns, target, reserveRam, logFn, logErrorFn, logQuietFn) {
-    // Quick check first -- if already prepped, skip launching the prep script.
-    const currentSec = ns.getServerSecurityLevel(target);
-    const minSec     = ns.getServerMinSecurityLevel(target);
-    const currentMon = ns.getServerMoneyAvailable(target);
-    const maxMon     = ns.getServerMaxMoney(target);
-
-    const alreadyPrepped = (currentSec / minSec) <= 1.01 &&
-                           maxMon > 0 && (currentMon / maxMon) >= 0.99;
-    if (alreadyPrepped) {
-        logQuietFn(`"${target}" is already prepped. Skipping prep.`);
-        return true;
-    }
-
-    // Prepping and "Prep complete" are progress events — they go to terminal
-    // unless --quiet is set, so the player knows what's happening without spam.
-    logFn(`Prepping "${target}"... (sec: ${currentSec.toFixed(2)}/${minSec}, money: ${ns.format.percent(currentMon/maxMon)})`);
-
-    // File-based signaling -- avoids the shared-port race condition where
-    // batcher-A consumes the PREP_DONE:B signal meant for batcher-B.
-    // hwgw-prep.js writes /Temp/hwgw-prep-{target}.txt = "DONE" or "FAILED:reason".
-    // Clear any stale signal from a previous prep run before starting.
-    const signalFile = `/Temp/hwgw-prep-${target}.txt`;
-    const prepCheckScript = targetTempFile(target, "prep-check");
-    const prepCheckFile = targetTempFile(target, "prep-running", "txt");
-    const prepCheckScript2 = targetTempFile(target, "prep-check2");
-    const prepCheckFile2 = targetTempFile(target, "prep-running2", "txt");
-    const prepArgs = [target, "--reserve", reserveRam, "--quiet"];
-    ns.write(signalFile, "", "w"); // clear stale signal
-
-    // Drain port 2 of any stale signals too (legacy prep instances might still write there)
-    const prepPort = ns.port.getHandle(PREP_PORT);
-    while (!prepPort.isEmpty()) prepPort.read();
-
-    // Check if manager is running (exec-hosts file present)
-    let managerRunning = false;
-    try {
-        const raw = ns.read('/Temp/hwgw-exec-hosts.txt');
-        managerRunning = raw && raw !== '';
-    } catch {}
-
-    if (!managerRunning) {
-        // Standalone mode -- launch our own prep.
-        const pid = ns.exec(SCRIPTS.prep, "home", 1, ...prepArgs);
-        if (pid === 0) {
-            logErrorFn(`ERROR: Failed to launch hwgw-prep.js on home. Not enough RAM?`);
-            return false;
-        }
-        logQuietFn(`Launched prep (standalone mode, PID ${pid})`);
-    } else {
-        // Manager mode. The manager launches prep on target selection, but NOT on
-        // internal desync (batcher still alive from manager's view). Check if a
-        // prep script is actively running for this target; if not, self-launch.
-        // Check via temp script instead of ns.ps (0.2 GB static cost).
-        // Fire-and-forget: writes "1" or "0" to file, batcher reads it after brief wait.
-        ns.write(prepCheckScript, [
-            'export async function main(ns) {',
-            '  const t = ns.args[0];',
-            `  const prep = ${JSON.stringify(SCRIPTS.prep)};`,
-            '  const r = ns.ps("home").some(p => p.filename.endsWith(prep) && p.args.includes(t));',
-            `  ns.write(${JSON.stringify(prepCheckFile)}, r ? "1" : "0", "w");`,
-            '}',
-        ].join('\n'), 'w');
-        const checkPid = ns.exec(prepCheckScript, 'home', 1, target);
-        let prepRunning = false;
-        if (checkPid) {
-            const dlCheck = Date.now() + 3000;
-            while (ns.isRunning(checkPid) && Date.now() < dlCheck) await ns.sleep(50);
-            prepRunning = ns.read(prepCheckFile) === '1';
-        }
-        if (!prepRunning) {
-            const pid = ns.exec(SCRIPTS.prep, "home", 1, ...prepArgs);
-            if (pid > 0)
-                logQuietFn(`Launched prep (desync recovery, PID ${pid})`);
-            else
-                logErrorFn(`ERROR: Failed to launch hwgw-prep.js for desync recovery. Not enough RAM?`);
-        } else {
-            logQuietFn(`Prep already running for "${target}" -- waiting for completion.`);
-        }
-    }
-
-    // Wait for prep completion by polling the per-target signal file.
-    // This avoids the shared-port race where one batcher consumes another's signal.
-    const maxPrepWait = 30 * 60 * 1000;
-    const startWait   = Date.now();
-
-    while (Date.now() - startWait < maxPrepWait) {
-        const signal = ns.read(signalFile);
-        if (signal === "DONE") {
-            logFn(`Prep complete for "${target}".`);
-            ns.write(signalFile, "", "w"); // clear after reading
-            return true;
-        } else if (signal.startsWith("FAILED:")) {
-            const reason = signal.slice(7) || "unknown";
-            logErrorFn(`Prep failed for "${target}": ${reason}`);
-            ns.write(signalFile, "", "w"); // clear after reading
-            return false;
-        }
-        // If the prep script has died without writing a signal, self-launch a new one.
-        // Check via a temp script to avoid ns.ps static RAM cost.
-        if (signal === "") {
-            ns.write(prepCheckScript2, [
-                'export async function main(ns) {',
-                '  const t = ns.args[0];',
-                `  const prep = ${JSON.stringify(SCRIPTS.prep)};`,
-                '  const r = ns.ps("home").some(p => p.filename.endsWith(prep) && p.args.includes(t));',
-                `  ns.write(${JSON.stringify(prepCheckFile2)}, r ? "1" : "0", "w");`,
-                '}',
-            ].join('\n'), 'w');
-            const chkPid = ns.exec(prepCheckScript2, 'home', 1, target);
-            if (chkPid) {
-                const dl2 = Date.now() + 3000;
-                while (ns.isRunning(chkPid) && Date.now() < dl2) await ns.sleep(50);
-            }
-            if (ns.read(prepCheckFile2) !== '1') {
-                logQuietFn(`Prep for "${target}" vanished without signaling. Re-launching...`);
-                const pid = ns.exec(SCRIPTS.prep, "home", 1, ...prepArgs);
-                if (pid === 0)
-                    logErrorFn(`ERROR: Re-launch of prep failed. Not enough RAM?`);
-            }
-        }
-        await ns.sleep(5000);
-    }
-
-    logErrorFn(`ERROR: Prep for "${target}" timed out after 30 minutes.`);
-    return false;
-}
 // ─────────────────────────────────────────────────────────────────────────────
 // CLEANUP
 // ─────────────────────────────────────────────────────────────────────────────
-
-/**
- * Kill all in-flight worker scripts targeting the given server.
- * Called when a desync is detected so stale workers don't land on
- * a server that's about to be re-prepped.
- *
- * @param {NS} ns
- * @param {string} target
- * @param {Function} logFn
- */
-function killInFlightWorkers(ns, target, logFn) {
-    // Fire-and-forget temp script — removes ns.ps(0.2GB)+ns.kill(0.5GB)+ns.scan(0.2GB)
-    // from batcher's static RAM cost. The temp script bears those costs for its brief lifetime.
-    const scripts = JSON.stringify(Object.values(SCRIPTS).filter(s => s !== SCRIPTS.prep));
-    const killScript = targetTempFile(target, "kill-inflight");
-    ns.write(killScript, [
-        'export async function main(ns) {',
-        '  const target  = ns.args[0];',
-        `  const scripts = ${scripts};`,
-        '  const visited = new Set(), queue = ["home"], hosts = [];',
-        '  while (queue.length) {',
-        '    const h = queue.shift(); if (visited.has(h)) continue; visited.add(h);',
-        '    if (!h.startsWith("hacknet-") && (h==="home" || ns.hasRootAccess(h))) hosts.push(h);',
-        '    for (const n of ns.scan(h)) if (!visited.has(n)) queue.push(n);',
-        '  }',
-        '  for (const host of hosts) {',
-        '    for (const proc of ns.ps(host)) {',
-        '      const isPrepWorker = Array.isArray(proc.args) && proc.args.includes("PREP");',
-        '      if (scripts.includes(proc.filename) && proc.args[0]===target && !isPrepWorker)',
-        '        ns.kill(proc.pid);',
-        '    }',
-        '  }',
-        '}',
-    ].join('\n'), 'w');
-    ns.exec(killScript, 'home', 1, target);
-    logFn(`Launched kill sweep for in-flight workers on "${target}"`);
-}
 
 // ─────────────────────────────────────────────────────────────────────────────
 // UTILITY FUNCTIONS

@@ -1,3 +1,4 @@
+import { runningTargetControllers } from './hwgw-lifecycle.js';
 // Resolve registered script paths via script-paths.json (0 GB — ns.read only)
 let _scriptPaths = null;
 function resolveScript(ns, key) {
@@ -44,12 +45,14 @@ function resolveScript(ns, key) {
 //   ns.getServerMoneyAvailable:   0.10 GB
 //   ns.getServerGrowth:           0.10 GB
 //   ns.isRunning:                 0.10 GB
+//   ns.ps:                        0.20 GB  controller-only duplicate admission guard
 //   ── Removed vs previous version ──────────────────────────────────────────
 //   ns.fileExists (×2):  -0.10 GB  (scripts verified by manager before launch)
 //   ns.serverExists:     -0.10 GB  (exec-hosts file is trusted, no live check)
 //   ns.getScriptRam:     -0.10 GB  (worker RAM hardcoded from game source)
 //   ─────────────────────────────────────────────────────────────────────────
-//   Total: ~2.70 GB  (was ~3.00 GB — saves 0.30 GB)
+//   Avoid duplicating prep orchestrators/workers; the ps guard adds 0.20 GB
+//   per short-lived controller and nothing to the many per-thread workers.
 
 const WEAKEN_SECURITY_PER_THREAD = 0.05;
 const GROW_SECURITY_PER_THREAD   = 0.004;
@@ -104,6 +107,26 @@ export async function main(ns) {
     } catch {}
     const WEAKEN = paths['hwgw-weaken'] ?? 'hacking/hwgw-weaken.js';
     const GROW   = paths['hwgw-grow']   ?? 'hacking/hwgw-grow.js';
+
+    // Reject a repeated prep before it can clear another controller's signal
+    // or launch competing workers. Check the target/registered paths, not
+    // identical flags (different flag sets are still the same target).
+    const controllers=runningTargetControllers(ns,{
+        batcher:paths['hwgw-batcher'] ?? 'hacking/hwgw-batcher.js',
+        prep:paths['hwgw-prep'] ?? 'hacking/hwgw-prep.js',
+    },target);
+    if (controllers.preps.some(p=>p.pid < ns.pid)) {
+        ns.print(`HWGW prep for "${target}" already running; duplicate exiting.`);
+        return;
+    }
+    const ownerArg=ns.args.indexOf('--for-batcher');
+    if ((ns.args.includes('--manager-prep') && controllers.batchers.length) ||
+        (ownerArg>=0 && !controllers.batchers.some(p=>p.pid===Number(ns.args[ownerArg+1])))) {
+        ns.print(`HWGW prep for "${target}" has another or expired owner; exiting.`);
+        return;
+    }
+    // Keep untagged calls compatible with batchers still running from before
+    // a sync; new managed and desync-recovery calls carry explicit ownership.
 
     // Scripts are guaranteed to be present by the manager's copyWorkerScripts()
     // which runs before prep is ever launched. Removing the ns.fileExists() check
@@ -176,7 +199,7 @@ export async function main(ns) {
         ns.exec(prepScpScript, 'home');
     }
 
-    // ── PID tracking (replaces ns.ps to save 0.20 GB) ──────────────────────
+    // ── PID tracking (avoid repeated per-host process scans) ──────────────────────
     const activePids = [];
 
     // ── Thread dispatch across hosts ────────────────────────────────────────
@@ -276,7 +299,8 @@ export async function main(ns) {
             } else {
                 log(`[Iter ${iters}] Weaken needed but no RAM (free=${(freeRam).toFixed(0)}GB). Waiting...`);
             }
-            await waitForPids();
+            if (!activePids.length) await ns.sleep(1000);
+            else await waitForPids();
             continue;
         }
 
@@ -293,7 +317,8 @@ export async function main(ns) {
             } else {
                 log(`[Iter ${iters}] Grow needed but no RAM (free=${(freeRam).toFixed(0)}GB). Waiting...`);
             }
-            await waitForPids();
+            if (!activePids.length) await ns.sleep(1000);
+            else await waitForPids();
             continue;
         }
     }
