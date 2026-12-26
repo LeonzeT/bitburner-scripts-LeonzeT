@@ -96,8 +96,11 @@ function hwgwAutoMinMoney(hackLevel, bnMults = {}) {
 const CSS = `
 .nd{position:fixed;width:820px;max-width:calc(100vw - 20px);background:#060b06;border:1px solid #173317;border-radius:3px;
   font-family:'Courier New',Courier,monospace;font-size:13px;color:#7aac7a;
-  z-index:1250;box-shadow:0 0 60px rgba(30,160,30,.08),0 14px 44px rgba(0,0,0,.97);
+  z-index:2147483647;box-shadow:0 0 60px rgba(30,160,30,.08),0 14px 44px rgba(0,0,0,.97);
   overflow:hidden;pointer-events:all;user-select:none;}
+/* Float above the game HUD/tail windows normally, but never cover a native
+   MUI modal. The latter must remain clickable while the dashboard is open. */
+body:has(.MuiModal-root:not(.MuiModal-hidden)) #nd-root .nd{z-index:1250;}
 .nd-header{display:flex;align-items:center;gap:6px;padding:7px 10px;background:#0b140b;
   border-bottom:1px solid #173317;cursor:move;min-height:30px;}
 .nd-logo{color:#33ff33;font-size:18px;line-height:1;}
