@@ -151,12 +151,15 @@ export async function main(ns) {
             // ── TW phase (1 batch ≈ 2s, 4 territory events) ──────────────────
             let gangInfoPreTW = await getNsDataThroughFile(ns, 'ns.gang.getGangInformation()');
             await enableOrDisableWarfare(ns, gangInfoPreTW);
-            if (!warfareFinished) {
-                await updateMemberActivities(ns, null, 'Territory Warfare', gangInfoPreTW);
+            const rotate = !warfareFinished && myGangMembers.length > 3;
+            try {
+                if (rotate) await updateMemberActivities(ns, null, 'Territory Warfare', gangInfoPreTW);
+                await ns.gang.nextUpdate();
+            } finally {
+                // Planned assignments do not change during a temporary power tick.
+                if (rotate) await updateMemberActivities(ns);
             }
-            await ns.gang.nextUpdate(); // territory fires 4× during this window
 
-            // ── Post-TW tick work ─────────────────────────────────────────────
             await onGangCycle(ns);
         } catch (err) {
             log(ns, `WARNING: Suppressed error in main loop:\n${err?.message ?? err}`, false, 'warning');
@@ -221,9 +224,15 @@ async function initialize(ns) {
     myGangMembers = await getNsDataThroughFile(ns, 'ns.gang.getMemberNames()');
     const dictMembers = await getGangDict(ns, myGangMembers, 'getMemberInformation');
     for (const m of Object.values(dictMembers))
-        assignedTasks[m.name] = (m.task && m.task !== 'Unassigned')
+        assignedTasks[m.name] = (m.task && m.task !== 'Unassigned' && m.task !== 'Territory Warfare')
             ? m.task : trainTask();
-    while (myGangMembers.length < 3) await doRecruitMember(ns);
+    while (myGangMembers.length < 3 && await getNsDataThroughFile(ns, 'ns.gang.canRecruitMember()'))
+        await doRecruitMember(ns);
+    if (myGangMembers.length <= 3 && myGangInfo.territoryWarfareEngaged)
+        await runCommand(ns, 'ns.gang.setTerritoryWarfare(false)');
+    await updateMemberActivities(ns);
+    try { await optimizeGangCrime(ns, await getNsDataThroughFile(ns, 'ns.gang.getGangInformation()')); }
+    catch (error) { log(ns, 'Gang startup planning deferred: ' + error); }
 }
 
 // ── Crime-phase maintenance (called every crime batch) ─────────────────────────
@@ -303,7 +312,7 @@ async function updateMemberActivities(ns, dictMemberInfo = null, forceTask = nul
     for (const m of Object.values(dictMembers)) {
         let task = forceTask ?? assignedTasks[m.name];
 
-        if (forceTask === 'Territory Warfare' && myGangInfo?.territoryClashChance > 0) {
+        if (forceTask === 'Territory Warfare') {
             if (m.def < DEF_WARFARE_FLOOR || m.def < Math.min(10000, maxDef * 0.1)) {
                 const safeTask = assignedTasks[m.name] === 'Territory Warfare'
                     ? trainTask()
@@ -322,7 +331,7 @@ async function updateMemberActivities(ns, dictMemberInfo = null, forceTask = nul
 
     if (!workOrders.length) return;
     const ok = await getNsDataThroughFile(ns,
-        `JSON.parse(ns.args[0]).reduce((s,m) => s && ns.gang.setMemberTask(m.name, m.task), true)`,
+        `JSON.parse(ns.args[0]).reduce((s,m) => ns.gang.setMemberTask(m.name, m.task) && s, true)`,
         '/Temp/gang-set-tasks.txt', [JSON.stringify(workOrders)]);
     if (ok)
         log(ns, `Assigned ${workOrders.length} member tasks (${[...new Set(workOrders.map(o => o.task))].join(', ')})`);
@@ -431,7 +440,8 @@ async function optimizeGangCrime(ns, myGangInfo) {
 
     // v10: cap 2→3 when roster < 8 members. Triple training throughput during early game
     // when stat-mult compounding matters most. Reverts to 2 once roster is larger.
-    const combatTrainCap = myGangMembers.length < 8 ? 3 : 2;
+    const combatTrainCap = Math.max(0, Math.min(myGangMembers.length < 8 ? 3 : 2,
+        allMembers.length - chaTrainSet.size - floor));
 
     const combatTrainSet = new Set(
         Object.values(dictMembers)
@@ -546,7 +556,7 @@ async function optimizeGangCrime(ns, myGangInfo) {
         })
     );
 
-    if (myGangMembers.some(m => assignedTasks[m] !== plannedAssignments[m])) {
+    if (myGangMembers.some(m => assignedTasks[m] !== plannedAssignments[m] || dictMembers[m]?.task !== plannedAssignments[m])) {
         myGangMembers.forEach(m => { assignedTasks[m] = plannedAssignments[m]; });
         const old = myGangInfo;
         await updateMemberActivities(ns, dictMembers);
@@ -858,7 +868,7 @@ async function enableOrDisableWarfare(ns, myGangInfo) {
     const threatAdjustment = highThreatActive ? -0.03 : 0;
     const effectiveThreshold = Math.max(0.50, dynamicThreshold + threatAdjustment);
 
-    const engage = !warfareFinished && lowest >= effectiveThreshold;
+    const engage = myGangMembers.length > 3 && !warfareFinished && count > 0 && lowest >= effectiveThreshold;
     if (engage !== myGangInfo.territoryWarfareEngaged) {
         log(ns, `${warfareFinished ? 'SUCCESS' : 'INFO'}: Territory warfare → ${engage}. ` +
             `Power: ${formatNumberShort(myGangInfo.power)}. Avg win: ${(avg*100).toFixed(1)}%. ` +
@@ -1005,6 +1015,7 @@ function computeCombatExpGain(taskName, member) {
 function getOptimizationWeights(myGangInfo, factionRep = 0) {
     if (options['reputation-focus']) return { respect: 1, money: 0, power: 0 };
     if (options['money-focus'])      return { respect: 0.2, money: 0.8, power: 0 };
+    if (myGangMembers.length <= 3) return { respect: 1, money: 0, power: 0 };
     const repGap = requiredRep > 0
         ? Math.max(0, Math.min(1, (requiredRep - factionRep) / requiredRep))
         : 0;

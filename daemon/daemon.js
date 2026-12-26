@@ -72,7 +72,7 @@ const argsSchema = [
     ['disable-script', []], // The names of scripts that you do not want run by our scheduler
     ['run-script', []], // The names of additional scripts that you want daemon to run on home
 
-    ['max-purchased-server-spend', 0.25], // Percentage of total hack income earnings we're willing to re-invest in new hosts (extra RAM in the current aug only)
+    ['max-purchased-server-spend', 0.25], // Fraction of hacking income or cash plus fleet investment we're willing to re-invest in new hosts (extra RAM in the current aug only)
 
     // Batch script fine-tuning flags
     ['initial-max-targets', undefined], // Initial number of servers to target / prep (default is 2 + 1 for every 500 TB of RAM on the network)
@@ -446,14 +446,10 @@ export async function main(ns) {
                 shouldRun: () => 4 in dictSourceFiles && (_cachedPlayerInfo.factions.length > 0 || getPlayerMoney(ns) > 1e9) &&
                     reqRam(128 / (2 ** dictSourceFiles[4])) // Uses singularity functions, and higher SF4 levels result in lower RAM requirements
             },
-            {   // Periodically look to purchase new servers, but note that these are often not a great use of our money (hack income isn't everything) so we may hold-back.
-                interval: 32000, name: resolveScript('host-manager'), minRamReq: 6.55,
-                // Restrict spending on new servers (i.e. temporary RAM for the current augmentation only) to be a % of total earned hack income.
-                shouldRun: () => shouldImproveHacking() && getHostManagerBudget() > 0,
-                args: () => ['--budget', getHostManagerBudget(), '--absolute-reserve', reservedMoney(ns),
-                    // Mechanic to reserve more of our money the longer we've been in the BN. Starts at 0%, after 24h we should be reserving 92%.
-                    '--reserve-by-time', true, '--reserve-by-time-decay-factor', 0.1, '--reserve-percent', 0,
-                    '--utilization-trigger', '0'], // Disable utilization-based restrictions on purchasing RAM
+            { interval: 15000, name: 'fleet.js',
+                shouldRun: () => !options['disable-script'].includes(resolveScript('host-manager')) &&
+                    (bitNodeMults.CloudServerLimit ?? 1) > 0 && getHostManagerBudget() > 0,
+                args: () => [getHostManagerBudget(), reservedMoney(ns)],
             },
             // Check if any new servers can be backdoored. If there are many, this can eat up a lot of RAM, so make this the last script scheduled at startup.
             { interval: 33000, name: "/Tasks/backdoor-all-servers.js", shouldRun: () => 4 in dictSourceFiles && playerHackSkill() > 10 }, // Don't do this until we reach hack level 10. If we backdoor too early, it's very slow and eats up RAM for a long time,
@@ -512,15 +508,9 @@ export async function main(ns) {
 
     /** Periodic scripts helper function: Get how much we're willing to spend on new servers (host-manager.js budget) */
     function getHostManagerBudget() {
-        const serverSpend = -(moneySources?.sinceInstall?.servers ?? 0); // This is given as a negative number (profit), we invert it to get it as a positive expense amount
-        const budget = Math.max(0,
-            // Ensure the total amount of money spent on new servers is less than the configured max spend amount
-            options['max-purchased-server-spend'] * (moneySources?.sinceInstall?.hacking ?? 0) - serverSpend,
-            // Special-case support: In some BNs hack income is severely penalized (or zero) but earning hack exp is still useful.
-            // To support these, always allow a small percentage (0.1%) of our total earnings (including other income sources) to be spent on servers
-            (moneySources?.sinceInstall?.total ?? 0) * 0.001 - serverSpend);
-        //log(ns, `Math.max(0, ${options['max-purchased-server-spend']} * (${formatMoney(moneySources?.sinceInstall?.hacking)} ?? 0) - ${formatMoney(serverSpend)}, ` +
-        //    `(${formatMoney(moneySources?.sinceInstall?.total)} ?? 0) * 0.001 - ${formatMoney(serverSpend)}) = ${formatMoney(budget)}`);
+        if (!moneySources?.sinceInstall) return 0;
+        const budget = fleetBudget(getPlayerMoney(ns), reservedMoney(ns),
+            moneySources?.sinceInstall, options['max-purchased-server-spend']);
         return budget;
     }
 
@@ -670,9 +660,18 @@ export async function main(ns) {
         // Reserve room for the child process, not just its persistent controller.
         const scratch = tool.name === resolveScript('work-for-factions') ? factionRam(ns)
             : tool.name === resolveScript('stockmaster') ? stockRam(ns) : 0;
+        if (tool.name.endsWith('fleet.js') && homeServer.ramAvailable(true) < tool.cost) return false;
         if (scratch && !fitsHome(homeServer.ramAvailable(true), tool.cost, scratch)) return false;
         // If all criteria pass, launch the script on home, or wherever we have space for it.
         const args = funcResultOrValue(tool.args) || []; // Support either a static args array, or a function returning the args.
+        if (tool.name.endsWith('fleet.js')) {
+            // Read the catalog in a separate process so the buyer fits a 4.55 GB gap.
+            const snapshot = await getNsDataThroughFile(ns,
+                '({limit:ns.cloud.getServerLimit(),max:ns.cloud.getRamLimit(),hosts:ns.cloud.getServerNames().map(name=>({name,ram:ns.getServerMaxRam(name)})),prices:Object.fromEntries(Array.from({length:Math.log2(ns.cloud.getRamLimit())},(_,i)=>2**(i+1)).map(r=>[r,ns.cloud.getServerCost(r)]))})',
+                '/Temp/fleet-catalog.txt');
+            args.push(JSON.stringify(snapshot));
+            if (homeServer.ramAvailable(true) < tool.cost) return false;
+        }
         const lowHomeRam = homeServer.totalRam(true) < 32; // Special-case. In early BN1.1, when home RAM is <32 GB, allow certain scripts to be run on any host
         const runResult = lowHomeRam ?
             (await arbitraryExecution(ns, tool, 1, args, getServerByName(backupServerName).hasRoot() ? backupServerName : daemonHost)) :
@@ -783,7 +782,7 @@ export async function main(ns) {
                         // hack-target, share). We don't need a tool list — the path prefix is enough.
                         let evicted = 0;
                         for (const proc of ns.ps(claimedHost)) {
-                            if (proc.filename.startsWith('/Remote/')) {
+                            if (/^\/?Remote\/(?:weak-target|grow-target|hack-target|manualhack-target|share)\.js$/.test(proc.filename)) {
                                 ns.kill(proc.pid);
                                 evicted++;
                             }
@@ -2505,4 +2504,12 @@ function liveClaims(ns, processes, manager, now = Date.now()) {
         }
     } catch { /* Missing or incomplete snapshot. */ }
     return new Set();
+}
+
+// Bootstrap from cash even when hacking pays little. Include purchases already made
+// so repeated passes cannot consume a fixed percentage of the same balance forever.
+function fleetBudget(cash, reserve, sources, fraction) {
+    const spent = Math.max(0, -(sources?.servers ?? 0));
+    const basis = Math.max(sources?.hacking ?? 0, cash + spent);
+    return Math.max(0, Math.min(cash - reserve, Math.min(1, fraction) * basis - spent));
 }

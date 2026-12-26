@@ -753,16 +753,36 @@ export async function main(ns) {
             : 4 in unlockedSFs && !stockFirst && effectiveHomeRam < 64 &&
                 factionRam(ns) + getScriptRamSafe('work-for-factions') <= homeRam
                 ? getScriptRamSafe('work-for-factions') + factionRam(ns) : 0;
+        // Give HWGW first access to spare RAM after daemon startup. Prep and batcher
+        // run sequentially for the initial target. Preserve room for the larger child.
+        const hwgwScript = resolveScript('hwgw-manager');
+        const hwgwChild = Math.max(getScriptRamSafe('hwgw-prep'), getScriptRamSafe('hwgw-batcher'));
+        const hasController = !!findScript(hwgwScript);
+        let hwgwReserve = hasController && !findScript(resolveScript('hwgw-prep')) &&
+            !findScript(resolveScript('hwgw-batcher')) ? hwgwChild : 0;
+        if (!hasController && findScript(resolveScript('daemon')) && xpCyclePhase !== 'grinding' &&
+            !findScript(resolveScript('xp-grind')) && ns.fileExists(hwgwScript, 'home') &&
+            ((bitNodeMults.ScriptHackMoney ?? 1) * (bitNodeMults.ScriptHackMoneyGain ?? 1) > 0 || trading)) {
+            const required = getScriptRamSafe('hwgw-manager') + hwgwChild + (trading ? stockRam(ns) : 0)
+                + (working ? factionRam(ns) : 0);
+            const free = getFreeHomeRam();
+            if (free >= required && hwgwChild > 0 && getAllRootedHosts_autopilot(ns).some(h =>
+                h !== 'home' && !h.startsWith('hacknet') && ns.getServerMaxRam(h) >= 8)) {
+                if (launchScriptHelper(ns, hwgwScript, ['--quiet'], false)) hwgwReserve = hwgwChild;
+            } else if (free < required) {
+                ns.print('HWGW waiting for ' + required.toFixed(2) + ' GB free on home. Available ' + free.toFixed(2) + ' GB.');
+            }
+        }
         // A new launch is missing from this pass's process snapshot. Track successes locally.
         const launchOptional = (ns, name, args = [], convert = true) => {
             const file = convert ? resolveScript(name) : name;
-            const scratch = factionBudget() + (trading ? stockRam(ns) : 0);
+            const scratch = hwgwReserve + factionBudget() + (trading ? stockRam(ns) : 0);
             if (!fitsHome(getFreeHomeRam(), ns.getScriptRam(file, 'home'), scratch)) return 0;
             return launchScriptHelper(ns, name, args, convert);
         };
         if (!trading && !disableStockmasterForDaedalus && effectiveHomeRam >= 32
                 && (stockFirst || effectiveHomeRam >= 64 || findScript(resolveScript('daemon')))
-                && fitsHome(getFreeHomeRam(), getScriptRamSafe('stockmaster'), factionBudget() + stockRam(ns)))
+                && fitsHome(getFreeHomeRam(), getScriptRamSafe('stockmaster'), hwgwReserve + factionBudget() + stockRam(ns)))
             trading = !!launchScriptHelper(ns, resolveScript('stockmaster'), [
                 // When hack earns $0 (ScriptHackMoneyGain=0), keep nearly everything invested.
                 // fracH/fracB of 0.001 means 99.9% invested — cash is useless in these BNs.
@@ -997,7 +1017,7 @@ export async function main(ns) {
         // Note: We delay launching our own resolveScript('work-for-factions') until daemon has warmed up, so we don't steal it's "kickstartHackXp" study focus
         if ((4 in unlockedSFs) && !findScript(resolveScript('work-for-factions')) && Date.now() - daemonStartTime > 30000
                 && fitsHome(getFreeHomeRam(), getScriptRamSafe('work-for-factions'),
-                    factionRam(ns) + (trading ? stockRam(ns) : 0))) {
+                    hwgwReserve + factionRam(ns) + (trading ? stockRam(ns) : 0))) {
             // If we're trying to rush gangs, run in such a way that we will spend most of our time doing crime, reducing Karma (also okay early income)
             // NOTE: Default work-for-factions behaviour is to spend hashes on coding contracts, which suits us fine
             working = !!launchScriptHelper(ns, resolveScript('work-for-factions'), rushGang ? rushGangsArgs : workForFactionsArgs);
@@ -1012,50 +1032,6 @@ export async function main(ns) {
                 && !findScript('coding-contracts.js')
                 && Date.now() - lastContractSweep > contractSweepInterval) {
             if (launchOptional(ns, contractScript, [], false)) lastContractSweep = Date.now();
-        }
-        // Launch hwgw-manager if conditions are met. It provides a true HWGW pipeline batcher that
-        // significantly outperforms daemon.js's sequential batch model, particularly on high-RAM setups.
-        // Conditions:
-        //   1. Hacking must produce income in this BN (BN8 has ScriptHackMoneyGain = 0 — skip it there)
-        //   2. At least one purchased server must exist to give workers an isolated execution pool
-        //   3. Daemon must have warmed up (same 30s delay as work-for-factions, avoids startup RAM contention)
-        //   4. The script itself must be present on home (graceful no-op if not installed yet)
-        // HWGW viable check:
-        //   BN8: ScriptHackMoneyGain=0 → hacking earns nothing for the player (stocks-only BN)
-        //   BN2/3/9/11: effective hack income (ScriptHackMoney * ServerMaxMoney) < 2% of baseline
-        //               → servers are too poor for HWGW prep to ever stabilise profitably
-        const bnHackMoney      = bitNodeMults?.ScriptHackMoney    ?? 1;
-        const bnHackMoneyGain  = bitNodeMults?.ScriptHackMoneyGain ?? 1;
-        const bnServerMaxMoney = bitNodeMults?.ServerMaxMoney      ?? 1;
-        const bnCloudLimit     = bitNodeMults?.CloudServerLimit    ?? 1;
-        // hwgw-manager is viable when EITHER:
-        //   a) hacking earns money this BN (normal income mode), OR
-        //   b) stockmaster is running (manipulation-only mode, e.g. BN8).
-        // The manager's unified scoring handles both cases internally —
-        // no BN-specific branches here.
-        const stockmasterRunning = !!findScript(resolveScript('stockmaster'));
-        const hwgwViable = (bnHackMoney * bnHackMoneyGain > 0 &&
-                            bnHackMoney * bnServerMaxMoney >= 0.02)
-                        || stockmasterRunning;
-        const hwgwScript = getFilePath(resolveScript('hwgw-manager'));
-        if (hwgwViable && ns.fileExists(hwgwScript, 'home') && !findScript(resolveScript('hwgw-manager'))
-                && Date.now() - daemonStartTime > 30000) {
-            // In BN9, CloudServerLimit=0 means no purchased servers exist — hwgw-manager
-            // runs in world-server-only mode and doesn't need a purchased server to start.
-            // For all other BNs, require at least one server with RAM to act as exec host.
-            let hasExecHosts = bnCloudLimit === 0; // BN9: world-only is fine, skip purchased check
-            if (!hasExecHosts) {
-                // Reservations belong to a previous manager. Check live capacity instead.
-                hasExecHosts = getAllRootedHosts_autopilot(ns).some(h =>
-                    h !== 'home' && !h.startsWith('hacknet') && ns.getServerMaxRam(h) >= 8);
-            }
-            if (hasExecHosts) {
-                // Let hwgw-manager derive its own min-money threshold from the
-                // current hack level and BN multipliers, so every launch path
-                // stays in sync and low-money BNs don't get filtered out.
-                const hwgwArgs = ['--quiet'];
-                launchOptional(ns, hwgwScript, hwgwArgs, false);
-            }
         }
         // Auto-launch the NEXUS dashboard when home has enough RAM to spare.
         // 128 GB is the threshold — below that, the ~7 GB always-on cost is too steep
@@ -1633,7 +1609,8 @@ export async function main(ns) {
             return currentReserve == 100E9 ? true : ns.write("reserve.txt", 100E9, "w");
         // Otherwise, reserve money for stocks for a while, as it's our main source of income early in the BN
         // It also acts as a decent way to save up for augmentations
-        const minStockValue = 8E9; // At a minimum 8 of the 10 billion earned from the casino must be reserved for buying stock
+        // Scale the stock floor down when the casino windfall is absent or already spent.
+        const minStockValue = Math.min(8E9, 0.8 * (player.money + stocksValue));
         // As we earn more money, reserve a percentage of it for further investing in stock. Decrease this as the BN progresses.
         const minStockPercent = Math.max(0, 0.8 - 0.1 * getTimeInBitnode() / 3.6E6); // Reduce by 10% per hour in the BN
         const reserveCap = 1E12; // As we start start to earn crazy money, we will hit the stock market cap, so cap the maximum reserve

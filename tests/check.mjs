@@ -7,9 +7,9 @@ const read = f => fs.readFileSync(f, 'utf8');
 const index = JSON.parse(read('manifest.json'));
 const modules = new Map();
 for (const [file, hash] of Object.entries(index)) {
-    assert.equal(createHash('sha256').update(read(file)).digest('hex'), hash, file);
+    assert.equal(createHash('sha256').update(read(file).replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n')).digest('hex'), hash, file);
     if (!file.endsWith('.js')) continue;
-    const hooks = {'stocks/stockmaster.js':'marketSnapshot','daemon/daemon.js':'liveClaims','hacking/hwgw-batcher.js':'scheduleBatch,resolveScripts'};
+    const hooks = {'stocks/stockmaster.js':'marketSnapshot','daemon/daemon.js':'liveClaims,fleetBudget','hacking/hwgw-batcher.js':'scheduleBatch,resolveScripts'};
     modules.set(file, new vm.SourceTextModule(read(file) + (file === 'stocks/stockmaster.js' ? '\nexport function symbols(xs) { allStockSymbols = xs; }' : '') + (hooks[file] ? '\nexport {'+hooks[file]+'}' : ''), {identifier:file}));
 }
 for (const m of modules.values()) if (m.status === 'unlinked') await m.link((name, parent) => {
@@ -27,14 +27,14 @@ const disk = new Map(), downloads = [];
 const noop = () => {};
 const ns = {getHostname:()=> 'home', tprint:noop, print:noop, disableLog:noop,
     read:f=>disk.get(f)??disk.get(f.startsWith('/')?f.slice(1):f)??'', write:(f,v)=>disk.set(f,v), rm:f=>disk.delete(f),fileExists:f=>disk.has(f),
-    wget:async(url,f)=>{downloads.push(f); disk.set(f,read(f.includes('sync-manifest')?'manifest.json':f));return true;}};
+    wget:async(url,f)=>{const file=url.split('?')[0].split('/bb-stable-302/')[1];downloads.push(file); disk.set(f,read(file));return true;}};
 const sync = await load('sync.js');
 await sync.main(ns);
 assert(disk.has('Remote/weak-target.js'));
 disk.delete('Remote/weak-target.js');
 downloads.length=0;
 await sync.main(ns);
-assert.deepEqual(downloads,['/Temp/sync-manifest.json','Remote/weak-target.js']);
+assert.deepEqual(downloads,['manifest.json','Remote/weak-target.js']);
 const {liveClaims} = await load('daemon/daemon.js');
 const manager = 'hacking/hwgw-manager.js';
 const claims = (time,pid=8) => liveClaims(ns,[{pid,filename:manager}],'/'+manager,time).size;
@@ -76,10 +76,10 @@ disk.delete('Remote/share.js');
 let requested;
 await sync.main({...ns,args:['bb-stable-302'],wget:async(url,f)=>{
     requested=url;
-    if(f==='Remote/share.js')return false;
+    if(url.includes('Remote/share.js'))return false;
     return ns.wget(url,f);
 }});
-assert(requested.endsWith('/bb-stable-302/Remote/share.js'));
+assert(requested.includes('/bb-stable-302/Remote/share.js'));
 assert(!disk.has('Remote/share.js'));
 await sync.main(ns);
 assert(disk.has('Remote/share.js'));
@@ -183,3 +183,93 @@ const quick={timeToCoverTheSpread:()=>1,absReturn:()=>0.01};
 const high={timeToCoverTheSpread:()=>8,absReturn:()=>0.03};
 assert.equal([high,quick].sort(trader.namespace.purchaseOrder(true))[0],quick);
 assert.equal([quick,high].sort(trader.namespace.purchaseOrder(false))[0],high);
+
+// A stale sync receipt is not evidence that local content still matches.
+disk.set('Remote/share.js','edited');
+await sync.main({...ns,wget:async(url,file)=>{
+    if (!url.includes('/Remote/share.js?')) return ns.wget(url,file);
+    disk.set(file,'stale CDN response');return true;
+}});
+assert.equal(disk.get('Remote/share.js'),'edited');
+await sync.main(ns);
+assert.equal(disk.get('Remote/share.js'),read('Remote/share.js'));
+console.log('Stale download rejected and local drift repaired');
+
+const {fleetBudget}=await load('daemon/daemon.js');
+assert.equal(fleetBudget(100e6,80e6,{hacking:0,servers:0},0.25),20e6);
+assert.equal(fleetBudget(75e6,0,{hacking:0,servers:-25e6},0.25),0);
+assert.equal(fleetBudget(1e9,1e9,{},0.25),0);
+let cash=10000;
+const servers=new Map();
+const fleet=await load('fleet.js');
+const cloud={getServerLimit:()=>2,getRamLimit:()=>128,getServerNames:()=>[...servers.keys()],
+    getServerCost:r=>10*r,getServerUpgradeCost:(h,r)=>10*(r-servers.get(h)),
+    purchaseServer:(_,r)=>{cash-=10*r;const h='d'+servers.size;servers.set(h,r);return h},
+    upgradeServer:(h,r)=>{cash-=cloud.getServerUpgradeCost(h,r);servers.set(h,r);return true}};
+const purchase=budget=>fleet.main({...ns,cloud,args:[budget,8000,JSON.stringify({
+    limit:cloud.getServerLimit(),max:cloud.getRamLimit(),hosts:[...servers].map(([name,ram])=>({name,ram})),
+    prices:{32:320,64:640,128:1280}})],getServerMoneyAvailable:()=>cash,getServerMaxRam:h=>servers.get(h)});
+await purchase(320);await purchase(320);await purchase(320);
+assert.deepEqual([...servers.values()],[64,32]);
+await purchase(99999);
+assert(cash>=8000);
+console.log('Fleet bootstrap, incremental upgrade and protected cash passed');
+
+// Recreate a three-member combat gang left on TW across a restart.
+const gangScript=new vm.SourceTextModule(read('gangs/gangs.js')+
+    '\nexport async function startup(ns){options=Object.fromEntries(argsSchema);ownedSourceFiles={2:1};await initialize(ns)}');
+const members=['A','B','C'].map(name=>({name,task:'Territory Warfare',str:37,def:37,dex:37,agi:37,cha:12,hack:1}));
+const gangInfo={faction:'Slum Snakes',isHacking:false,territory:1/7,respect:1,wantedLevel:1,
+    wantedPenalty:0.5,wantedLevelGainRate:0,respectGainRate:0,moneyGainRate:0,respectForNextRecruit:5};
+const tasks={'Mug People':{baseRespect:0.00005,baseWanted:0.00005,baseMoney:3.6,strWeight:25,defWeight:25,dexWeight:25,agiWeight:10,chaWeight:15,hackWeight:0,difficulty:1},
+    'Vigilante Justice':{baseWanted:-0.001,hackWeight:20,strWeight:20,defWeight:20,dexWeight:20,agiWeight:20,chaWeight:0,difficulty:1}};
+const gang={inGang:()=>true,getMemberNames:()=>members.map(m=>m.name),getGangInformation:()=>({...gangInfo}),
+    getEquipmentNames:()=>[],getTaskNames:()=>Object.keys(tasks),getTaskStats:t=>tasks[t],
+    getMemberInformation:n=>({...members.find(m=>m.name===n)}),getAscensionResult:()=>null,
+    setMemberTask:(n,t)=>{members.find(m=>m.name===n).task=t;return true}};
+const gangHelpers={...helpers,tryGetBitNodeMultipliers:async()=>({GangSoftcap:1}),
+    getNsDataThroughFile:async(_,code,file,args)=>vm.runInNewContext(code,{ns:{gang,args,getResetInfo:()=>({currentNode:2})}})};
+await gangScript.link(()=>new vm.SyntheticModule(Object.keys(gangHelpers),function(){
+    for(const [key,value] of Object.entries(gangHelpers))this.setExport(key,value);
+}));
+await gangScript.evaluate();
+await gangScript.namespace.startup({...ns,sleep:async()=>{gangInfo.respect+=0.01}});
+console.log('Starter gang',members.map(m=>m.task));
+assert(members.every(m=>m.task!=='Territory Warfare'));
+assert(members.some(m=>m.task==='Mug People'));
+
+const hw=await load('hacking/hwgw-manager.js');
+const state=new Map([['/Temp/pserv-list.txt','[]'],['/Temp/hackdata-cache.txt',JSON.stringify({n00dles:{hackPct:0.001,hackChance:1}})],
+    ['/Temp/bitNode-multipliers.txt',JSON.stringify({ScriptHackMoney:1,ScriptHackMoneyGain:1,ServerWeakenRate:1,ServerGrowthRate:1})]]);
+const launches=[];
+let sleeps=0;
+const sim={...ns,read:f=>state.get(f)||'',write:(f,v)=>state.set(f,v),pid:8,atExit:noop,flags:Object.fromEntries,args:[],
+    fileExists:f=>f.endsWith('.js'),getScriptRam:()=>1.75,scan:h=>h==='home'?['n00dles']:['home'],
+    getServerMaxRam:()=>64,getServerUsedRam:()=>0,hasRootAccess:()=>true,serverExists:()=>true,scp:()=>true,
+    getPlayer:()=>({skills:{hacking:90}}),getHackingLevel:()=>90,getServerMaxMoney:h=>h==='home'?0:1750000,
+    getServerRequiredHackingLevel:()=>1,getServerMinSecurityLevel:()=>1,getServerGrowth:()=>100,getWeakenTime:()=>10000,
+    format:{ram:String,number:String},exec:(file,h,n,...args)=>{launches.push([file,...args]);return launches.length},
+    isRunning:()=>false,sleep:async()=>{if(++sleeps>2)throw end}};
+await assert.rejects(hw.main(sim),e=>e===end);
+assert.deepEqual(JSON.parse(state.get('/Temp/hwgw-exec-hosts.txt')),['n00dles']);
+const started=launches.find(([file])=>file.endsWith('hwgw-batcher.js'));
+assert(started,JSON.stringify(launches));
+assert(started[started.indexOf('--hack-percent')+1]<0.25);
+console.log('HWGW manager started a smaller batch on rooted world RAM');
+
+// A running XP grind must use newly purchased RAM, not just its start-up list.
+let pass=0;
+const xpRuns=[];
+const xpFiles=new Map([['/Temp/pserv-list.txt','["d0"]']]);
+const xp={...sim,args:['n00dles'],read:f=>xpFiles.get(f)??'',write:(f,v)=>xpFiles.set(f,v),
+    getServerSecurityLevel:()=>1,getServerMaxRam:h=>h==='home'?0:32,scan:()=>[],
+    exec:(file,h,n)=>{if(file.endsWith('xp-weaken-loop.js'))xpRuns.push(h);return 1},
+    getServerUsedRam:h=>xpRuns.includes(h)?32:0,
+    sleep:async()=>{
+        if(pass++)throw end;
+        xpFiles.set('/Temp/pserv-list.txt','["d0","d1"]');
+        xpFiles.set('/Temp/fleet-change.txt','2');
+    }};
+await assert.rejects((await load('hacking/xp-grind.js')).main(xp),e=>e===end);
+assert.deepEqual(xpRuns,['d0','d1']);
+console.log('XP grind added the new server without replacing the existing worker');

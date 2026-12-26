@@ -474,6 +474,11 @@ export async function main(ns) {
                 // Refresh maxBatches from current free RAM. The initial calculation
                 // at loop start may have been stale (prep workers running, other scripts
                 // using RAM). Updating here lets the batcher fill RAM that freed up since.
+                // Refresh the manager's per-target allocation after a purchase or rebalance.
+                try {
+                    const hosts = JSON.parse(ns.read('/Temp/hwgw-exec-hosts-' + target + '.txt') || 'null');
+                    if (Array.isArray(hosts)) execHosts = new Set(hosts);
+                } catch { /* retain the last complete allocation */ }
                 const workerHosts  = getWorkerHosts(ns, execHosts);
                 const currentFreeRam = getTotalFreeRam(ns, reserveRam, workerHosts);
                 // Add back RAM from in-flight batches (they'll free up as they complete)

@@ -1,62 +1,48 @@
+// Hash the text Bitburner stores. Fetch strips a UTF-8 BOM and editors may change line endings.
+async function digest(text) {
+    const bytes = new TextEncoder().encode(text.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n'));
+    const hash = await globalThis.crypto.subtle.digest('SHA-256', bytes);
+    return Array.from(new Uint8Array(hash), x => x.toString(16).padStart(2, '0')).join('');
+}
+
 /** @param {NS} ns */
 export async function main(ns) {
-    if (ns.getHostname() !== "home") return ns.tprint("Run sync.js on home.");
-    const ref = String(ns.args?.[0] ?? "main");
-    if (!/^[a-zA-Z0-9_-]+$/.test(ref)) return ns.tprint("Expected a branch name or commit SHA.");
-    const base = "https://raw.githubusercontent.com/LeonzeT/bitburner-scripts-LeonzeT/" + ref + "/";
-    const SKIP = ["sync.js", "manifest.json", "push.py", "generate-manifest.py"];
-    const HASH_FILE = "/Temp/sync-hashes.json";
-
-    ns.tprint("Fetching manifest...");
-    const ok = await ns.wget(base + "manifest.json", "/Temp/sync-manifest.json", "home");
-    if (!ok) { ns.tprint("ERR: Could not fetch manifest.json"); return; }
-
-    const raw = ns.read("/Temp/sync-manifest.json");
-    if (!raw) { ns.tprint("ERR: manifest.json was empty"); return; }
-
-    // Load remote manifest { filename: content fingerprint }
-    let remote;
+    if (ns.getHostname() !== 'home') return ns.tprint('Run sync.js on home.');
+    const ref = String(ns.args?.[0] ?? 'bb-stable-302');
+    if (!/^[a-zA-Z0-9_-]+$/.test(ref)) return ns.tprint('Expected a branch name or commit SHA.');
+    const base = 'https://raw.githubusercontent.com/LeonzeT/bitburner-scripts-LeonzeT/' + ref + '/';
+    const stage = '/Temp/sync-' + ns.pid + '.txt';
+    const fetchText = async (file, version) => {
+        if (!await ns.wget(base + file + '?v=' + version, stage, 'home')) throw Error('download failed');
+        return ns.read(stage);
+    };
     try {
-        remote = JSON.parse(raw);
-        if (!remote?.["autopilot.js"] || !remote?.["Remote/weak-target.js"] ||
-            !remote?.["script-paths.json"]) throw Error("missing core files");
-    } catch (error) {
-        return ns.tprint("Invalid deployment manifest: " + error);
-    }
-
-    // Load previously synced hashes (what we downloaded last time)
-    let local = {};
-    try {
-        const savedRaw = ns.read(HASH_FILE);
-        if (savedRaw) local = JSON.parse(savedRaw);
-    } catch {}
-
-    const files = Object.keys(remote).filter(f => !SKIP.includes(f));
-    const changed = files.filter(f => remote[f] !== local[f] || !ns.fileExists(f, "home"));
-    const unchanged = files.length - changed.length;
-
-    if (changed.length === 0) {
-        ns.tprint(`Already up to date. ${unchanged} files unchanged.`);
-        ns.rm("/Temp/sync-manifest.json");
-        return;
-    }
-
-    ns.tprint(`${changed.length} changed, ${unchanged} unchanged. Syncing...`);
-
-    let success = 0, fail = 0;
-    for (const f of changed) {
-        const pulled = await ns.wget(base + f, f, "home");
-        ns.tprint(pulled ? `OK  ${f}` : `ERR ${f}`);
-        if (pulled) {
-            local[f] = remote[f]; // Update hash only on success
-            success++;
-        } else {
-            fail++;
+        const index = JSON.parse(await fetchText('manifest.json', Date.now()));
+        const files = Object.keys(index);
+        if (!index['autopilot.js'] || !index['Remote/weak-target.js'] || !index['script-paths.json'] ||
+            files.some(f => !/^(?:[\w-]+\/)*[\w.-]+\.(js|json|script)$/.test(f) || !/^[a-f0-9]{64}$/.test(index[f])))
+            throw Error('Invalid manifest or incompatible branch');
+        let changed = 0, failed = 0, unchanged = 0;
+        for (const file of files) {
+            if (file === 'sync.js') {
+                if (await digest(ns.read(file)) !== index[file])
+                    ns.tprint('Installer update available. Download sync.js separately with wget.');
+                continue;
+            }
+            if (await digest(ns.read(file)) === index[file]) { unchanged++; continue; }
+            try {
+                const data = await fetchText(file, index[file]);
+                if (await digest(data) !== index[file]) throw Error('download hash mismatch, original preserved');
+                ns.write(file, data, 'w');
+                if (await digest(ns.read(file)) !== index[file]) throw Error('installed hash mismatch');
+                changed++;
+                ns.tprint('Updated ' + file);
+            } catch (error) {
+                failed++;
+                ns.tprint('ERR ' + file + ' ' + error);
+            }
         }
-    }
-
-    // Save updated hashes
-    ns.write(HASH_FILE, JSON.stringify(local), "w");
-    ns.rm("/Temp/sync-manifest.json");
-    ns.tprint(`Done. ${success} synced, ${fail} failed, ${unchanged} unchanged.`);
+        ns.tprint(ref + ' — ' + changed + ' updated, ' + unchanged + ' unchanged, ' + failed + ' failed.');
+    } catch (error) { ns.tprint('Sync stopped: ' + error); }
+    finally { ns.rm(stage); }
 }

@@ -14,7 +14,7 @@ for path in sorted(root.rglob('*')):
         continue
     if path.suffix not in {'.js', '.script'} and path.name != 'script-paths.json':
         continue
-    files[name.as_posix()] = hashlib.sha256(path.read_bytes()).hexdigest()
+    files[name.as_posix()] = hashlib.sha256(path.read_text(encoding='utf-8-sig').encode('utf-8')).hexdigest()
 
 registry = json.loads((root / 'script-paths.json').read_text(encoding='utf-8-sig'))
 required = {v.lstrip('/') for k, v in registry.items() if not k.startswith('_')}

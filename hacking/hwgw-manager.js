@@ -140,7 +140,7 @@ export async function main(ns) {
   ]);
 
   const maxTargets = flags["targets"];  // 0 = auto-detect below; clamped in selectTargets
-  const hackPercent = flags["hack-percent"];
+  let hackPercent = flags["hack-percent"];
   const worldMinRam = flags["world-server-min-ram"];
   const period = flags["period"];
   const delta = flags["delta"];
@@ -187,6 +187,7 @@ export async function main(ns) {
       ns.write(lease, '{}', 'w');
     }
   });
+  await crackAllServers(ns);
   await refreshPurchasedServerCache(ns);
   let execHosts = getExecHosts(ns, worldMinRam);
   const purchasedCount = getPurchasedServers(ns).length;
@@ -200,11 +201,6 @@ export async function main(ns) {
   }
 
   // ── BitNode awareness ─────────────────────────────────────────────────────
-  // Crack all reachable servers on startup
-  const initialCracks = await crackAllServers(ns);
-  if (initialCracks > 0) logAlways(`Cracked ${initialCracks} server(s) on startup.`);
-  else logQuiet('Startup crack sweep: no new servers to crack.');
-
   const bnMults = readBnMults(ns);
   const userSpecifiedMinMoney = ns.args.includes("--min-money");
   const hackLevel = Number(ns.getPlayer()?.skills?.hacking ?? 0);
@@ -247,6 +243,8 @@ export async function main(ns) {
   const activeBatchers = new Map();
   let lastTargetEval = 0;
   let lastExecHostsRefresh = 0;
+  let fleetRevision = ns.read('/Temp/fleet-change.txt');
+  let reclaiming = false;
   let targetExecSlices = new Map(); // target → assigned server list
   let currentTargets = [];
   let lastPositionSnapshot = ''; // JSON of owned positions, for change detection
@@ -297,17 +295,21 @@ export async function main(ns) {
     // server appears, we must claim it so workers use it and daemon.js doesn't.
     // Checked every 60 seconds — infrequent enough to be cheap, frequent enough
     // to pick up new servers before the target eval cycle fires.
-    if (now - lastExecHostsRefresh > 60_000) {
+    const revision = ns.read('/Temp/fleet-change.txt');
+    const expanded = revision !== fleetRevision;
+    if (expanded || now - lastExecHostsRefresh > 60_000) {
+      fleetRevision = revision;
       const newCracks = await crackAllServers(ns);
       if (newCracks > 0) logAlways(`Cracked ${newCracks} new server(s).`);
       await refreshPurchasedServerCache(ns);
       const freshHosts = getExecHosts(ns, worldMinRam);
       const hostsChanged = freshHosts.length !== execHosts.length ||
         freshHosts.some(h => !execHosts.includes(h));
-      if (hostsChanged) {
+      if (hostsChanged || expanded) {
         const prevCount = execHosts.length;
         execHosts = freshHosts;
         // Invalidate slices so they're recomputed on the next target eval
+        lastTargetEval = 0;
         targetExecSlices = new Map();
         // Always write the file — even an empty list tells daemon.js
         // that the partition has been released.
@@ -316,6 +318,8 @@ export async function main(ns) {
           const pCount = getPurchasedServers(ns).length;
           const wCount = execHosts.length - pCount;
           await copyWorkerScripts(ns, execHosts, logQuiet);
+          if (currentTargets.length) targetExecSlices = assignExecSlices(ns, currentTargets, execHosts,
+            hackPercent, period, bnMults, hasFormulas, actualWeakenPerThread, logQuiet);
           logAlways(`Exec hosts updated (${prevCount}→${execHosts.length}): ${pCount} purchased + ${wCount} world `);
         } else {
           logAlways(`Exec hosts cleared — purchased servers reset (aug install?). Waiting for new servers.`);
@@ -357,13 +361,24 @@ export async function main(ns) {
     if (now - lastTargetEval > targetEvalInterval) {
       const player = hasFormulas ? ns.getPlayer() : null;
       // If a force-target override is active, skip scoring entirely and use it directly.
-      const newTargets = lastForceTarget
+      let newTargets = lastForceTarget
         ? [lastForceTarget]
         : await selectTargets(ns, maxTargets, minHackChance, minMoney, hackPercent,
         period, bnMults, hasFormulas,
         actualWeakenPerThread, execHosts, player, logQuiet,
         readStockPositions(ns));
 
+      // A 25% batch often cannot fit the first few servers. Try smaller batches
+      // before releasing the hosts, respecting explicit user thresholds.
+      if (!newTargets.length && !currentTargets.length && !lastForceTarget && execHosts.length) {
+        const floor = userSpecifiedMinMoney ? minMoney : 0;
+        const fractions = ns.args.includes('--hack-percent') ? [hackPercent] : [0.05, 0.01, 0.002];
+        for (const fraction of fractions) {
+          newTargets = await selectTargets(ns, maxTargets, minHackChance, floor, fraction, period,
+            bnMults, hasFormulas, actualWeakenPerThread, execHosts, player, logQuiet, readStockPositions(ns));
+          if (newTargets.length) { hackPercent = fraction; break; }
+        }
+      }
       // Check if our target list has changed. If a better target emerged,
       // kill the batcher on the old target and let it restart on the new one.
       const targetsChanged = !arraysEqual(currentTargets, newTargets);
@@ -411,17 +426,30 @@ export async function main(ns) {
       lastTargetEval = now;
 
       if (currentTargets.length === 0) {
-        logAlways(`WARNING: No viable targets found. Will retry in ${targetEvalInterval / 1000}s.`);
-        logAlways(`         Common causes: hacking level too low, or all targets already being batched.`);
-        // Return idle capacity to the daemon during the scoring cooldown.
+        // Allow one daemon targeting pass to vacate claimed RAM before scoring again.
+        if (!reclaiming && execHosts.length) {
+          reclaiming = true;
+          lastTargetEval = 0;
+          await ns.sleep(3000);
+          continue;
+        }
+        reclaiming = false;
+        logAlways('No viable HWGW targets. Rechecking in 30s or on fleet expansion.');
         ns.write(EXEC_HOSTS_FILE, '[]', 'w');
-        await ns.sleep(targetEvalInterval);
+        for (let i = 0; i < 15 && ns.read('/Temp/fleet-change.txt') === fleetRevision; i++) {
+          heartbeat();
+          await ns.sleep(2000);
+        }
         heartbeat();
         ns.write(EXEC_HOSTS_FILE, JSON.stringify(execHosts), 'w');
+        lastTargetEval = 0;
+        reclaiming = true;
+        await ns.sleep(3000);
         continue;
       }
     }
 
+    reclaiming = false;
     // ── Watchdog: restart dead batchers ──────────────────────────────────
     // A batcher that crashes (unhandled exception, killed by user, etc.)
     // won't clean up after itself. We detect this by checking whether its
@@ -460,6 +488,10 @@ export async function main(ns) {
         log(`Launched batcher for "${target}" (PID ${pid})`);
       } else {
         logAlways(`ERROR: Failed to launch batcher for "${target}". Not enough home RAM?`);
+        if (!activeBatchers.size && ![...prepPids.values()].some(pid => ns.isRunning(pid))) {
+          logAlways('Releasing hosts to daemon until autopilot can retry.');
+          return;
+        }
       }
     }
 
@@ -1279,26 +1311,16 @@ async function precomputeHackData(ns, hosts, hasFormulas, player) {
  * @returns {string[]} combined list of exec host hostnames
  */
 function getExecHosts(ns, worldMinRam) {
-  const purchased = getPurchasedServers(ns);
+  const purchased = getPurchasedServers(ns).filter(host => ns.serverExists(host));
   const purchasedSet = new Set(purchased);
 
   // worldMinRam <= 0 means caller explicitly wants purchased-only
   if (worldMinRam <= 0) return purchased;
 
-  // Read from the crack temp's BFS output — already computed, no extra RAM cost.
-  // Falls back gracefully if the file doesn't exist yet (first startup before crack runs).
-  let worldServers = [];
-  try {
-    const raw = ns.read('/Temp/hwgw-rooted-hosts.txt');
-    if (raw && raw !== '') {
-      worldServers = JSON.parse(raw).filter(h =>
-        h !== 'home' &&
-        !h.startsWith('hacknet') &&
-        !purchasedSet.has(h) &&
-        ns.getServerMaxRam(h) >= worldMinRam
-      );
-    }
-  } catch { /* file not written yet — purchased only this startup */ }
+  // The root sweep is in-process. No helper produces a rooted-hosts file.
+  const worldServers = getAllRootedHosts(ns).filter(h =>
+    h !== 'home' && !h.startsWith('hacknet') && !purchasedSet.has(h)
+    && ns.getServerMaxRam(h) >= worldMinRam);
 
   return [...purchased, ...worldServers];
 }
@@ -1315,7 +1337,7 @@ async function copyWorkerScripts(ns, hosts, logFn) {
   const scripts = [...WORKER_SCRIPTS, BATCHER_SCRIPT, PREP_SCRIPT];
   for (const host of hosts) {
     for (const script of scripts) {
-      if (ns.fileExists(script, "home") && !ns.fileExists(script, host)) {
+      if (ns.fileExists(script, "home") && host !== "home") {
         ns.scp(script, host, "home");
       }
     }

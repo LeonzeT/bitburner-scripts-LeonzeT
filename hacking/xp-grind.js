@@ -187,7 +187,8 @@ export async function main(ns) {
 
     // ── Deploy workers ───────────────────────────────────────────────────────
     let totalThreads = 0;
-    const hosts = getHosts();
+    let fleetRevision = ns.read('/Temp/fleet-change.txt');
+    const hosts = getHosts().filter(h => ns.serverExists(h));
 
     for (const host of hosts) {
         // Copy worker + kill stale workers via temp (removes ns.scp+ns.kill+ns.ps from static RAM).
@@ -257,6 +258,20 @@ export async function main(ns) {
 
     // ── Status loop ──────────────────────────────────────────────────────────
     while (true) {
+        // Add new servers and the unused portion of upgrades without stopping existing workers.
+        const revision = ns.read('/Temp/fleet-change.txt');
+        if (revision !== fleetRevision) {
+            let retry = false;
+            for (const host of JSON.parse(ns.read('/Temp/pserv-list.txt') || '[]')) {
+                if (!ns.serverExists(host)) continue;
+                if (!ns.fileExists(WORKER, host) && !ns.scp(WORKER, host, 'home')) { retry = true; continue; }
+                const threads = Math.floor((ns.getServerMaxRam(host) - ns.getServerUsedRam(host)) / workerRam);
+                if (threads <= 0) continue;
+                if (ns.exec(WORKER, host, threads, target, revision)) totalThreads += threads;
+                else retry = true;
+            }
+            if (!retry) fleetRevision = revision;
+        }
         const sec      = ns.getServerSecurityLevel(target);
         const minSec   = ns.getServerMinSecurityLevel(target);
         const wt       = ns.getWeakenTime(target);
