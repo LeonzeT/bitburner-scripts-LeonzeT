@@ -97,3 +97,30 @@ background alignment, failure, expiry and purchase handoff regressions are
 tested with mocked Singularity and the actual AP functions. The prior live
 worker smoke test still applies; full live SF4 campaign coordination awaits
 in-game confirmation.
+
+## Reset arbitration and scheduler diagnostics
+A live BN2 save exposed another deadlock: the normal planner reserved a
+$6.096B augmentation batch while the NMI scheduler was waiting for daemon
+warm-up. The NMI scheduler then refused to raid because an ordinary reset
+was scheduled, despite the player holding enough cash to buy NMI and having
+over half the required reputation. NMI now owns the augmentation-reset
+decision as soon as its joined provider is identified. Pending **ordinary**
+batch countdowns are canceled; the live NMI price stays reserved. This
+priority persists through temporary UI blocks and the raid failure cooldown,
+independent of the UI lease. It expires after a bounded 20-minute pursuit
+with a normal-reset opportunity if the goal has not progressed. Ready NMI
+purchases still proceed, and installation still observes reset safeguards.
+Do not cancel an already-running ascend process.
+
+The AP acquires the UI reservation *before* waiting for periodic UI jobs to
+drain. Backdoor automation completes its current backdoor and reconnects
+home, then yields rather than starting another while the lease is present.
+Custom/manual UI controllers remain protected.
+
+Read `cat /Temp/infiltration-status.txt` to see the last exact scheduler
+decision, including the goal, plan, work, retry time, and blocking scripts
+or reason. The regression fixture reproduces the anonymized saved values
+(46,557 rep, $1.045B NMI price, $1.179B cash, $6.096B ordinary reservation,
+daemon still warming up), verifies it cancels the normal batch and launches
+a raid once the daemon is ready, and tests periodic-worker draining. The
+full live SF4 installation sequence remains unverified.

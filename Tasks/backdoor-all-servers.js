@@ -1,3 +1,4 @@
+import { readLease } from "../Infil/ui-lease.js";
 import { getNsDataThroughFile, getFilePath, getConfiguration, instanceCount, log, getErrorInfo } from '../helpers.js'
 
 const argsSchema = [
@@ -84,6 +85,9 @@ export async function main(ns) {
             '/Temp/servers-being-backdoored.txt', [scriptPath]);
 
         for (const server of toBackdoor) {
+            // Complete the current backdoor and reconnect home, then yield to
+            // a higher-priority infiltration campaign before another server.
+            if(readLease(ns)){ns.print("Yielding backdoor queue to active infiltration reservation.");break;}
             if (serversBeingBackdoored.includes(server)) {
                 log(ns, `INFO: ${server} already being backdoored by a prior instance, skipping.`);
                 continue;

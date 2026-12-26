@@ -1,6 +1,6 @@
 import { NMI, PRIORITY_AUGS, AUG_RESERVE, managedMode, chooseAugGoal, extraAugTargets, chooseRaid, isManagedFactionWorker, inactiveBladeburner, safeBackgroundWork, readAugReserve, selectFactionWorkType } from "./Infil/reputation-policy.js";
 import { candidates as adaptiveCandidates, chooseAdaptivePlan, estimateMarket, sampleIncome } from './Infil/adaptive-policy.js';
-import { LEASE, TELEMETRY, readLease, releaseLease, incompatibleController } from './Infil/ui-lease.js';
+import { LEASE, TELEMETRY, readLease, releaseLease, incompatibleController, classifyRaidBlockers } from './Infil/ui-lease.js';
 import { chooseBootstrapTarget, bootstrapAllowed, uiConflict } from './Infil/bootstrap-policy.js';
 import { profile as corpProfile, funding as planFunding, trend as corpTrend, opportunity as corpOpportunity } from '/corp/economics.js';
 import {
@@ -105,7 +105,8 @@ export async function main(ns) {
     let seedActive = false, seedRetry = 0, seedInfilAttempted = false, seedInfilPid = 0;
     let adaptiveNextCheck = 0, adaptiveSample = null;
     let repNextCheck = 0, priorityHoldUntil = 0, priorityGoal = null, managedWorkKey = null;
-    let nmiCampaignUntil=0, nmiCampaignRetry=0, nmiRaidPid=0;
+    let nmiCampaignUntil=0, nmiCampaignRetry=0, nmiRaidPid=0, nmiDrainUntil=0;
+    let nmiPriorityUntil=0, nmiPriorityRetry=0;
     let ranCasino = false; // Flag to indicate whether we've stolen 10b from the casino yet
     let reservedPurchase = 0; // The amount of player money that has been reserved to purchase augmentations
     let alreadyJoinedDaedalus = false, autoJoinDaedalusUnavailable = false, reservingMoneyForDaedalus = false, disableStockmasterForDaedalus = false; // Flags to indicate that we should be keeping 100b cash on hand to earn an invite to Daedalus
@@ -169,6 +170,8 @@ export async function main(ns) {
         const runOptions = getConfiguration(ns, argsSchema);
         if (!runOptions || await instanceCount(ns) > 1) return; // Prevent multiple instances of this script from being started, even with different args.
         options = runOptions; // We don't set the global "options" until we're sure this is the only running instance
+        ns.write("/Temp/infiltration-status.txt",JSON.stringify({time:Date.now(),mode:options['infiltration-mode'],
+            reason:managedMode(options['infiltration-mode'])?"starting":"targeted infiltration not enabled"}),"w");
         initScriptPaths(ns); // Load script-paths.json so getFilePath() resolves reorganized paths (0 GB)
         // Also load script-paths.json locally — robust fallback if helpers.js wasn't updated
         try {
@@ -330,7 +333,10 @@ export async function main(ns) {
         }
         if (managedMode(options['infiltration-mode'])) {
             try { if (await tryPriorityInfiltration(ns,player)) return true; }
-            catch(err) { endNmiCampaign(ns,60000); log_once(ns,'INFO: Augmentation infiltration deferred: '+String(err).split('\n')[0]); }
+            catch(err) { endNmiCampaign(ns,60000); 
+                ns.write("/Temp/infiltration-status.txt",JSON.stringify({time:Date.now(),mode:options['infiltration-mode'],
+                    reason:"scheduler exception",error:String(err).split('\n')[0]}),"w");
+                log_once(ns,'INFO: Augmentation infiltration deferred: '+String(err).split('\n')[0]); }
         }
         if (options['infiltration-mode'] === 'adaptive' && !priorityGoal) {
             try { if (await tryAdaptiveInfiltration(ns,player)) return true; }
@@ -1103,7 +1109,9 @@ export async function main(ns) {
             if (existingDaemon && managedMode(options['infiltration-mode']) && !existingDaemon.args.includes('--infiltration-ui-lease'))
                 await killScript(ns,resolveScript('daemon'),runningScripts,existingDaemon);
             let daemonPid = launchScriptHelper(ns, resolveScript('daemon'), daemonArgs);
-            daemonStartTime = Date.now();
+            // Failed duplicate launches must not perpetually restart the
+            // warm-up timer of an already running compatible daemon.
+            if(daemonPid || (existingDaemon&&!daemonStartTime)) daemonStartTime=Date.now();
             // Open the tail window if it's the start of a new BN. Especially useful to new players.
             if (getTimeInBitnode() < 1000 * 60 * 5 || homeRam == 8) // First 5 minutes, or BN1.1 where we have 8GB ram
                 tail(ns, daemonPid);
@@ -1543,22 +1551,38 @@ export async function main(ns) {
         if(nmiCampaignUntil>0) {
             releaseLease(ns,ns.pid);
             nmiCampaignUntil=0;
+            nmiDrainUntil=0;
             lastScriptsCheck=0;
             nmiCampaignRetry=Math.max(nmiCampaignRetry,Date.now()+cooldown);
         }
-        priorityHoldUntil=0;
+        // The UI lease and the augmentation-reset priority are separate.
+        // A failed raid may yield to ordinary work without throwing away
+        // earned reputation through an unrelated augmentation reset.
     }
 
     // One bounded raid per AP pass. Re-read actual reputation and cash before
     // choosing a subsequent run; never assume a victory was redeemed.
     async function tryPriorityInfiltration(ns, player) {
         const now=Date.now();
+        let goal=null, plan=null, work=null;
+        const status=(reason,detail={})=>{
+            ns.write("/Temp/infiltration-status.txt",JSON.stringify({time:Date.now(),mode:options['infiltration-mode'],
+                reason,goal,plan,work,repNextCheck,campaignUntil:nmiCampaignUntil,...detail}),"w");
+            log_once(ns,'INFO: Infiltration scheduler: '+reason);
+            return false;
+        };
         if(nmiCampaignUntil && now>=nmiCampaignUntil)endNmiCampaign(ns,60000);
         const lease=readLease(ns,now);
-        if(!(ranCasino||options['disable-casino']) || !(4 in unlockedSFs) ||
-            resetInfo.currentNode===8 || reservingMoneyForDaedalus || prioritizeHackForWd ||
-            prioritizeHackForDaedalus || ns.getServerMaxRam("home")<32 || (lease&&lease.pid!==ns.pid)) {
-            endNmiCampaign(ns,60000);return false;
+        const gate=!(ranCasino||options['disable-casino'])?"casino bootstrap not finished":
+            !(4 in unlockedSFs)?"Singularity unavailable":resetInfo.currentNode===8?"BitNode 8 excluded":
+            reservingMoneyForDaedalus||prioritizeHackForWd||prioritizeHackForDaedalus?"Daedalus or world daemon priority":
+            ns.getServerMaxRam("home")<32?"home RAM below 32GB":lease&&lease.pid!==ns.pid?"other UI lease active":null;
+        if(gate){
+            endNmiCampaign(ns,60000);
+            // Another worker's lease is temporary; don't cancel a valid NMI
+            // priority window solely because it is currently using the UI.
+            if(gate!=="other UI lease active"){priorityHoldUntil=0;nmiPriorityUntil=0;}
+            return status(gate,{lease});
         }
         if(now<repNextCheck)return false;
         repNextCheck=now+5000;
@@ -1567,7 +1591,7 @@ export async function main(ns) {
         const dict=(method,values)=>getNsDataThroughFile(ns,
             'Object.fromEntries(ns.args.map(x=>[x,ns.singularity.'+method+'(x)]))','/Temp/infil-priority-'+method+'.txt',values);
         const owned=await getNsDataThroughFile(ns,'ns.singularity.getOwnedAugmentations(true)','/Temp/infil-priority-owned.txt');
-        if(!Array.isArray(owned))return false;
+        if(!Array.isArray(owned))return status("owned augmentation data unavailable");
         let priority=options['infiltration-priority-augs'].filter(x=>typeof x==='string'&&x!==NMI);
         const providers=await dict('getAugmentationsFromFaction',player.factions);
         const nmiInstalled=installedAugmentations.includes(NMI);
@@ -1576,7 +1600,6 @@ export async function main(ns) {
         const names=[...new Set(nmiInstalled?(discover?[...priority,...allJoined]:priority):[NMI])].filter(a=>
             a!=="NeuroFlux Governor"&&!owned.includes(a)&&allJoined.includes(a));
         const skip=options['skip-factions'].map(f=>String(f).replaceAll('_',' '));
-        let goal=null;
         if(owned.includes(NMI)&&!installedAugmentations.includes(NMI))goal={action:"install",aug:NMI};
         else if(names.length) {
             const prices=await dict('getAugmentationPrice',names), requirements=await dict('getAugmentationRepReq',names),
@@ -1598,79 +1621,126 @@ export async function main(ns) {
             ns.write(AUG_RESERVE,JSON.stringify({price:goal.price,pid:ns.pid,until:now+120000}),"w");
             if(Number(ns.read("reserve.txt")||0)<goal.price)ns.write("reserve.txt",goal.price,"w");
         } else ns.write(AUG_RESERVE,"","w");
-        if(!goal){priorityHoldUntil=0;return false;}
-        if(goal.aug!==NMI && nmiCampaignUntil)endNmiCampaign(ns);
+        if(!goal){
+            priorityHoldUntil=0;nmiPriorityUntil=0;
+            return status("no reachable augmentation goal",{joined:player.factions,providers:Object.keys(providers),ownedNMI:owned.includes(NMI)});
+        }
+        // NMI owns the reset decision as soon as we have a live provider.
+        // This happens BEFORE daemon warm-up, market cooldown, and UI
+        // contention checks so the ordinary planner cannot reserve a batch
+        // and permanently deny the reputation scheduler.
+        if(goal.aug===NMI) {
+            if(nmiPriorityUntil && now>=nmiPriorityUntil) {
+                nmiPriorityUntil=0;priorityHoldUntil=0;
+                nmiPriorityRetry=now+Math.max(300000,Number(options['install-countdown']||0)+30000);
+                endNmiCampaign(ns,60000);
+            }
+            const urgent=goal.action==="buy"||goal.action==="install";
+            if(urgent||now>=nmiPriorityRetry){
+                if(!nmiPriorityUntil)nmiPriorityUntil=now+20*60000;
+                priorityHoldUntil=nmiPriorityUntil;
+                if(reservedPurchase || installCountdown>Date.now()){
+                    log(ns,'INFO: Deferring ordinary augmentation batch in favor of NMI.',true);
+                    reservedPurchase=0;installCountdown=0;installCountdownResets=0;
+                    if(goal.price>0)ns.write("reserve.txt",goal.price,"w");
+                }
+            } else return status("NMI priority window expired; ordinary reset opportunity",{retry:nmiPriorityRetry});
+        } else {
+            priorityHoldUntil=0;nmiPriorityUntil=0;
+            if(nmiCampaignUntil)endNmiCampaign(ns);
+        }
         if(goal.action==="install") {
-            if(await shouldDelayInstall(ns,player,{}))return false;
+            if(await shouldDelayInstall(ns,player,{}))return status("existing reset safeguard");
             if(7 in unlockedSFs && await getNsDataThroughFile(ns,'ns.bladeburner.inBladeburner()')) {
                 const action=await getNsDataThroughFile(ns,'ns.bladeburner.getCurrentAction()');
-                if(action && /black/i.test(action.type))return false;
+                if(action && /black/i.test(action.type))return status("active Bladeburner black operation");
             }
             const running=await getRunningScripts(ns);
             if(findScriptHelper('ascend',running))return true;
             const pid=launchScriptHelper(ns,'ascend.js',['--install-augmentations',true,'--on-reset-script',ns.getScriptName()]);
-            if(pid){log(ns,'INFO: NMI queued; installing immediately with normal ascend workflow.',true);return true;}
-            return false;
+            if(pid){status("installing NMI",{pid});log(ns,'INFO: NMI queued; installing immediately with normal ascend workflow.',true);return true;}
+            return status("ascend launch failed");
         }
         if(goal.action==="buy") {
-            if(await shouldDelayInstall(ns,player,{}))return false;
+            // Buying is independent of installation. Preserve existing
+            // reset safeguards at the install step, but lock in the critical
+            // augmentation before any competing purchases raise its price.
             // Directly buy the critical aug before cheaper augs inflate its price.
             const bought=await getNsDataThroughFile(ns,'ns.singularity.purchaseAugmentation(ns.args[0],ns.args[1])',
                 '/Temp/infil-priority-purchase.txt',[goal.faction,NMI]);
             if(bought){
                 log(ns,'SUCCESS: Purchased '+NMI+' from '+goal.faction+'. Installing on next pass.',true);
-                priorityHoldUntil=Date.now()+120000;repNextCheck=0;
-                preserveCampaign=nmiCampaignActive(ns);return true;
+                priorityHoldUntil=nmiPriorityUntil||Date.now()+120000;repNextCheck=0;
+                preserveCampaign=nmiCampaignActive(ns);status("NMI purchased");return true;
             }
-            return false;
+            return status("NMI purchase API returned false");
         }
-        if(reservedPurchase || installCountdown>Date.now() || (goal.aug===NMI && now<nmiCampaignRetry))return false;
+        if(reservedPurchase || installCountdown>Date.now())return status("augmentation install already scheduled");
+        if(goal.aug===NMI && now<nmiCampaignRetry)return status("NMI campaign retry cooldown",{retry:nmiCampaignRetry});
         const running=await getRunningScripts(ns);
         const inDivision=(7 in unlockedSFs)?await getNsDataThroughFile(ns,'ns.bladeburner.inBladeburner()'):false;
         const worker=running.find(isManagedFactionWorker);
-        if(worker?.args.includes("--crime-focus") && goal.aug!==NMI)return false;
+        if(worker?.args.includes("--crime-focus") && goal.aug!==NMI)return status("gang rush has priority over non-NMI goal");
         const inactiveBB=p=>inactiveBladeburner(p,inDivision,player.skills);
         const blockers=running.filter(p=>!isManagedFactionWorker(p)&&!inactiveBB(p));
         const mature=daemonStartTime>0 && Date.now()-daemonStartTime>60000;
-        if(incompatibleController(blockers,mature))return false;
-        const work=await getNsDataThroughFile(ns,'ns.singularity.getCurrentWork()','/Temp/infil-priority-work.txt');
+        const conflicts=classifyRaidBlockers(blockers,mature);
+        if(conflicts.hard.length)return status("incompatible UI controller",{blockers:conflicts.hard});
+        if(conflicts.soft.length&&goal.aug!==NMI)return status("waiting for UI controller",{blockers:conflicts.soft});
+        work=await getNsDataThroughFile(ns,'ns.singularity.getCurrentWork()','/Temp/infil-priority-work.txt');
         // If the previous raid left a background crime/faction action in
         // progress, the AP-owned lease record proves it came from this workflow.
         const key=w=>w?JSON.stringify([w.type,w.factionName,w.companyName,w.crimeType]):null;
         const currentManaged=!!worker || (managedWorkKey!==null && key(work)===managedWorkKey);
-        if(!safeBackgroundWork(work,currentManaged,installedAugmentations.includes(NMI),goal.aug===NMI))return false;
+        if(!safeBackgroundWork(work,currentManaged,installedAugmentations.includes(NMI),goal.aug===NMI))return status("protected or unmanaged player work");
         let telemetry=null;
         try{telemetry=JSON.parse(ns.read(TELEMETRY));}catch{}
         const market=estimateMarket(telemetry,now,resetInfo.lastAugReset);
-        const plan=chooseRaid({player,goal,marketFloors:market.floors,repMultiplier:bitNodeMults?.InfiltrationRep,
+        plan=chooseRaid({player,goal,marketFloors:market.floors,repMultiplier:bitNodeMults?.InfiltrationRep,
             moneyMultiplier:bitNodeMults?.InfiltrationMoney,stayInCity:work?.type==="COMPANY"});
         ns.write('/Temp/infiltration-priority.txt',JSON.stringify({time:now,goal,plan}),"w");
-        if(!plan)return false;
+        if(!plan)return status("no suitable raid at current stats or market demand",{market,multipliers:{rep:bitNodeMults?.InfiltrationRep,money:bitNodeMults?.InfiltrationMoney}});
         // Other augmentations remain opportunistic. NMI alone gets a bounded
         // campaign that reserves the UI even during a short market cooldown.
         if(plan.action==="wait" && goal.aug!==NMI){
-            repNextCheck=now+Math.max(5000,Math.ceil(plan.wait*1000));return false;
+            repNextCheck=now+Math.max(5000,Math.ceil(plan.wait*1000));return status("market cooldown");
         }
         const file='Infil/direct-infil.js',ram=getScriptRamSafe(file);
-        if(!ram || getFreeHomeRam()<Math.max(ram,helperRam(ns,'singularity.getCurrentWork'),helperRam(ns,'ps')))return false;
-        ns.write(LEASE,JSON.stringify({pid:ns.pid,until:now+120000}),"w");
+        if(!ram || getFreeHomeRam()<Math.max(ram,helperRam(ns,'singularity.getCurrentWork'),helperRam(ns,'ps')))return status("worker missing or insufficient free RAM",{ram,free:getFreeHomeRam()});
+        ns.write(LEASE,JSON.stringify({pid:ns.pid,until:Date.now()+120000}),"w");
+        // Claim the lease *before* waiting for already-running periodic tools.
+        // Otherwise daemon can relaunch the same tools forever and the raid
+        // never obtains a clean interval. Existing workers exit cooperatively.
+        const drain=conflicts=>{
+            if(goal.aug!==NMI || conflicts.hard.length) return status("UI conflict after lease",{blockers:[...conflicts.hard,...conflicts.soft]});
+            if(!nmiCampaignUntil)nmiCampaignUntil=Math.min(nmiPriorityUntil,Date.now()+20*60000);
+            if(!nmiDrainUntil)nmiDrainUntil=Date.now()+120000;
+            if(Date.now()>=nmiDrainUntil)return status("timed out draining existing UI tasks",{blockers:conflicts.soft});
+            preserveCampaign=true;
+            repNextCheck=Date.now()+3000;
+            ns.write(LEASE,JSON.stringify({pid:ns.pid,until:Date.now()+120000}),"w");
+            return status("draining existing UI tasks",{blockers:conflicts.soft,drainUntil:nmiDrainUntil});
+        };
         let adopted=false;
         try{
             await ns.sleep(250);
             const current=await getRunningScripts(ns);
-            if(incompatibleController(current.filter(p=>!isManagedFactionWorker(p)&&!inactiveBB(p)),mature))return false;
+            const first=classifyRaidBlockers(current.filter(p=>!isManagedFactionWorker(p)&&!inactiveBB(p)),mature);
+            if(first.hard.length||first.soft.length)return drain(first);
             // Pause only our tagged faction worker and an inactive Bladeburner
             // waiter, not their underlying game work or any hacks/stocks.
             for(const p of current.filter(p=>isManagedFactionWorker(p)||inactiveBB(p))) {
-                if(!await killScript(ns,p.filename,current,p)&&ns.isRunning(p.pid))return false;
+                if(!await killScript(ns,p.filename,current,p)&&ns.isRunning(p.pid))return status("managed controller could not pause",{blockers:[p.filename]});
             }
             // No pending faction/Bladeburner helper may race the UI after the
             // controller is stopped. Re-read once the transient children settle.
             await ns.sleep(400);
             const again=await getRunningScripts(ns);
-            if(incompatibleController(again,mature))return false;
+            const pending=classifyRaidBlockers(again,mature);
+            if(pending.hard.length||pending.soft.length)return drain(pending);
+            nmiDrainUntil=0;
             const recheck=await getNsDataThroughFile(ns,'ns.singularity.getCurrentWork()','/Temp/infil-priority-work.txt');
-            if(!safeBackgroundWork(recheck,currentManaged,installedAugmentations.includes(NMI),goal.aug===NMI))return false;
+            if(!safeBackgroundWork(recheck,currentManaged,installedAugmentations.includes(NMI),goal.aug===NMI))return status("player work changed after lease",{work:recheck});
             if(currentManaged)managedWorkKey=key(recheck);
             if(goal.aug===NMI){
                 // If we took over an auto-assigned activity, point the existing
@@ -1688,32 +1758,32 @@ export async function main(ns) {
                     }catch(err){log_once(ns,'INFO: Could not align background work; continuing raid.');}
                 }
                 if(!nmiCampaignUntil){
-                    nmiCampaignUntil=Date.now()+20*60000;
-                    priorityHoldUntil=nmiCampaignUntil;
+                    nmiCampaignUntil=Math.min(nmiPriorityUntil,Date.now()+20*60000);
                 }
                 if(plan.action==="wait"){
                     repNextCheck=now+Math.max(5000,Math.ceil(plan.wait*1000));
                     preserveCampaign=true;
                     ns.write(LEASE,JSON.stringify({pid:ns.pid,until:Date.now()+120000}),"w");
                     log_once(ns,'INFO: NMI infiltration waiting briefly for market demand; background work remains active.');
-                    return false;
+                    return status("market cooldown; NMI campaign retained");
                 }
             }
             if(plan.city!==player.city) {
-                if(recheck?.type==="COMPANY")return false; // don't move a worker away from its company
-                if(!await getNsDataThroughFile(ns,'ns.singularity.travelToCity(ns.args[0])','/Temp/infil-priority-travel.txt',[plan.city]))return false;
+                if(recheck?.type==="COMPANY")return status("company job prevents travel"); // don't move a worker away from its company
+                if(!await getNsDataThroughFile(ns,'ns.singularity.travelToCity(ns.args[0])','/Temp/infil-priority-travel.txt',[plan.city]))return status('travel API returned false');
             }
-            if(getFreeHomeRam()<ram)return false;
+            if(getFreeHomeRam()<ram)return status("insufficient free RAM after lease",{ram,free:getFreeHomeRam()});
             const minDemand=Math.max(.35,plan.target.optimal.minimumActualDemand-.03);
             const args=['--bootstrap','--priority','--start','--reward',goal.action==='rep'?'rep':'money',
                 '--company',plan.target.name,'--runs',1,'--min-demand',minDemand,'--wait',75];
             if(goal.action==='rep')args.push('--faction',goal.faction,'--min-rep',Math.max(1,Math.floor(Math.min(goal.need,plan.expected*.5))));
             else args.push('--min-cash',Math.max(1,Math.floor(Math.min(goal.price-player.money,plan.expected*.5))));
             const pid=launchScriptHelper(ns,file,args,false);
-            if(!pid)return false;
+            if(!pid)return status("infiltration worker launch returned zero");
             seedInfilPid=pid;adopted=true;
             if(goal.aug===NMI){nmiRaidPid=pid;preserveCampaign=true;}
             ns.write(LEASE,JSON.stringify({pid,until:Date.now()+120000}),"w");
+            status('raid launched',{pid});
             log(ns,'INFO: Infiltrating '+plan.target.name+' for '+goal.aug+' via '+goal.faction+' ('+goal.action+').',true);
             return true;
         }finally{

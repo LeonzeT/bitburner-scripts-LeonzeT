@@ -15,8 +15,8 @@ export function releaseLease(ns,pid) {
 export function sensitiveScript(filename) {
     const path=String(filename||"");
     const name=path.split("/").pop();
-    if(/(?:^|\/)Temp\//i.test(path)&&/singularity.*(?:workForFaction|workForCompany|commitCrime|travelToCity|gymWorkout|universityCourse|installBackdoor|stopAction)/i.test(name))return true;
-    return /^(?:casino|work-for-factions|faction-manager|backdoor-all-servers|bladeburner|stanek|ascend|autoinfil|infiltrator|infil-nav|direct-infil|graft(?:ing)?)(?:\.js)?$/i.test(name);
+    if(/(?:^|\/)Temp\//i.test(path)&&/singularity.*(?:workForFaction|workForCompany|commitCrime|travelToCity|gymWorkout|universityCourse|installBackdoor|connect|stopAction)/i.test(name))return true;
+    return /^(?:casino|work-for-factions|faction-manager|backdoor-all-servers(?:\.js\.backdoor-one)?|bladeburner|stanek|ascend|autoinfil|infiltrator|infil-nav|direct-infil|graft(?:ing)?)(?:\.js)?$/i.test(name);
 }
 export function incompatibleController(running,daemonMature) {
     if(!Array.isArray(running))return true;
@@ -25,4 +25,20 @@ export function incompatibleController(running,daemonMature) {
         if(/^daemon(?:\.js)?$/i.test(file)) return !(daemonMature && (p.args||[]).includes("--infiltration-ui-lease"));
         return sensitiveScript(file);
     });
+}
+
+// Periodic workers may be drained under the lease. A custom controller or
+// active user-facing task still blocks; don't cancel it to get a raid.
+export function classifyRaidBlockers(running,mature){
+    const soft=[],hard=[];
+    if(!Array.isArray(running))return {soft,hard:["process list unavailable"]};
+    for(const p of running) {
+        if(!incompatibleController([p],mature))continue;
+        const path=String(p.filename||"");
+        const name=path.split("/").pop();
+        const transient=/^(?:faction-manager|backdoor-all-servers(?:\.js\.backdoor-one)?)(?:\.js)?$/i.test(name)
+            && !(p.args||[]).includes("--purchase") || /(?:^|\/)Temp\//i.test(path);
+        (transient?soft:hard).push(path);
+    }
+    return {soft,hard};
 }
