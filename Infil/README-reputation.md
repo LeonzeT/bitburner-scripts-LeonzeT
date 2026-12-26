@@ -233,3 +233,38 @@ independently checks the canonical infiltration state before Start. It also
 bounds failed transitions, pauses on unrelated game dialogs, and reports
 the selected company and navigation error in its telemetry. Tests reproduce
 the altered title and verify no raid starts at an unexpected company.
+
+## Timing failures and post-install risk
+A late Slash/guard stage formerly relied on polling the model's phase every
+15ms. Slow browser timers could miss the 250–800ms distraction window. The
+worker now subscribes to the game's actual stage-update event and only sends
+the normal space action in the verified distracted phase. It unsubscribes on
+completion/exit, continues to use the normal game result, and never presses
+during setup or alert. A real failure records the observed floor and stage;
+the exact informational infiltration-hospitalization alert can be closed,
+not arbitrary dialogs.
+
+Autopilot releases the UI on a failure and resumes ordinary work. Verified
+gameplay failures temporarily exclude the company for both rewards (rather
+than merely its selected payout), allow re-planning after 15s, and impose a
+10-floor safety cap for five minutes (5 floors on repeated gameplay failure).
+A rejected payout preview gets a 30s scheduler delay and reward-specific
+company cooldown; missing telemetry or unrelated UI gets the previous 120s
+global backoff. Company cooldowns are bounded and expire.
+
+Every managed target is tested against current stats after the last reset,
+the final floor's difficulty (starting difficulty + floors/50), and whether
+current HP can survive a single mistake (3 × starting security, halved by
+SoA - phyzical WKS harmonizer). The late-floor ceiling is 3.35 for up to
+6 floors, 3.15 for 7–10, and 3.0 for 11–15. The worker also validates the
+live model's final difficulty before pressing Start. Ordinary casino
+bootstrap uses its own short, more permissive threshold and health check.
+
+The post-NMI planner samples actual aggregate combat/charisma and max-HP
+growth during ongoing controlled crime/gym/class work, discards samples
+across aug resets or activity changes, and estimates how long a higher
+yield company would take to unlock. It can wait briefly for verified
+productive existing training if the estimated resource completion is
+materially faster, but does not force an unmeasured gym loop or replace
+manual work. Unsafe company diagnostics include the required aggregate
+stats and HP. These are conservative forecasts, not guaranteed times.

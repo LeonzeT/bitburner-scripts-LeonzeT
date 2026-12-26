@@ -1,5 +1,5 @@
 // Targeted, opt-in augmentations. No automatic membership changes or donations.
-import { CITY } from "./bootstrap-policy.js";
+import { CITY, raidSafety } from "./bootstrap-policy.js";
 import { candidates, chooseAdaptivePlan } from "./adaptive-policy.js";
 export const NMI = "Neuroreceptor Management Implant";
 export const PRIORITY_AUGS = ["The Red Pill","CashRoot Starter Kit","Neuregen","BitWire","Synaptic Enhancement Implant",
@@ -48,7 +48,7 @@ export function extraAugTargets({names,stats,prices,requirements,prereqs,provide
             return {a,gap};
         }).filter(x=>x.gap>0&&Number.isFinite(x.gap)).sort((a,b)=>a.gap-b.gap||prices[a.a]-prices[b.a]).map(x=>x.a);
 }
-export function chooseRaid({player,goal,marketFloors,repMultiplier,moneyMultiplier,stayInCity=false}) {
+export function chooseRaid({player,goal,marketFloors,repMultiplier,moneyMultiplier,stayInCity=false,maxFloors=15,exclude=()=>false,damageMultiplier=1}) {
     if(!goal||!["rep","money"].includes(goal.action))return null;
     const mode=goal.action==="rep"?"rep":"money";
     const multiplier=mode==="rep"?repMultiplier:moneyMultiplier;
@@ -58,8 +58,8 @@ export function chooseRaid({player,goal,marketFloors,repMultiplier,moneyMultipli
         const travel=city===player.city?0:200000;
         if(travel && (player.money<1000000||player.money<travel))continue;
         // Prefer a conservative difficulty margin and keep each run bounded.
-        const targets=candidates({city,skills:player.skills,multiplier,mode,maxFloors:15,navigationSeconds:city===player.city?3:6})
-            .filter(t=>t.difficulty<=3.35);
+        const targets=candidates({city,skills:player.skills,multiplier,mode,maxFloors,navigationSeconds:city===player.city?3:6})
+            .map(t=>({...t,safety:raidSafety(player,t,{damageMultiplier})})).filter(t=>t.safety.safe&&!exclude(city,t.name,mode));
         const plan=chooseAdaptivePlan({targets,marketFloors,currentWork:null,mode,idleSeconds:75,minCash:1,
             remainingReputation:goal.need});
         if(plan.action==="run"||plan.action==="wait")choices.push({...plan,city,travel});
@@ -77,7 +77,7 @@ export function inactiveBladeburner(p, inDivision, skills) {
 }
 export function safeBackgroundWork(work,ownedWorker,installedNmi,priorityNmi=false) {
     if(work===null)return true;
-    return !!(ownedWorker && (["FACTION","CRIME","COMPANY"].includes(work?.type) || priorityNmi&&work?.type==="CLASS") ||
+    return !!(ownedWorker && (["FACTION","CRIME","COMPANY"].includes(work?.type) || (priorityNmi||installedNmi)&&work?.type==="CLASS") ||
         installedNmi && ["FACTION","CRIME","COMPANY"].includes(work?.type));
 }
 

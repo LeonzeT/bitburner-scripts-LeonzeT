@@ -165,9 +165,56 @@ function executeClick(button) {
         preventDefault() {}, stopPropagation() {}});
     return true;
 }
+const HOSPITAL_NOTICE="Infiltration was cancelled because you were hospitalized";
+function hospitalizationModal(doc) {
+    return [...doc.querySelectorAll(".MuiModal-root")].find(m=>
+        (m.textContent||"").trim()===HOSPITAL_NOTICE)??null;
+}
+function closeHospitalNotice(doc) {
+    const modal=hospitalizationModal(doc);
+    if(!modal)return false;
+    const buttons=[...modal.querySelectorAll("button")].filter(b=>
+        !b.disabled&&b.querySelector('[data-testid="CloseIcon"]'));
+    return buttons.length===1&&executeClick(buttons[0]);
+}
+function stageDescription(stage) {
+    if(!stage)return "unknown";
+    if(typeof stage.phase==="number"&&typeof stage.guardingEndTime==="number")return "guard distraction (phase "+stage.phase+")";
+    if(typeof stage.answer==="string"&&typeof stage.guess==="string")return "backward typing";
+    if(typeof stage.left==="string"&&typeof stage.right==="string")return "brackets";
+    if(Array.isArray(stage.choices))return "bribe";
+    if(Array.isArray(stage.code))return "arrow code";
+    if(Array.isArray(stage.grid))return "symbol grid";
+    if(Array.isArray(stage.minefield))return "minefield";
+    if(Array.isArray(stage.wires))return "wire cutting";
+    if(typeof stage.count==="number")return "countdown";
+    return "unknown stage";
+}
+const stageKeyEvent=key=>({key,altKey:false,ctrlKey:false,metaKey:false,shiftKey:false,preventDefault(){}});
+// The actual SlashModel emits updateEvent synchronously as soon as the guard
+// becomes distracted. A subscription handles it before a delayed Netscript
+// polling timer or background-tab throttle can skip the 250–800ms window.
+// Only use the ordinary stage.onKey action, never set phase or award victory.
+export function watchGuardWindow(state,onStage=()=>{}) {
+    if(typeof state?.updateEvent?.subscribe!=="function")return ()=>{};
+    const handled=new WeakSet();
+    let enabled=true;
+    const unsubscribe=state.updateEvent.subscribe(()=>{
+        if(!enabled)return;
+        const stage=state.stage;
+        onStage(stage);
+        if(state.gameStartTimestamp<0||state.results.includes("✗")||!stage||
+            typeof stage.guardingEndTime!=="number"||stage.phase!==1||
+            typeof stage.onKey!=="function"||handled.has(stage))return;
+        handled.add(stage); // before the nested state.updateEvent emit
+        try { if(state.stage===stage)stage.onKey(stageKeyEvent(" ")); } catch {}
+    });
+    let disposed=false;
+    return ()=>{if(disposed)return;disposed=true;enabled=false;try{unsubscribe();}catch{}};
+}
 export async function runSession(doc, options) {
     const {sleep, log, waitMs = 180000, reward = "manual", company = "", autoStart = false,
-        delay = 15, runs = 1, now = Date.now, bootstrap = false, faction = "", minRep = 0, priority = false, minCash = 0, minDemand = 0, onActive = () => {}, onPreview = () => {}} = options;
+        delay = 15, runs = 1, now = Date.now, bootstrap = false, faction = "", minRep = 0, priority = false, minCash = 0, minDemand = 0, maxFinalDifficulty=0, onActive = () => {}, onPreview = () => {}, onGuardCleanup = () => {}} = options;
     let victoryAt = null, selectOpened = false;
     let active = null, resultLength = 0, successes = 0, completed = 0, actedAt = now(), findAt = now(),
         stageSeen = null, steps = 0, navigationAt = 0, claimed = false, justCompleted = false;
@@ -177,7 +224,16 @@ export async function runSession(doc, options) {
     // model's canonical location before any Start or reward action.
     let mapSelected = false, openingAt = null, navigationSteps = 0, lastNavigation = "initial";
     const blockedModal = () => !!doc.querySelector('[role="dialog"], .MuiModal-root');
-    const navFail = error => ({completed, successes, error, navigationSteps, lastNavigation});
+    let cleanupGuard=()=>{}, observedStage=null, observedLevel=null, failedStage=null, failedLevel=null;
+    const observe=(stage,state)=>{
+        if(state.results.includes("✗")&&!failedStage){
+            failedStage=stageDescription(observedStage??stage);failedLevel=observedLevel??state.level;
+        }
+        observedStage=stage;observedLevel=state.level;
+    };
+    const navFail = error => ({completed, successes, error, navigationSteps, lastNavigation,
+        failedStage:failedStage??stageDescription(observedStage),failedLevel:failedLevel??observedLevel});
+    try {
     while (now() - findAt <= waitMs) {
         // Fresh nodes receive faction invitations during travel and startup.
         // Defer this specific prompt; never join or reject a faction from the
@@ -189,7 +245,19 @@ export async function runSession(doc, options) {
         }
         const state = findState(doc);
         if (!state) {
-            if (active && !justCompleted) return navFail("Infiltration closed before victory; stopped");
+            if (active && !justCompleted) {
+                const hospitalized=!!hospitalizationModal(doc);
+                if(hospitalized){
+                    const failure=navFail("Infiltration closed before victory; hospitalized");
+                    if(bootstrap&&closeHospitalNotice(doc))log("Dismissed exact infiltration hospitalization notice.");
+                    return failure;
+                }
+                if(active.results.includes("✗"))return navFail("Game recorded a failure before infiltration closed");
+                return navFail("Infiltration closed before victory; stopped");
+            }
+            // Only the exact informational alert from a previous infiltration;
+            // other native dialogs remain protected.
+            if(bootstrap&&closeHospitalNotice(doc)){log("Dismissed previous infiltration hospitalization notice.");await sleep(100);continue;}
             if (claimed && completed >= runs) return {completed, successes};
             if (company && now() >= navigationAt) {
                 if (blockedModal()) {
@@ -244,13 +312,16 @@ export async function runSession(doc, options) {
         }
         openingAt=null;mapSelected=false;
         if (active !== state) {
-            active = state; onActive(state); resultLength = state.results.length; stageSeen = null; steps = 0;
+            cleanupGuard();
+            active = state; onActive(state);observedStage=state.stage;observedLevel=state.level;failedStage=null;failedLevel=null;
+            cleanupGuard=watchGuardWindow(state,stage=>observe(stage,state));onGuardCleanup(cleanupGuard);
+            resultLength = state.results.length; stageSeen = null; steps = 0;
             findAt = now(); actedAt = now(); claimed = false; justCompleted = false; victoryAt=null; selectOpened=false;
             log("Infiltration model found: " + state.location.name);
         }
         if (state.results.length > resultLength) {
             const recent = state.results.slice(resultLength);
-            if ([...recent].some(x => x !== "✓")) return {completed, successes, error: "Game recorded a failure; stopped"};
+            if ([...recent].some(x => x !== "✓")) return navFail("Game recorded a failure; stopped");
             successes += recent.length; resultLength = state.results.length; actedAt = now();
         }
         if (visibleVictory(doc)) {
@@ -294,6 +365,9 @@ export async function runSession(doc, options) {
             if (autoStart) {
                 if (bootstrap) {
                     if(blockedModal()){lastNavigation="blocked by game dialog before start";await sleep(100);continue;}
+                    if(maxFinalDifficulty>0&&(!Number.isFinite(state.startingDifficulty)||
+                        state.startingDifficulty+state.maxLevel/50>maxFinalDifficulty))
+                        return navFail("Live late-floor difficulty exceeds safe limit");
                     const cash = previewCash(doc);
                     const demand = previewMarket(doc);
                     const rep = previewRep(doc);
@@ -311,34 +385,37 @@ export async function runSession(doc, options) {
             continue;
         }
         const stage = state.stage;
+        observe(stage,state);
         if (stage !== stageSeen) { stageSeen = stage; steps = 0; actedAt = now(); }
-        if (now() - actedAt > 30000) return {completed, successes, error: "Stage stalled; stopped"};
+        if (now() - actedAt > 30000) return navFail("Stage stalled; stopped");
         // React may briefly display the prior stage. Allow it to commit before
         // classifying a no-key stage as unknown (including victory transition).
         const a = nextAction(stage);
         if (a.error) {
             if (steps === 0 && now() - actedAt < 120) { await sleep(15); continue; }
-            return {completed, successes, error: a.error};
+            return navFail(a.error);
         }
         if (a.wait) { await sleep(15); continue; }
         if (++steps > 200) return {completed, successes, error: "Unexpected number of inputs; stopped"};
         if (state.stage !== stage) continue;
         // Submit one key to the in-game stage model, not to the document listener.
         // Never directly award completion or modify a save/reward.
-        stage.onKey({key: a.key, altKey: false, ctrlKey: false, metaKey: false, shiftKey: false, preventDefault() {}});
+        stage.onKey(stageKeyEvent(a.key));
         await sleep(delay);
     }
     return navFail("Timed out waiting for infiltration ("+lastNavigation+")");
+    } finally {cleanupGuard();onGuardCleanup(()=>{});}
 }
 export async function main(ns) {
-    const f = ns.flags([["start", false], ["reward","manual"], ["faction",""], ["priority",false], ["min-rep",0], ["company",""], ["runs",1], ["delay",15], ["wait",180], ["bootstrap",false], ["min-cash",0], ["min-demand",0], ["help",false]]);
+    const f = ns.flags([["start", false], ["reward","manual"], ["faction",""], ["priority",false], ["min-rep",0], ["company",""], ["runs",1], ["delay",15], ["wait",180], ["bootstrap",false], ["min-cash",0], ["min-demand",0], ["max-final-difficulty",0], ["help",false]]);
     if (f.help || f._.length || !["manual","money","rep"].includes(f.reward) || (f.reward==="rep"&&(!f.faction||!f.priority||!f.bootstrap)) ||
         !int(f.runs) || f.runs < 1 || f.runs > 100 || !Number.isFinite(f.delay) || f.delay < 10 || f.delay > 50 ||
         !Number.isFinite(f.wait) || f.wait < 10 || f.wait > 600 ||
         (f.runs > 1 && (!f.company || f.reward !== "money" || !f.start)) ||
         (f.bootstrap && (!f.company || !["money","rep"].includes(f.reward) || !f.start || f.runs !== 1 ||
             (f.reward==="money"&&(!Number.isFinite(f["min-cash"]) || f["min-cash"] <= 0)) ||
-            (f.reward==="rep"&&(!Number.isFinite(f["min-rep"])||f["min-rep"]<=0)) || !Number.isFinite(f["min-demand"]) || f["min-demand"]<0 || f["min-demand"]>1))) {
+            (f.reward==="rep"&&(!Number.isFinite(f["min-rep"])||f["min-rep"]<=0)) || !Number.isFinite(f["min-demand"]) || f["min-demand"]<0 || f["min-demand"]>1 ||
+            !Number.isFinite(f["max-final-difficulty"]) || f["max-final-difficulty"]<0 || f["max-final-difficulty"]>3.5))) {
         ns.tprint("Usage: run Infil/direct-infil.js [--start] [--reward manual|money|rep] [--company NAME --runs N] [--delay 15] [--wait 180] [--bootstrap --min-cash N --min-demand FRACTION]");
         ns.tprint("Visit the company and click Infiltrate Company first, or specify an exact company in your current city.");
         ns.tprint("Multiple runs require --company, --start, and --reward money. Rep mode is a single managed run: --bootstrap --priority --faction NAME --min-rep N.");
@@ -349,13 +426,14 @@ export async function main(ns) {
     if (!doc) { ns.tprint("Game UI unavailable"); return; }
     if (win.__directInfilRunning || win._infTimer) { ns.tprint("Another infiltration solver is active; stop it first."); return; }
     const token = {};
-    let ownedState = null, preview = null;
+    let ownedState = null, preview = null, cleanupGuard=()=>{};
     const cancelManaged = () => {
         if (!f.bootstrap || !ownedState || visibleVictory(doc) || findState(doc) !== ownedState) return;
         try { ownedState.cancel(); } catch { /* game may already have cancelled */ }
     };
     win.__directInfilRunning = token;
     ns.atExit(() => {
+        cleanupGuard();
         cancelManaged();
         if (win.__directInfilRunning === token) delete win.__directInfilRunning;
     });
@@ -365,18 +443,20 @@ export async function main(ns) {
             sleep: ms => ns.sleep(ms), log: msg => ns.print(msg), autoStart: f.start,
             reward: f.reward, faction:f.faction, priority:f.priority, minRep:f["min-rep"], company: f.company, runs: f.runs, delay: f.delay, waitMs: f.wait * 1000,
             bootstrap: f.bootstrap, minCash: f["min-cash"], onActive: s => { ownedState = s; },
-            minDemand:f["min-demand"], onPreview: p=>{preview=p;},
+            minDemand:f["min-demand"],maxFinalDifficulty:f["max-final-difficulty"], onPreview: p=>{preview=p;},onGuardCleanup: fn=>{cleanupGuard=fn;},
         });
         if(f.bootstrap) {
             ns.write("/Temp/infiltration-last.json",JSON.stringify({
                 ...(preview||{}),company:f.company,reward:f.reward,faction:f.faction,
                 completed:outcome.completed,successes:outcome.successes,
                 navigationSteps:outcome.navigationSteps??preview?.navigationSteps??null,lastNavigation:outcome.lastNavigation??preview?.lastNavigation??null,
+                failedStage:outcome.failedStage??null,failedLevel:outcome.failedLevel??null,
                 ended:Date.now(),pid:ns.pid,error:outcome.error||null
             }),"w");
         }
         ns.tprint(`Direct infiltration: ${outcome.completed} complete, ${outcome.successes} successful levels.`);
-        if (outcome.error) ns.tprint("Stopped: " + outcome.error);
+        if (outcome.error) ns.tprint("Stopped: " + outcome.error+
+            (outcome.failedLevel?" [floor "+outcome.failedLevel+": "+outcome.failedStage+"]":""));
     } catch (e) {
         if(f.bootstrap)ns.write("/Temp/infiltration-last.json",JSON.stringify({
             ...(preview||{}),company:f.company,reward:f.reward,faction:f.faction,
@@ -384,5 +464,5 @@ export async function main(ns) {
         }),"w");
         ns.tprint("Stopped safely: " + String(e));
     }
-    finally { cancelManaged(); if (win.__directInfilRunning === token) delete win.__directInfilRunning; }
+    finally { cleanupGuard();cancelManaged(); if (win.__directInfilRunning === token) delete win.__directInfilRunning; }
 }

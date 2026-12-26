@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import { stripTypeScriptTypes } from 'node:module';
 import assert from 'node:assert/strict';
-import { nextAction, findState, runSession, main } from '../Infil/direct-infil.js';
+import { nextAction, findState, runSession, main, watchGuardWindow } from '../Infil/direct-infil.js';
 const sourceFiles = ['Backward','Bracket','Bribe','CheatCode','Cyberpunk2077','Minesweeper','Slash','WireCutting'];
 const arrows = { ArrowUp: '↑', ArrowDown: '↓', ArrowLeft: '←', ArrowRight: '→' };
 const KEY = { SPACE:' ', UP_ARROW:'ArrowUp', DOWN_ARROW:'ArrowDown', LEFT_ARROW:'ArrowLeft', RIGHT_ARROW:'ArrowRight',
@@ -58,6 +58,33 @@ assert.ok(nextAction({onKey(){},unrecognized:true}).error);
 assert.ok(nextAction({onKey(){},left:'[',right:'x'}).error);
 assert.ok(nextAction({onKey(){},minefield:[[false]],answer:[[true]],memoryPhase:false,x:0,y:0}).error);
 console.log('Malformed/unknown states stop safely');
+// Actual upstream SlashModel emits at the start of the distraction window.
+// Deliberately skip polling entirely, as happens when a browser timer stalls.
+function eventState(){
+  const listeners=new Set();
+  const state={...makeState(3),gameStartTimestamp:1,results:"",
+    updateEvent:{subscribe(fn){listeners.add(fn);return ()=>listeners.delete(fn);},
+      emit(){for(const fn of [...listeners])fn();}},
+    onSuccess(){this.done=true;this.results+="✓";this.stage={onKey(){}};this.updateEvent.emit();},
+    onFailure(){this.failed=true;this.results+="✗";this.stage={onKey(){}};this.updateEvent.emit();}};
+  return {state,listeners};
+}
+for(let n=0;n<100;n++){
+  const {state,listeners}=eventState(), slash=new models.Slash(state);state.stage=slash;
+  const stop=watchGuardWindow(state);assert.equal(listeners.size,1);
+  state.updateEvent.emit();assert.equal(state.done,false);
+  state.callback(0); // timer phase 0 → 1; listener must act synchronously
+  assert.equal(state.done,true);assert.equal(state.failed,false);
+  assert.notEqual(state.stage,slash);
+  stop();stop();assert.equal(listeners.size,0);
+}
+{
+  const {state,listeners}=eventState();state.stage=new models.Slash(state);
+  const stop=watchGuardWindow(state);stop();state.callback(0);
+  assert.equal(state.done,false);assert.equal(listeners.size,0);
+}
+console.log("100 actual SlashModel event-window simulations pass without polling; subscription cleanup passed.");
+
 function fixture({failAt=-1,autoReward=false}={}) {
   let time=0, index=0, phase='intro', clicks=0, sentKeys=0, state;
   function refreshStage(){

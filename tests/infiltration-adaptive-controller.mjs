@@ -1,4 +1,5 @@
-import { raidCompanyKey,markRejectedCompany,companyRejected,companySpecificRaidFailure } from "../Infil/install-eta-policy.js";
+import { raidSafety,sampleRaidTraining } from "../Infil/bootstrap-policy.js";
+import { raidCompanyKey,markRejectedCompany,companyRejected,companySpecificRaidFailure,gameplayRaidFailure,forecastTraining } from "../Infil/install-eta-policy.js";
 import {NMI,managedMode,isManagedFactionWorker,inactiveBladeburner,safeBackgroundWork} from "../Infil/reputation-policy.js";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -45,14 +46,14 @@ function fixture({work=null,afterLeaseWork=work,free=32,homeRam=64,sf=true,runni
         getTimeInAug:()=>now,getScriptRamSafe:()=>1.6,getFreeHomeRam:()=>free,helperRam:()=>2.1,
         getPlayerMoneySources:()=>({sinceInstall:{hacking:cash}}),
         getNsDataThroughFile:()=>checks++?afterLeaseWork:work,getRunningScripts:()=>running,
-        adaptiveCandidates,chooseAdaptivePlan,estimateMarket,sampleIncome,raidCompanyKey,markRejectedCompany,companyRejected,companySpecificRaidFailure,LEASE,TELEMETRY,readLease:(ns,t)=>readLease(ns,t),
+        adaptiveCandidates,chooseAdaptivePlan,estimateMarket,sampleIncome,raidCompanyKey,markRejectedCompany,companyRejected,companySpecificRaidFailure,gameplayRaidFailure,forecastTraining,raidSafety,sampleRaidTraining,LEASE,TELEMETRY,readLease:(ns,t)=>readLease(ns,t),
         releaseLease,incompatibleController,daemonStartTime:mature?time:now,
         launchScriptHelper:(ns,k,args,convert)=>{events.push({k,args,convert});launched++;alive=launch;return launch?8:0;},
         log:noop,formatMoney:String,log_once:noop,
         getPlayerInfo:()=>{playerReads++;return player;},updateCachedData:noop,getStocksValue:()=>0,
         maybeDoCasino:noop,manageReservedMoney:noop,checkOnDaedalusStatus:noop,checkIfBnIsComplete:noop,
         maybeAcceptStaneksGift:noop,checkOnRunningScripts:noop,maybeInstallAugmentations:noop,shouldWeKeepRunning:()=>true};
-    const api=new Function(...Object.keys(ctx),'const rejectedInstallCompanies=new Map();let adaptiveRaidIntent=null,ranCasino=true,seedInfilPid=0,seedRetry=0,adaptiveNextCheck=0,adaptiveSample=null,repNextCheck=0,priorityHoldUntil=0,priorityGoal=null,priorityCashFallback=false,nmiCampaignUntil=0,nmiCampaignRetry=0,nmiRaidPid=0,lastScriptsCheck=0;'+
+    const api=new Function(...Object.keys(ctx),'const rejectedInstallCompanies=new Map();let adaptiveRaidIntent=null,raidRiskUntil=0,raidRiskFloors=15,raidTrainingSample=null,ranCasino=true,seedInfilPid=0,seedRetry=0,adaptiveNextCheck=0,adaptiveSample=null,repNextCheck=0,priorityHoldUntil=0,priorityGoal=null,priorityCashFallback=false,nmiCampaignUntil=0,nmiCampaignRetry=0,nmiRaidPid=0,lastScriptsCheck=0;'+
         fn(ap,"tryAdaptiveInfiltration")+'\n'+fn(ap,"endNmiCampaign")+'\n'+fn(ap,"mainLoop")+'\nreturn {attempt:()=>tryAdaptiveInfiltration(ns,player),loop:()=>mainLoop(ns)};')(...Object.values(ctx));
     return {ns,disk,events,api,get launched(){return launched},get playerReads(){return playerReads},
         advance(){now+=31000;cash+=income;},finish(result=null){alive=false;if(result)disk.set(TELEMETRY,JSON.stringify(result));}};

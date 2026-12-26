@@ -1,4 +1,5 @@
-import { installThresholds,readyToInstall,validInstallSnapshot,measureInstallIncome,raidChoices,planNextInstall,raidCompanyKey,markRejectedCompany,companyRejected,companySpecificRaidFailure } from "../Infil/install-eta-policy.js";
+import { raidSafety,sampleRaidTraining } from "../Infil/bootstrap-policy.js";
+import { installThresholds,readyToInstall,validInstallSnapshot,measureInstallIncome,raidChoices,planNextInstall,raidCompanyKey,markRejectedCompany,companyRejected,companySpecificRaidFailure,gameplayRaidFailure,forecastTraining } from "../Infil/install-eta-policy.js";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { NMI,PRIORITY_AUGS,AUG_RESERVE,managedMode,readAugReserve,chooseAugGoal,extraAugTargets,chooseRaid,isManagedFactionWorker,inactiveBladeburner,safeBackgroundWork,selectFactionWorkType,extendNmiPriority } from "../Infil/reputation-policy.js";
@@ -18,7 +19,7 @@ assert.equal(extendNmiPriority(1200000,3600000,1140000,goal,success),1440000);
 assert.equal(extendNmiPriority(3500000,3600000,3490000,goal,success),3600000);
 assert.equal(extendNmiPriority(1200000,3600000,1140000,goal,{...success,faction:"CyberSec"}),1200000);assert.equal(goal.need,73126);assert.equal(goal.action,"rep");
 const raid=chooseRaid({player,goal,marketFloors:0,repMultiplier:1,moneyMultiplier:1});
-assert.ok(raid.target.difficulty<=3.35);assert.equal(raid.city,"Volhaven");assert.equal(raid.target.name,"LexoCorp");
+assert.ok(raid.target.difficulty<=3.35);assert.equal(raid.city,"Volhaven");assert.equal(raid.target.name,"CompuTek");
 assert.equal(chooseRaid({player,goal,marketFloors:0,repMultiplier:1,moneyMultiplier:1,stayInCity:true}).city,"New Tokyo");
 assert.equal(selectFactionWorkType(["Hacking","Security"],skill),"hacking");
 assert.equal(chooseAugGoal({...base,reps:{...base.reps,"Tian Di Hui":75000}}).action,"buy");
@@ -61,7 +62,7 @@ function fixture({work={type:"CRIME",crimeType:"Homicide"},factionRep=1874,owned
             actions.push(["purchase",f,a]);if(factionRep>=75000&&money>=price){owned.push(a);return true;}return false;},
         travelToCity:city=>{actions.push(["travel",city]);if(travel)p.city=city;return travel}};
     const ctx={ns,player:p,NMI,chooseAugGoal,extraAugTargets,chooseRaid,estimateMarket,safeBackgroundWork,isManagedFactionWorker,inactiveBladeburner,
-        AUG_RESERVE,LEASE,TELEMETRY,readLease,releaseLease,incompatibleController,classifyRaidBlockers,installThresholds,readyToInstall,validInstallSnapshot,measureInstallIncome,raidChoices,planNextInstall,raidCompanyKey,markRejectedCompany,companyRejected,companySpecificRaidFailure,Date:{now:()=>now},managedMode,selectFactionWorkType,extendNmiPriority,
+        AUG_RESERVE,LEASE,TELEMETRY,readLease,releaseLease,incompatibleController,classifyRaidBlockers,installThresholds,readyToInstall,validInstallSnapshot,measureInstallIncome,raidChoices,planNextInstall,raidCompanyKey,markRejectedCompany,companyRejected,companySpecificRaidFailure,gameplayRaidFailure,forecastTraining,raidSafety,sampleRaidTraining,Date:{now:()=>now},managedMode,selectFactionWorkType,extendNmiPriority,
         options:{"infiltration-mode":mode,"infiltration-curated-only":curatedOnly,"infiltration-priority-augs":PRIORITY_AUGS,"skip-factions":[],"install-at-aug-count":1,"install-at-aug-plus-nf-count":1,"install-for-augs":[]},
         ranCasino:true,playerInGang:false,rushGang:crimeFocus,dictOwnedSourceFiles:{},resetInfo:{currentNode:node,lastAugReset:0},unlockedSFs:{4:3,7:1},reservingMoneyForDaedalus:false,
         prioritizeHackForWd:false,prioritizeHackForDaedalus:false,installedAugmentations:installed,daemonStartTime:1e6-daemonAge,
@@ -74,7 +75,7 @@ function fixture({work={type:"CRIME",crimeType:"Homicide"},factionRep=1874,owned
         ensureInfiltrationHeadroom:()=>false,getPlayerInfo:()=>p,updateCachedData:()=>{},getStocksValue:()=>0,maybeDoCasino:()=>false,tryAdaptiveInfiltration:()=>{actions.push(["adaptive-cash"]);return false;},
         manageReservedMoney:()=>{},checkOnDaedalusStatus:()=>{},checkIfBnIsComplete:()=>{},maybeAcceptStaneksGift:()=>{},maybeInstallAugmentations:()=>actions.push(["ordinary-reset"]),
         shouldWeKeepRunning:()=>true};
-    const code='const rejectedInstallCompanies=new Map();let adaptiveRaidIntent=null,installIncomeSample=null,etaDataMissingSince=0,repNextCheck=0,priorityHoldUntil=0,priorityGoal=null,priorityCashFallback=false,priorityHoldStarted=false,managedWorkKey=null,seedInfilPid=0,lastScriptsCheck=0,nmiCampaignUntil=0,nmiCampaignRetry=0,nmiRaidPid=0,nmiDrainUntil=0,nmiPriorityUntil=0,nmiPriorityRetry=0,nmiPriorityMaxUntil=0,adaptiveNextCheck=0,seedRetry=0;'+
+    const code='const rejectedInstallCompanies=new Map();let adaptiveRaidIntent=null,raidRiskUntil=0,raidRiskFloors=15,raidTrainingSample=null,installIncomeSample=null,etaDataMissingSince=0,repNextCheck=0,priorityHoldUntil=0,priorityGoal=null,priorityCashFallback=false,priorityHoldStarted=false,managedWorkKey=null,seedInfilPid=0,lastScriptsCheck=0,nmiCampaignUntil=0,nmiCampaignRetry=0,nmiRaidPid=0,nmiDrainUntil=0,nmiPriorityUntil=0,nmiPriorityRetry=0,nmiPriorityMaxUntil=0,adaptiveNextCheck=0,seedRetry=0;'+
         fn("nmiCampaignActive")+fn("endNmiCampaign")+fn("nextInstallInfiltrationGoal")+fn("tryPriorityInfiltration")+fn("mainLoop")+
         ';return {api:()=>tryPriorityInfiltration(ns,player),loop:()=>mainLoop(ns),active:()=>nmiCampaignActive(ns),reserve:()=>reservedPurchase,priorityHold:()=>priorityHoldUntil};';
     // Represent the actual normal AP launch gate: no worker relaunch while AP
@@ -178,6 +179,21 @@ assert.match(JSON.parse(etaStale.disk.get("/Temp/infiltration-status.txt")).reas
 assert.ok(!etaStale.actions.some(a=>a[0]==="adaptive-cash"));
 etaStale.tick(121000);await etaStale.loop();
 assert.ok(etaStale.actions.some(a=>a[0]==="adaptive-cash"),"stale data may eventually fall back to bounded opportunistic cash");
+// Reproduce a late-floor real minigame fault. Release UI, block the
+// failed company for both rewards, then re-plan after 15s with shorter raids.
+let failedGuard=fixture();assert.equal(await failedGuard.api(),true);
+const failedCompany=failedGuard.actions.find(a=>a[0]==="launch")[2][failedGuard.actions.find(a=>a[0]==="launch")[2].indexOf("--company")+1];
+failedGuard.finish({success:false,error:"Missed guard distraction window",elapsed:45000});
+await failedGuard.loop();
+const rejectedGuard=JSON.parse(failedGuard.disk.get("/Temp/infiltration-install-rejected.txt"));
+assert.equal(rejectedGuard.length,2);assert.ok(rejectedGuard.every(x=>x.name===failedCompany));
+assert.deepEqual(new Set(rejectedGuard.map(x=>x.reward)),new Set(["rep","money"]));
+assert.equal(JSON.parse(failedGuard.disk.get("/Temp/infiltration-install-last-failure.txt")).raidRiskFloors,10);
+assert.equal(await failedGuard.api(),false);
+failedGuard.tick(16000);
+assert.equal(await failedGuard.api(),true);
+const alternate=JSON.parse(failedGuard.disk.get("/Temp/infiltration-status.txt")).plan;
+assert.notEqual(alternate.target.name,failedCompany);assert.ok(alternate.target.floors<=10);
 // Campaign regression: a successful raid returns the UI reservation to AP,
 // conventional faction automation never relaunches in the between-raid pass,
 // and the next raid uses the real updated reputation.

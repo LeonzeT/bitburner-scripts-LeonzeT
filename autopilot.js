@@ -1,8 +1,8 @@
 import { NMI, PRIORITY_AUGS, AUG_RESERVE, managedMode, chooseAugGoal, extraAugTargets, chooseRaid, isManagedFactionWorker, inactiveBladeburner, safeBackgroundWork, readAugReserve, selectFactionWorkType, extendNmiPriority } from "./Infil/reputation-policy.js";
-import { installThresholds, readyToInstall, validInstallSnapshot, measureInstallIncome, raidChoices, planNextInstall, raidCompanyKey, markRejectedCompany, companyRejected, companySpecificRaidFailure } from './Infil/install-eta-policy.js';
+import { installThresholds, readyToInstall, validInstallSnapshot, measureInstallIncome, raidChoices, planNextInstall, raidCompanyKey, markRejectedCompany, companyRejected, companySpecificRaidFailure, gameplayRaidFailure, forecastTraining } from './Infil/install-eta-policy.js';
 import { candidates as adaptiveCandidates, chooseAdaptivePlan, estimateMarket, sampleIncome } from './Infil/adaptive-policy.js';
 import { LEASE, TELEMETRY, readLease, releaseLease, incompatibleController, classifyRaidBlockers } from './Infil/ui-lease.js';
-import { chooseBootstrapTarget, bootstrapAllowed, uiConflict } from './Infil/bootstrap-policy.js';
+import { chooseBootstrapTarget, bootstrapAllowed, uiConflict, raidSafety, sampleRaidTraining } from './Infil/bootstrap-policy.js';
 import { profile as corpProfile, funding as planFunding, trend as corpTrend, opportunity as corpOpportunity } from '/corp/economics.js';
 import {
     setupComplete as isComplete } from "/corp/setup-state.js";
@@ -107,7 +107,7 @@ export async function main(ns) {
     let adaptiveNextCheck = 0, adaptiveSample = null;
     let installIncomeSample = null, etaDataMissingSince = 0;
     const rejectedInstallCompanies = new Map();
-    let adaptiveRaidIntent=null;
+    let adaptiveRaidIntent=null, raidRiskUntil=0, raidRiskFloors=15, raidTrainingSample=null;
     let repNextCheck = 0, priorityHoldUntil = 0, priorityGoal = null, priorityCashFallback = false, managedWorkKey = null;
     let nmiCampaignUntil=0, nmiCampaignRetry=0, nmiRaidPid=0, nmiDrainUntil=0;
     let nmiPriorityUntil=0, nmiPriorityRetry=0, nmiPriorityMaxUntil=0;
@@ -316,18 +316,33 @@ export async function main(ns) {
                     autoRaid.reward==="rep"&&(ended?.faction!==autoRaid.faction||!(ended.rep>0))||
                     autoRaid.reward==="money"&&!(ended?.cash>0));
                 if (ended?.pid!==seedInfilPid || ended.completed!==1 || ended.error || raidMismatch) {
-                    if(autoRaid&&ended?.pid===seedInfilPid&&companySpecificRaidFailure(ended.error)){
-                        const rejected=markRejectedCompany(rejectedInstallCompanies,autoRaid.city,autoRaid.company,autoRaid.reward,Date.now(),ended.error);
+                    const now=Date.now(), exact=ended?.pid===seedInfilPid;
+                    const gameplay=exact&&gameplayRaidFailure(ended.error);
+                    const companyFailure=exact&&companySpecificRaidFailure(ended.error);
+                    let backoff=120000;
+                    if(autoRaid&&companyFailure){
+                        // Reject a bad company/reward preview, but a real
+                        // minigame failure affects both kinds of redemption.
+                        const rewards=gameplay?["rep","money"]:[autoRaid.reward];
+                        for(const reward of rewards)markRejectedCompany(rejectedInstallCompanies,autoRaid.city,autoRaid.company,reward,now,ended.error);
                         ns.write("/Temp/infiltration-install-rejected.txt",JSON.stringify([...rejectedInstallCompanies.values()]),"w");
-                        log_once(ns,"INFO: Raid rejected at "+rejected.name+" ("+rejected.reward+"); retry after cooldown.");
+                        if(gameplay){
+                            raidRiskFloors=now<raidRiskUntil?Math.max(5,raidRiskFloors-5):10;
+                            raidRiskUntil=now+5*60000;
+                            backoff=15000;
+                        }else backoff=30000;
+                        log(ns,"INFO: Raid failed at "+autoRaid.company+"; replanning in "+(backoff/1000)+"s"+
+                            (gameplay?" with shorter raids (max "+raidRiskFloors+" floors).":"; company/reward temporarily skipped."),true);
                     }
                     // Missing telemetry, unrelated dialogs, interruption or
-                    // a manual UI takeover get only the ordinary global backoff.
-                    if(autoRaid)ns.write("/Temp/infiltration-install-last-failure.txt",JSON.stringify({time:Date.now(),...autoRaid,
-                        reason:ended?.pid!==seedInfilPid?"missing exact worker telemetry":ended.error??"unexpected worker result"}),"w");
-                    adaptiveNextCheck=Math.max(adaptiveNextCheck,Date.now()+120000);
-                    repNextCheck=Math.max(repNextCheck,Date.now()+120000);
-                    endNmiCampaign(ns,120000);
+                    // a manual UI takeover retain the conservative global backoff.
+                    if(autoRaid)ns.write("/Temp/infiltration-install-last-failure.txt",JSON.stringify({time:now,...autoRaid,
+                        reason:!exact?"missing exact worker telemetry":ended.error??"unexpected worker result",
+                        failedStage:exact?ended.failedStage??null:null,failedLevel:exact?ended.failedLevel??null:null,
+                        retryAt:now+backoff,raidRiskFloors:now<raidRiskUntil?raidRiskFloors:15}),"w");
+                    adaptiveNextCheck=Math.max(adaptiveNextCheck,now+backoff);
+                    repNextCheck=Math.max(repNextCheck,now+backoff);
+                    endNmiCampaign(ns,backoff);
                 } else if(nmiRaidPid===seedInfilPid) {
                     const now=Date.now();
                     nmiPriorityUntil=extendNmiPriority(nmiPriorityUntil,nmiPriorityMaxUntil,now,priorityGoal,ended);
@@ -1662,6 +1677,9 @@ export async function main(ns) {
         const work=await getNsDataThroughFile(ns,'ns.singularity.getCurrentWork()','/Temp/infil-eta-work.txt');
         if(!safeBackgroundWork(work,!!worker,true))return wait("protected player work");
         const allowRep=!worker?.args.includes("--crime-focus")&&!rushGang;
+        const training=sampleRaidTraining(raidTrainingSample,{player,work,now,reset:resetInfo.lastAugReset});
+        raidTrainingSample=training.sample;
+        const damageMultiplier=installedAugmentations.includes("SoA - phyzical WKS harmonizer") ? .5 : 1;
         const mapProviders=a=>a.providers.filter(f=>player.factions.includes(f)&&!skip.includes(f)&&providers[f]?.includes(a.name))
             .map(f=>({faction:f,work:!!workTypes[f]?.length,raid:!!workTypes[f]?.length,
                 donationRate:info.factions[f]?.donationRate??0}));
@@ -1680,13 +1698,17 @@ export async function main(ns) {
         if(!sample.rates)return wait("collecting passive income and reputation sample");
         const market=estimateMarket(telemetry,now,resetInfo.lastAugReset);
         const raids=raidChoices({player,marketFloors:market.floors,repMultiplier:bitNodeMults?.InfiltrationRep,
-            moneyMultiplier:bitNodeMults?.InfiltrationMoney,stayInCity:work?.type==="COMPANY",rejected:rejectedInstallCompanies,now});
+            moneyMultiplier:bitNodeMults?.InfiltrationMoney,stayInCity:["COMPANY","CLASS"].includes(work?.type),rejected:rejectedInstallCompanies,now,maxFloors:now<raidRiskUntil?raidRiskFloors:15,damageMultiplier});
         const rejected=[...rejectedInstallCompanies.values()].filter(r=>r.until>now);
         const queued={unique:fm.awaiting_install_count_ex_nf??0,total:(fm.awaiting_install_count_ex_nf??0)+(fm.awaiting_install_count_nf??0)};
         const decision=planNextInstall({augs,nf,owned,thresholds,queued,multiplier:info.priceMultiplier,
             priorities:info.priorities,nfReserve:Math.max(0,info.nfReserve??0),budget,reps,passive:sample.rates,allowRep,raids,marketFloors:market.floors});
+        const trainingPlan=now>=raidRiskUntil&&worker&&["CRIME","CLASS"].includes(work?.type)?
+            forecastTraining({player,decision,rates:training.rates,passive:sample.rates,damageMultiplier,
+                repMultiplier:bitNodeMults?.InfiltrationRep,moneyMultiplier:bitNodeMults?.InfiltrationMoney}):null;
         ns.write('/Temp/infiltration-install-eta.txt',JSON.stringify({time:now,budget,reps,passive:sample.rates,thresholds,queued,
-            allowRep,market,rejected,decision}),"w");
+            allowRep,market,rejected,decision,trainingRates:training.rates,trainingPlan,unsafeCompanies:raids.blocked}),"w");
+        if(trainingPlan&&decision.action!=="ready")return wait("measured ongoing training is faster than immediate raid");
         if(decision.action==="ready")return wait("forecast batch already affordable; waiting for normal purchase planner");
         if(decision.action==="wait")return wait(decision.reason??"passive income or market recovery is faster",
             decision.reason==="no reachable worthwhile batch from joined factions"&&!rejected.length);
@@ -1849,7 +1871,8 @@ export async function main(ns) {
         try{telemetry=JSON.parse(ns.read(TELEMETRY));}catch{}
         const market=estimateMarket(telemetry,now,resetInfo.lastAugReset);
         plan=plan??chooseRaid({player,goal,marketFloors:market.floors,repMultiplier:bitNodeMults?.InfiltrationRep,
-            moneyMultiplier:bitNodeMults?.InfiltrationMoney,stayInCity:work?.type==="COMPANY"});
+            moneyMultiplier:bitNodeMults?.InfiltrationMoney,stayInCity:["COMPANY","CLASS"].includes(work?.type),
+            maxFloors:now<raidRiskUntil?raidRiskFloors:15,damageMultiplier:installedAugmentations.includes("SoA - phyzical WKS harmonizer") ? .5 : 1,exclude:(city,name,reward)=>companyRejected(rejectedInstallCompanies,city,name,reward,now)});
         ns.write('/Temp/infiltration-priority.txt',JSON.stringify({time:now,goal,plan}),"w");
         if(!plan)return status("no suitable raid at current stats or market demand",{market,multipliers:{rep:bitNodeMults?.InfiltrationRep,money:bitNodeMults?.InfiltrationMoney}});
         // Other augmentations remain opportunistic. NMI alone gets a bounded
@@ -1921,19 +1944,20 @@ export async function main(ns) {
                 }
             }
             if(plan.city!==player.city) {
-                if(recheck?.type==="COMPANY")return status("company job prevents travel"); // don't move a worker away from its company
+                if(["COMPANY","CLASS"].includes(recheck?.type))return status("company or training job prevents travel");
                 if(!await getNsDataThroughFile(ns,'ns.singularity.travelToCity(ns.args[0])','/Temp/infil-priority-travel.txt',[plan.city]))return status('travel API returned false');
             }
             if(getFreeHomeRam()<ram)return status("insufficient free RAM after lease",{ram,free:getFreeHomeRam()});
             const minDemand=Math.max(.35,plan.target.optimal.minimumActualDemand-.03);
             const args=['--bootstrap','--priority','--start','--reward',goal.action==='rep'?'rep':'money',
-                '--company',plan.target.name,'--runs',1,'--min-demand',minDemand,'--wait',75];
+                '--company',plan.target.name,'--runs',1,'--min-demand',minDemand,'--wait',75,
+                '--max-final-difficulty',plan.target.safety?.maxFinalDifficulty??3.35];
             if(goal.action==='rep')args.push('--faction',goal.faction,'--min-rep',Math.max(1,Math.floor(Math.min(goal.need,plan.expected*.5))));
             else args.push('--min-cash',Math.max(1,Math.floor(Math.min(goal.eta?goal.need:goal.price-player.money,plan.expected*.5))));
             const pid=launchScriptHelper(ns,file,args,false);
             if(!pid)return status("infiltration worker launch returned zero");
             seedInfilPid=pid;adopted=true;
-            if(goal.eta)adaptiveRaidIntent={...goal.raid,faction:goal.faction};
+            adaptiveRaidIntent={city:plan.city,company:plan.target.name,reward:goal.action==="rep"?"rep":"money",faction:goal.faction};
             if(goal.aug===NMI){nmiRaidPid=pid;preserveCampaign=true;}
             ns.write(LEASE,JSON.stringify({pid,until:Date.now()+120000}),"w");
             status('raid launched',{pid});
@@ -1970,7 +1994,9 @@ export async function main(ns) {
         let telemetry=null;
         try {telemetry=JSON.parse(ns.read(TELEMETRY));}catch {}
         const market=estimateMarket(telemetry,now,resetInfo.lastAugReset);
-        const targets=adaptiveCandidates({city:player.city,skills:player.skills,multiplier:mult,maxFloors:15})
+        const targets=adaptiveCandidates({city:player.city,skills:player.skills,multiplier:mult,maxFloors:now<raidRiskUntil?raidRiskFloors:15})
+            .map(t=>({...t,safety:raidSafety(player,t,{damageMultiplier:installedAugmentations.includes("SoA - phyzical WKS harmonizer") ? .5 : 1})}))
+            .filter(t=>t.safety.safe)
             .filter(t=>!companyRejected(rejectedInstallCompanies,player.city,t.name,"money",now));
         const plan=chooseAdaptivePlan({targets,marketFloors:market.floors,currentWork:null,
             incomeRate:measured.rate,idleSeconds:45});
@@ -2000,7 +2026,8 @@ export async function main(ns) {
             const minCash=Math.max(1e6,Math.ceil(measured.rate*.2*plan.target.duration));
             const minDemand=Math.max(.5,plan.target.optimal.minimumActualDemand-.02);
             const args=['--bootstrap','--priority','--start','--reward','money','--company',plan.target.name,
-                '--runs',1,'--min-cash',minCash,'--min-demand',minDemand,'--wait',70];
+                '--runs',1,'--min-cash',minCash,'--min-demand',minDemand,'--wait',70,
+                '--max-final-difficulty',plan.target.safety?.maxFinalDifficulty??3.35];
             const pid=launchScriptHelper(ns,file,args,false);
             if (!pid) return false;
             seedInfilPid=pid; adopted=true;

@@ -1,6 +1,6 @@
 // Post-NMI adaptive install ETA planner. Pure decisions; purchasing/resetting
 // remains the faction manager / Autopilot's normal responsibility.
-import { CITY } from "./bootstrap-policy.js";
+import { CITY, raidSafety, trainingSeconds } from "./bootstrap-policy.js";
 import { candidates, decayedFloors, demandFromFloors, marketWait, sampleIncome } from "./adaptive-policy.js";
 
 const NF = "NeuroFlux Governor";
@@ -229,7 +229,9 @@ export function candidateBatches({augs,nf=[],owned,thresholds,queued,multiplier,
 // cash and reputation. A company's next discrete reward is evaluated using
 // current demand, travel and recovery time rather than raw gross rewards.
 export const raidCompanyKey=(city,name,reward)=>city+"|"+name+"|"+reward;
-export const companySpecificRaidFailure=reason=>/current market demand is too low|current infiltration reward is below|start not available: difficulty|game recorded a failure|cannot open the selected company infiltration|company infiltration did not open after verified selection|navigation did not converge/i.test(String(reason??""));
+// Failures of the minigame are independent of cash versus rep redemption.
+export const gameplayRaidFailure=reason=>/missed guard distraction window|game recorded a failure|infiltration closed before victory; hospitalized|stage stalled/i.test(String(reason??""));
+export const companySpecificRaidFailure=reason=>gameplayRaidFailure(reason)||/current market demand is too low|current infiltration reward is below|start not available: difficulty|live late-floor difficulty exceeds safe limit|game recorded a failure|cannot open the selected company infiltration|company infiltration did not open after verified selection|navigation did not converge/i.test(String(reason??""));
 // Worker failures are tied to the exact selected company, not a stale preview.
 // Exponential, capped respite encourages a different company or ordinary work.
 export function markRejectedCompany(rejected,city,name,reward,now,reason) {
@@ -242,17 +244,23 @@ export function markRejectedCompany(rejected,city,name,reward,now,reason) {
 export function companyRejected(rejected,city,name,reward,now) {
     return (rejected?.get(raidCompanyKey(city,name,reward))?.until??0)>now;
 }
-export function raidChoices({player,marketFloors,repMultiplier,moneyMultiplier,stayInCity=false,rejected=null,now=0}) {
-    const result={rep:[],money:[]};
+export function raidChoices({player,marketFloors,repMultiplier,moneyMultiplier,stayInCity=false,rejected=null,now=0,maxFloors=15,damageMultiplier=1}) {
+    const result={rep:[],money:[],blocked:[]};
     for(const city of Object.keys(CITY)){
         if(stayInCity&&city!==player.city)continue;
         const travel=city===player.city?0:200000;
         if(travel&&player.money<1e6)continue;
         for(const [mode,multiplier] of [["rep",repMultiplier],["money",moneyMultiplier]]){
             if(!(multiplier>0))continue;
-            for(const target of candidates({city,skills:player.skills,multiplier,mode,maxFloors:15,navigationSeconds:travel?6:3})){
-                if(target.difficulty>3.35||!target.optimal||companyRejected(rejected,city,target.name,mode,now))continue;
-                result[mode].push({city,travel,target,rate:target.optimal.rate});
+            for(const target of candidates({city,skills:player.skills,multiplier,mode,maxFloors,navigationSeconds:travel?6:3})){
+                const safety=raidSafety(player,target,{damageMultiplier});
+                if(!safety.safe){
+                    if(!result.blocked.some(x=>x.city===city&&x.company===target.name))
+                        result.blocked.push({city,company:target.name,floors:target.floors,...safety});
+                    continue;
+                }
+                if(!target.optimal||companyRejected(rejected,city,target.name,mode,now))continue;
+                result[mode].push({city,travel,target:{...target,safety},rate:target.optimal.rate});
             }
         }
     }
@@ -326,4 +334,40 @@ export function planNextInstall({augs,nf,owned,thresholds,queued,multiplier,prio
     const batches=candidateBatches({augs,nf,owned,thresholds,queued,multiplier,context,priorities,nfReserve});
     if(!batches.length)return {action:"wait",reason:"no reachable worthwhile batch from joined factions"};
     return chooseInstallAction({batches,context,raids,marketFloors,thresholds,queued});
+}
+
+// Compare a blocked higher-yield company against the current safe raid for
+// the same immediate resource. Include actual measured training time and
+// passive earnings; merely earning a stat increase is not sufficient.
+export function forecastTraining({player,decision,rates,passive,damageMultiplier=1,repMultiplier,moneyMultiplier,stayInCity=false}){
+    if(!decision?.plan||!["rep","money"].includes(decision.mode))return null;
+    const mode=decision.mode,remaining=decision.deficit,base=decision.plan.target.optimal.rate;
+    if(!(remaining>0&&base>0))return null;
+    const passiveRate=mode==="money"?positive(passive.cash):positive(passive.rep?.[decision.faction]);
+    const baselineTime=remaining/(base+passiveRate),out=[];
+    // This is a conservative single-resource comparison, not a second
+    // full batch search. Don't delay if another bottleneck dominates.
+    if(Number.isFinite(decision.eta)&&baselineTime<decision.eta*.6)return null;
+    for(const city of Object.keys(CITY)){
+        if(stayInCity&&city!==player.city||city!==player.city&&player.money<1e6)continue;
+        // Include locked targets for forecasting; do not make them eligible.
+        for(const [name,security,floors] of CITY[city]){
+            if(floors>15)continue;
+            const safety=raidSafety(player,{security,floors},{damageMultiplier});
+            if(safety.safe)continue;
+            const training=trainingSeconds(safety,rates);
+            if(training===null||training<=0||training>60)continue;
+            if(safety.hp!==null&&safety.hp<safety.maxHP)continue; // first recover current health
+            // Project the exact aggregate skill threshold as a single skill
+            // increase; reward is independent of which stat grants it.
+            const projected={...player,skills:{...player.skills,defense:(player.skills.defense??0)+safety.statGap},
+                hp:{current:Math.max(safety.hp??0,safety.requiredHP),max:Math.max(safety.maxHP??0,safety.requiredHP)}};
+            const t=candidates({city,skills:projected.skills,multiplier:mode==="money"?moneyMultiplier:repMultiplier,
+                mode,maxFloors:15,navigationSeconds:city===player.city?3:6}).find(x=>x.name===name);
+            if(!t?.optimal||t.optimal.rate<=base)continue;
+            const projectedTime=training+Math.max(0,remaining-passiveRate*training)/(t.optimal.rate+passiveRate);
+            if(projectedTime+Math.max(10,baselineTime*.15)<baselineTime)out.push({city,name,training,baselineTime,projectedTime,safety});
+        }
+    }
+    return out.sort((a,b)=>a.projectedTime-b.projectedTime)[0]??null;
 }

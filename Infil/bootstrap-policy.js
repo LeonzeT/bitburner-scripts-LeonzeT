@@ -9,6 +9,51 @@ export const CITY = {
     "New Tokyo": [["Noodle Bar",2.5,5],["VitaLife",5.52,25],["Global Pharmaceuticals",5.9,20],["DefComm",7.18,17]],
     Volhaven: [["CompuTek",3.59,15],["LexoCorp",4.35,15],["SysCore Securities",4.77,18],["Omnia Cybersystems",6,22],["Helios Labs",7.28,18],["OmniTek Incorporated",7.74,25],["NWO",8.53,50]],
 };
+// Live v3.0.2 game formulas: a stage gains level / 50 difficulty, and
+// one failed stage deals 3 * security damage (half with WKSharmonizer).
+// Short seeds/raids can approach Brutal; longer raids need more slack
+// because timing pressure and cumulative failure exposure are higher.
+export const infiltrationStats=["strength","defense","dexterity","agility","charisma"];
+export function raidSafety(player,target,{damageMultiplier=1,bootstrap=false}={}){
+    const total=infiltrationStats.reduce((n,k)=>n+Math.max(0,Number(player?.skills?.[k])||0),0);
+    const intelligence=Math.max(0,Number(player?.skills?.intelligence)||0);
+    const security=Number(target.security),floors=Number(target.floors);
+    if(!(security>0&&floors>0&&Number.isFinite(total)))return {safe:false,reason:"missing company or skill data"};
+    const start=Math.max(0,security-total**.9/250-intelligence/1600);
+    const final=start+floors/50;
+    const maxFinalDifficulty=bootstrap?3.5: floors<=6?3.35:floors<=10?3.15:3;
+    const statThreshold=Math.ceil(Math.pow(Math.max(0,250*(security+floors/50-maxFinalDifficulty-intelligence/1600)),1/.9));
+    const damage=security*3*damageMultiplier;
+    const hp=Number(player?.hp?.current),maxHP=Number(player?.hp?.max);
+    const healthSafe=!Number.isFinite(hp)||hp>damage;
+    const requiredHP=Math.floor(damage)+1;
+    return {safe:start<3.5&&final<=maxFinalDifficulty&&healthSafe,startingDifficulty:start,finalDifficulty:final,maxFinalDifficulty,
+        requiredStats:statThreshold,statGap:Math.max(0,statThreshold-total),oneFailureDamage:damage,requiredHP,
+        hp:Number.isFinite(hp)?hp:null,maxHP:Number.isFinite(maxHP)?maxHP:null,healthGap:Number.isFinite(maxHP)?Math.max(0,requiredHP-maxHP):null,
+        reason:!healthSafe?"one mistake can hospitalize":final>maxFinalDifficulty?"late-floor difficulty too high":null};
+}
+// Explicitly estimate only from measured growth while the same training
+// activity is already running. Unknown rates are not fabricated gym ETAs.
+export function sampleRaidTraining(previous,{player,work,now,reset}){
+    const type=work?.type??null;
+    const key=type==="CRIME"?"crime:"+work.crimeType:type==="CLASS"?"class:"+work.classType:null;
+    const total=infiltrationStats.reduce((n,k)=>n+(Number(player?.skills?.[k])||0),0);
+    const hp=Number(player?.hp?.max);
+    const sample={time:now,key,reset,total,hp:Number.isFinite(hp)?hp:null,rates:null};
+    if(!key||previous?.key!==key||previous?.reset!==reset)return {sample,rates:null};
+    const dt=(now-previous.time)/1000;
+    if(dt<10&&dt>=0)return {sample:previous,rates:previous.rates};
+    if(dt>180||dt<=0)return {sample,rates:null};
+    sample.rates={stats:Math.max(0,total-previous.total)/dt,
+        hp:sample.hp!==null&&previous.hp!==null?Math.max(0,sample.hp-previous.hp)/dt:0};
+    return {sample,rates:sample.rates};
+}
+export function trainingSeconds(safety,rates){
+    if(!rates||safety.healthGap===null)return null;
+    const eta=(gap,rate)=>gap<=0?0:rate>0?gap/rate:Infinity;
+    const time=Math.max(eta(safety.statGap,rates.stats),eta(safety.healthGap,rates.hp));
+    return Number.isFinite(time)?time:null;
+}
 export function cashAtFullDemand(security, floors, moneyMult) {
     const reward = Math.max(0, Math.min(3, security - Math.pow(465,.9)/250));
     return (reward+1)**2 * security**3 * 3000 * floors * 1.01**floors * moneyMult;
@@ -21,9 +66,9 @@ export function chooseBootstrapTarget(player, deficit, moneyMult) {
     if (!Number.isFinite(intelligence) || intelligence < 0) return null;
     const reduction = Math.pow(keys.reduce((n,k)=>n+player.skills[k],0),.9)/250 + intelligence/1600;
     const options = (CITY[player.city] || []).map(([company,security,floors])=>({
-        company, floors, difficulty:Math.max(0,security-reduction),
+        company, security, floors, difficulty:Math.max(0,security-reduction),
         estimatedCash:cashAtFullDemand(security,floors,moneyMult),
-    })).filter(x=>x.difficulty < 3.5 && x.estimatedCash >= deficit && x.floors <= 15);
+    })).filter(x=>x.difficulty < 3.5 && x.estimatedCash >= deficit && x.floors <= 15 && raidSafety(player,x,{bootstrap:true}).safe);
     // At bootstrap, prefer a short run that reaches the seed target. The helper
     // verifies actual difficulty/reward in the game before pressing Start.
     return options.sort((a,b)=>a.floors-b.floors || a.difficulty-b.difficulty || b.estimatedCash-a.estimatedCash)[0] || null;
