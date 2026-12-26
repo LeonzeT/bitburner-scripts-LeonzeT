@@ -95,7 +95,8 @@ let payout="Money: $1.000k";
 const doc={querySelector(q){return q==="#terminal-input"&&page==="terminal"?{}:null;},querySelectorAll(q){
     if(q==="h1,h2,h3,h4,h5,h6")return page==="intro"?[{textContent:"Infiltrating Joe's Guns","__reactFiber$test":{memoizedProps:{state}}}]:
         page==="company"?[{textContent:"Joe's Guns"}]:[];
-    if(q==="button")return page==="terminal"?[btn("City",()=>page="city")]:page==="company"?[btn("Infiltrate Company",()=>page="intro")]:page==="intro"?[btn("Start",()=>state.startInfiltration())]:[];
+    if(q==='button,[role="button"]')return page==="terminal"?[btn("City",()=>page="city")]:[];
+    if(q==="button")return page==="company"?[btn("Infiltrate Company",()=>page="intro")]:page==="intro"?[btn("Start",()=>state.startInfiltration())]:[];
     if(q==="[aria-label]")return page==="city"?[{getAttribute:()=>"Joe's Guns",click:()=>page="company"}]:[];
     if(q==="li")return page==="intro"?[{textContent:payout}]:[];
     return [];

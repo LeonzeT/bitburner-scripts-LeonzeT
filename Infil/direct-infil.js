@@ -122,8 +122,8 @@ export function findState(doc) {
 function visibleVictory(doc) {
     return [...doc.querySelectorAll("h1,h2,h3,h4,h5,h6")].some(h => (h.textContent || "").trim() === "Infiltration successful!");
 }
-function findUniqueButton(doc, predicate) {
-    const matches = [...doc.querySelectorAll("button")].filter(b =>
+function findUniqueButton(doc, predicate, selector = "button") {
+    const matches = [...doc.querySelectorAll(selector)].filter(b =>
         !b.disabled && b.isConnected !== false && predicate((b.textContent || "").trim()));
     return matches.length === 1 ? matches[0] : null;
 }
@@ -174,7 +174,7 @@ export async function runSession(doc, options) {
                     navigationAt = now() + 1000;
                 } else if (bootstrap && doc.querySelector("#terminal-input") &&
                            !doc.querySelector('[role="dialog"]')) {
-                    const city = findUniqueButton(doc,t => t === "City");
+                    const city = findUniqueButton(doc,t => t === "City",'button,[role="button"]');
                     if (!city || !executeClick(city))
                         return {completed, successes, error: "Cannot open City from Terminal"};
                     navigationAt = now() + 1000;
