@@ -2,7 +2,7 @@ import { profile as corpProfile, funding as planFunding, trend as corpTrend, opp
 import {
     setupComplete as isComplete } from "/corp/setup-state.js";
 import {
-    fitsHome, factionRam, stockRam, log, getFilePath, initScriptPaths, getConfiguration, instanceCount, getNsDataThroughFile, runCommand, waitForProcessToComplete,
+    fitsHome, factionRam, stockRam, helperRam, log, getFilePath, initScriptPaths, getConfiguration, instanceCount, getNsDataThroughFile, runCommand, waitForProcessToComplete,
     getActiveSourceFiles, tryGetBitNodeMultipliers, getStocksValue, unEscapeArrayArgs,
     formatMoney, formatDuration, formatNumber, getErrorInfo, tail, jsonReplacer
 } from './helpers.js'
@@ -27,6 +27,7 @@ const argsSchema = [ // The set of all command line arguments
     ['wait-for-4s-threshold', 0.9], // Set to 0 to not reset until we have 4S. If money is above this ratio of the 4S Tix API cost, don't reset until we buy it.
     ['disable-wait-for-4s', false], // If true, will doesn't wait for the 4S Tix API to be acquired under any circumstantes
     ['disable-rush-gangs', false], // Set to true to disable focusing work-for-faction on Karma until gangs are unlocked
+    ['disable-casino-crimes', false], // Don't start a background crime for casino money.
     ['disable-casino', false], // Set to true to disable running the casino.js script automatically
     ['spend-hashes-on-server-hacking-threshold', 0.1], // Threshold for how good hacking multipliers must be to merit spending hashes for boosting hack income. Set to a large number to disable this entirely.
     ['on-completion-script', null], // Spawn this script when we defeat the bitnode
@@ -94,6 +95,7 @@ export async function main(ns) {
     const CORP_SETUP_PHASE_FILE = "/corp-setup-phase.txt";
     let playerInBladeburner = false; // Whether we've joined bladeburner
     let wdHack = (/**@returns{null|number}*/() => null)(); // If the WD server is available (i.e. TRP is installed), caches the required hack level
+    let seedActive = false, seedRetry = 0;
     let ranCasino = false; // Flag to indicate whether we've stolen 10b from the casino yet
     let reservedPurchase = 0; // The amount of player money that has been reserved to purchase augmentations
     let alreadyJoinedDaedalus = false, autoJoinDaedalusUnavailable = false, reservingMoneyForDaedalus = false, disableStockmasterForDaedalus = false; // Flags to indicate that we should be keeping 100b cash on hand to earn an invite to Daedalus
@@ -153,6 +155,7 @@ export async function main(ns) {
     function getTimeInBitnode() { return Date.now() - resetInfo.lastNodeReset; }
     /** @param {NS} ns **/
     async function main_start(ns) {
+        ns.disableLog('scan');
         const runOptions = getConfiguration(ns, argsSchema);
         if (!runOptions || await instanceCount(ns) > 1) return; // Prevent multiple instances of this script from being started, even with different args.
         options = runOptions; // We don't set the global "options" until we're sure this is the only running instance
@@ -278,12 +281,16 @@ export async function main(ns) {
         await updateCachedData(ns);
         let stocksValue = 0;
         try { stocksValue = await getStocksValue(ns); } catch { /* Assume if this fails (insufficient ram) we also have no stocks */ }
+        // Use available helper RAM before starting other resident scripts.
+        try { await maybeDoCasino(ns, player, stocksValue); }
+        catch (error) {
+            log_once(ns, 'WARNING: Casino startup deferred. ' + String(error).split('\n')[0]);
+        }
         manageReservedMoney(ns, player, stocksValue);
         await checkOnDaedalusStatus(ns, player, stocksValue);
         await checkIfBnIsComplete(ns, player);
         await maybeAcceptStaneksGift(ns, player);
         await checkOnRunningScripts(ns, player);
-        await maybeDoCasino(ns, player);
         await maybeInstallAugmentations(ns, player);
         return shouldWeKeepRunning(ns); // Return false to shut down autopilot.js if we installed augs, or don't have enough home RAM
     }
@@ -850,7 +857,7 @@ export async function main(ns) {
             if (!fitsHome(getFreeHomeRam(), ns.getScriptRam(file, 'home'), scratch)) return 0;
             return launchScriptHelper(ns, name, args, convert);
         };
-        if (!trading && !disableStockmasterForDaedalus && effectiveHomeRam >= 32
+        if (!seedActive && !trading && !disableStockmasterForDaedalus && effectiveHomeRam >= 32
                 && (stockFirst || effectiveHomeRam >= 64 || findScript(resolveScript('daemon')))
                 && fitsHome(getFreeHomeRam(), getScriptRamSafe('stockmaster'), hwgwReserve + factionBudget() + stockRam(ns)))
             trading = !!launchScriptHelper(ns, resolveScript('stockmaster'), [
@@ -977,6 +984,7 @@ export async function main(ns) {
                 }
             }
             // Prevent daemon from starting "work-for-faction.js" since we now manage that script
+            if (seedActive) daemonArgs.push('--initial-study-time', 0);
             daemonArgs.push('--disable-script', getFilePath(resolveScript('work-for-factions')));
             daemonArgs.push('--disable-script', getFilePath(resolveScript('stockmaster')));
             // When hwgw-manager.js is installed:
@@ -1085,7 +1093,7 @@ export async function main(ns) {
         }
         // Launch work-for-factions if it isn't already running (rules for maybe killing unproductive instances are above)
         // Note: We delay launching our own resolveScript('work-for-factions') until daemon has warmed up, so we don't steal it's "kickstartHackXp" study focus
-        if ((4 in unlockedSFs) && !findScript(resolveScript('work-for-factions')) && Date.now() - daemonStartTime > 30000
+        if (!seedActive && (4 in unlockedSFs) && !findScript(resolveScript('work-for-factions')) && Date.now() - daemonStartTime > 30000
                 && fitsHome(getFreeHomeRam(), getScriptRamSafe('work-for-factions'),
                     hwgwReserve + factionRam(ns) + (trading ? stockRam(ns) : 0))) {
             // If we're trying to rush gangs, run in such a way that we will spend most of our time doing crime, reducing Karma (also okay early income)
@@ -1386,50 +1394,87 @@ export async function main(ns) {
         // Whether we succeded or failed, don't try again - if we're denied entry (due to having an augmentation) we will never be allowed in
         acceptedStanek = true;
     }
-    /** Logic to steal 10b from the casino
-     * @param {NS} ns
-     * @param {Player} player */
-    async function maybeDoCasino(ns, player) {
+    // Crime work repeats automatically. Never restart it on the 2s polling interval.
+    async function earnCasinoSeed(ns, player, goal) {
+        if (options['disable-casino-crimes'] || resetInfo.currentNode === 8 ||
+            bitNodeMults?.CrimeMoney === 0 || reservedPurchase || reservingMoneyForDaedalus) return false;
+        if (!(4 in unlockedSFs)) {
+            log_once(ns,'INFO: Casino seed needs '+formatMoney(goal)+'. No Singularity access. Hacking continues, or start Shoplift manually.');
+            return false;
+        }
+        const workRam = helperRam(ns,'singularity.getCurrentWork');
+        const startRam = helperRam(ns,'singularity.commitCrime','singularity.getCurrentWork');
+        const free = getFreeHomeRam();
+        if (free < workRam) {
+            log_once(ns,'INFO: Need '+workRam.toFixed(2)+' GB free to check player work. Hacking continues.');
+            return false;
+        }
+        const work = await getNsDataThroughFile(ns,'ns.singularity.getCurrentWork()','/Temp/casino-work.txt');
+        if (work) {
+            log_once(ns,'INFO: Saving for casino. Keeping current work: '+(work.crimeType || work.type));
+            return work.type === 'CRIME';
+        }
+        if (free < startRam) {
+            log_once(ns,'INFO: Casino seed crime needs '+startRam.toFixed(2)+' GB free on home. Hacking continues.');
+            return false;
+        }
+        // Expected dollars per second for short jobs. Shoplift is the low-RAM fallback.
+        let crime = 'Shoplift';
+        if (getFreeHomeRam() >= helperRam(ns,'singularity.getCrimeChance')) {
+            const chances = await getNsDataThroughFile(ns,
+                'ns.args.map(name => ns.singularity.getCrimeChance(name))','/Temp/casino-chances.txt',
+                ['Shoplift','Mug','Deal Drugs','Homicide']);
+            const rates = [7500,9000,12000,15000].map((rate,i)=>rate*chances[i]);
+            crime = ['Shoplift','Mug','Deal Drugs','Homicide'][rates.indexOf(Math.max(...rates))];
+        }
+        // Recheck work inside the short-lived helper to avoid canceling a new action.
+        if (getFreeHomeRam() < startRam) return false;
+        const duration = await getNsDataThroughFile(ns,
+            'ns.singularity.getCurrentWork() ? 0 : ns.singularity.commitCrime(ns.args[0], false)',
+            '/Temp/casino-start.txt',[crime],false,1);
+        if (!(duration>0)) return false;
+        log(ns,'INFO: Started '+crime+' for casino money. Cash '+formatMoney(player.money)+' / '+formatMoney(goal)+'.',true);
+        return true;
+    }
+
+    async function maybeDoCasino(ns, player, stocksValue) {
         if (ranCasino || options['disable-casino']) return;
-        // Figure out whether we've already been kicked out of the casino for earning more than 10b there
+        const goal = player.city === 'Aevum' ? 100000 : 300000;
+        if (player.money < goal && Date.now() < seedRetry) return;
+        seedActive = false;
         const moneySources = await getPlayerMoneySources(ns);
-        const casinoEarnings = moneySources.sinceInstall.casino;
-        if (casinoEarnings >= 1e10) {
-            log(ns, `INFO: Skipping running casino.js, as we've previously earned ${formatMoney(casinoEarnings)} and been kicked out.`);
+        const wealth = player.money + stocksValue;
+        const elapsed = getTimeInAug();
+        const starter = installedAugmentations.includes('CashRoot Starter Kit') ? 1e6 : 0;
+        if (moneySources.sinceInstall.casino >= 1e10 || wealth >= 1e12 ||
+            (resetInfo.currentNode !== 8 && elapsed >= 60000 && (wealth-starter)*60000/elapsed >= 5e9)) {
+            log(ns,'INFO: Skipping casino. Winnings, wealth or income threshold reached.');
             return ranCasino = true;
         }
-        // If we already have more than 1t money but hadn't run casino.js yet, don't bother. Another 10b won't move the needle much.
-        const playerWealth = player.money + (await getStocksValue(ns));
-        if (playerWealth >= 1e12) {
-            log(ns, `INFO: Skipping running casino.js, since we're already ridiculously wealthy (${formatMoney(playerWealth)} > 1t).`);
-            return ranCasino = true;
+        if (player.money < goal) {
+            seedRetry = Date.now()+10000;
+            seedActive = await earnCasinoSeed(ns,player,goal);
+            if (!seedActive) log_once(ns,'INFO: Waiting for '+formatMoney(goal)+' cash for the casino.');
+            return;
         }
-        // If we're making more than ~5b / minute from the start of the BN, there's no need to run casino.
-        // In BN8 this is impossible, so in that case we don't even check and head straight to the casino.
-        if (resetInfo.currentNode != 8) {
-            // If we've been in the BN for less than 1 minute, wait a while to establish player's income rate 
-            if (getTimeInAug() < 60000)
-                return log_once(ns, `INFO: Waiting a minute to establish player income before deciding whether casino.js is needed.`);
-            // Since it's possible that the CashRoot Startker Kit could give a false income velocity, account for that.
-            const cashRootBought = installedAugmentations.includes(`CashRoot Starter Kit`);
-            const incomePerMs = (playerWealth - (cashRootBought ? 1e6 : 0)) / getTimeInAug();
-            const incomePerMinute = incomePerMs * 60_000;
-            if (incomePerMinute >= 5e9) {
-                log(ns, `INFO: Skipping running casino.js this augmentation, since our income (${formatMoney(incomePerMinute)}/min) >= 5b/min`);
-                return ranCasino = true;
-            }
+        // Keep the original observation window for wealthy starts.
+        if (resetInfo.currentNode !== 8 && elapsed < 60000 && wealth >= 5e9) return;
+        const running = await getRunningScripts(ns);
+        if (findScriptHelper('casino.js',running)) return;
+        const casinoRam = getScriptRamSafe('casino.js');
+        const reclaim = ['work-for-factions','daemon'].reduce((sum,name)=>
+            sum+(findScriptHelper(name,running) ? getScriptRamSafe(name) : 0),0);
+        if (!casinoRam || getFreeHomeRam()+reclaim < casinoRam) {
+            log_once(ns,'WARNING: Casino missing or insufficient home RAM. Keeping income scripts running.');
+            return;
         }
-        // If we aren't in Aevum already, wait until we have the 200K required to travel (plus some extra buffer to actually spend at the casino)
-        if (player.city != "Aevum" && player.money < 300000)
-            return log_once(ns, `INFO: Waiting until we have ${formatMoney(300000)} to travel to Aevum and run casino.js`);
-        // Run casino.js (and expect this script to get killed in the process)
         // Make sure resolveScript('work-for-factions') is dead first, lest it steal focus and break the casino script before it has a chance to kill all scripts.
-        await killScript(ns, resolveScript('work-for-factions'));
-        await killScript(ns, resolveScript('daemon')); // We also have to kill daemon which can make us study.
+        await killScript(ns, resolveScript('work-for-factions'),running);
+        await killScript(ns, resolveScript('daemon'),running); // We also have to kill daemon which can make us study.
         // Kill any action, in case we are studying or working out, as it might steal focus or funds before we can bet it at the casino.
-        if (4 in unlockedSFs) // No big deal if we can't, casino.js has logic to find the stop button and click it.
-            _ = await getNsDataThroughFile(ns, `ns.singularity.stopAction()`);
-        const pid = launchScriptHelper(ns, 'casino.js', ['--kill-all-scripts', true, '--on-completion-script', ns.getScriptName()]);
+        if (4 in unlockedSFs && getFreeHomeRam() >= helperRam(ns,'singularity.stopAction'))
+            await getNsDataThroughFile(ns, 'ns.singularity.stopAction()');
+        const pid = launchScriptHelper(ns, 'casino.js', ['--kill-all-scripts', '--on-completion-script', ns.getScriptName()]);
         if (pid) {
             await waitForProcessToComplete(ns, pid);
             await ns.sleep(10000); // Give time for this script to be killed if the game is being restarted by casino.js
@@ -1677,6 +1722,8 @@ export async function main(ns) {
         const currentReserve = Number(ns.read("reserve.txt") || 0);
         if (reservingMoneyForDaedalus) // Reserve 100b to get the daedalus invite
             return currentReserve == 100E9 ? true : ns.write("reserve.txt", 100E9, "w");
+        if (seedActive)
+            return currentReserve === 300000 || ns.write('reserve.txt', 300000, 'w');
         // Otherwise, reserve money for stocks for a while, as it's our main source of income early in the BN
         // It also acts as a decent way to save up for augmentations
         // Scale the stock floor down when the casino windfall is absent or already spent.

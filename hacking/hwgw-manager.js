@@ -939,19 +939,32 @@ function formatMoneyThreshold(value) {
 /**
  * Try to crack (root) every reachable server we don't already own.
  * Port openers cost 0.05 GB each (6 total = 0.30 GB added to manager static RAM).
- * Servers missing the required .exe files fail silently -- nuke just throws.
+ * Try only installed programs and skip NUKE until enough ports can open.
  * Returns number of newly rooted servers.
  */
 function crackAllServers(ns) {
+  const programs = [
+    ['BruteSSH.exe','sshPortOpen',h=>ns.brutessh(h)],
+    ['FTPCrack.exe','ftpPortOpen',h=>ns.ftpcrack(h)],
+    ['relaySMTP.exe','smtpPortOpen',h=>ns.relaysmtp(h)],
+    ['HTTPWorm.exe','httpPortOpen',h=>ns.httpworm(h)],
+    ['SQLInject.exe','sqlPortOpen',h=>ns.sqlinject(h)]
+  ].filter(([file])=>ns.fileExists(file,'home'));
   let cracked = 0;
-  for (const host of getAllRootedHosts(ns, true)) { // true = include unrooted
+  for (const host of getAllRootedHosts(ns,true)) {
     if (host === 'home' || ns.hasRootAccess(host)) continue;
-    try { ns.brutessh(host); }  catch {}
-    try { ns.ftpcrack(host); }  catch {}
-    try { ns.relaysmtp(host); } catch {}
-    try { ns.httpworm(host); }  catch {}
-    try { ns.sqlinject(host); } catch {}
-    try { ns.nuke(host); if (ns.hasRootAccess(host)) cracked++; } catch {}
+    const server = ns.getServer(host);
+    if (!Number.isFinite(server.numOpenPortsRequired)) continue;
+    const needed = server.numOpenPortsRequired - (server.openPortCount ?? 0);
+    const available = programs.filter(([,port])=>!server[port]);
+    if (needed > available.length) continue;
+    try {
+      for (let i=0;i<needed;i++) available[i][2](host);
+      ns.nuke(host);
+      if (ns.hasRootAccess(host)) cracked++;
+    } catch (error) {
+      ns.print('Root attempt failed on '+host+': '+String(error));
+    }
   }
   return cracked;
 }
