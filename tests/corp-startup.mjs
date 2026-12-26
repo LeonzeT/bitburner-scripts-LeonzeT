@@ -42,3 +42,47 @@ for (const mode of ['self','seed','declined','cash-drop','existing']) {
     assert.equal(materials.includes('Plants'),owned);
     console.log(mode,'passed');
 }
+
+// Resume the actual launcher with an already-built Agriculture shell.
+for(const quote of [0,440e9]) {
+    const cities=['Aevum','Chongqing','Sector-12','New Tokyo','Ishima','Volhaven'];
+    const price={'Real Estate':80000,Hardware:8000,Robots:75000,'AI Cores':15000};
+    const size={'Real Estate':.005,Hardware:.06,Robots:.5,'AI Cores':.1};
+    const stored={},orders={},end=Error('end of funding test');
+    let funds=5e8, pending=0,updates=0,routed=false;
+    const c={
+        getCorporation:()=>({funds,divisions:['Agriculture'],nextState:'SALE'}),
+        hasCorporation:()=>true,hasUnlock:name=>name!=='Export',
+        getInvestmentOffer:()=>({funds:quote,round:1}),
+        getIndustryData:()=>({}),getMaterialData:m=>({size:size[m]}),
+        getDivision:()=>({cities,researchPoints:60}),hasWarehouse:()=>true,
+        getWarehouse:()=>({level:6,size:840,sizeUsed:0}),
+        getOffice:()=>({size:4,numEmployees:4}),
+        getUpgradeLevel:()=>4,getHireAdVertCount:()=>5,
+        getMaterial:(d,city,m)=>({stored:stored[city+m]||0,marketPrice:price[m]}),
+        buyMaterial:(d,city,m,q)=>{if(price[m]) orders[city+m]={q,m}},
+        nextUpdate:()=>{
+            if(++updates>30) throw Error('repeated purchase');
+            if(updates%2===0){funds-=pending; pending=0;return 'START'}
+            for (const [key,{q,m}] of Object.entries(orders)) {
+                stored[key]=(stored[key]||0)+q*10;
+                pending+=q*10*price[m];
+            }
+            return 'PURCHASE';
+        }
+    };
+    const noop=()=>{};
+    const ns={corporation:c,args:[],getResetInfo:()=>({currentNode:2}),
+        read:k=>k.endsWith('phase.txt')?'2':'',write:noop,rm:noop,
+        run:p=>{routed=p.endsWith('corp-round1.js');return 1},
+        ui:{openTail:noop},getScriptName:()=>'corp/corp-setup.js',getHostname:()=>'home',
+        tprint:noop,print:s=>{if(s.includes('Waiting for round-1 offer'))throw end},
+        disableLog:noop,atExit:noop,clearLog:noop,ps:()=>[],sleep:noop,isRunning:()=>false};
+    await setup(ns);
+    assert.ok(routed);
+    await assert.rejects(round1(ns),e=>{if(e!==end)throw e;return true});
+    assert.ok(Object.values(orders).every(x=>x.q===0));
+    if(quote) assert.equal(funds,5e8);
+    else assert.ok(funds<0 && funds>=-50e9);
+    console.log('Phase 2 recovery',quote,funds,updates);
+}

@@ -1,4 +1,4 @@
-import { readProfile, debt as debtBudget, target as offerGoal, accept as confirmOffer } from '/corp/economics.js';
+import { readProfile, privateLimit, target as offerGoal, accept as confirmOffer } from '/corp/economics.js';
 /**
 * corp/corp-round3.js   Corporation bootstrapper
 *
@@ -988,30 +988,16 @@ export async function main(ns) {
     }
     function getCorpStateName() {
         try {
-            return String(c.getCorporation().state ?? '');
+            return String(c.getCorporation().nextState ?? '');
         }
         catch {
             return '';
         }
     }
-    async function waitForFreshPurchasePass(timeoutMs = C.CYCLE_MS + 5000) {
-        const initialState = getCorpStateName();
-        let lastState = initialState;
-        let sawStateChange = false;
-        let enteredFreshPurchase = false;
-        const deadline = Date.now() + Math.max(2000, Number(timeoutMs ?? 0) || 0);
-        while (Date.now() < deadline) {
-            await ns.sleep(200);
-            const state = getCorpStateName();
-            if (state !== initialState)
-                sawStateChange = true;
-            if (sawStateChange && state === 'PURCHASE')
-                enteredFreshPurchase = true;
-            if (enteredFreshPurchase && lastState === 'PURCHASE' && state !== 'PURCHASE')
-                return true;
-            lastState = state;
-        }
-        return false;
+    async function waitForFreshPurchasePass() {
+        // nextUpdate resolves with the state that just completed, including during bonus time.
+        while (await c.nextUpdate() !== "PURCHASE") { /* wait */ }
+        return true;
     }
     async function waitUntilNotPurchase(timeoutMs = C.CYCLE_MS + 5000) {
         const deadline = Date.now() + Math.max(2000, Number(timeoutMs ?? 0) || 0);
@@ -1186,19 +1172,20 @@ export async function main(ns) {
         catch { }
         let anyNeeded = false;
         await waitUntilNotPurchase();
-        for (const [mat, target] of Object.entries(targets)) {
-            const stored = c.getMaterial(div, city, mat).stored;
-            const needed = Math.max(0, target - stored) * scale;
-            if (needed > 0) {
-                c.buyMaterial(div, city, mat, needed / C.CYCLE_SECS);
-                anyNeeded = true;
+        try {
+            for (const [mat, target] of Object.entries(targets)) {
+                const stored = c.getMaterial(div, city, mat).stored;
+                const needed = Math.max(0, target - stored) * scale;
+                if (needed > 0) {
+                    c.buyMaterial(div, city, mat, needed / C.CYCLE_SECS);
+                    anyNeeded = true;
+                }
             }
+            if (anyNeeded) await waitForFreshPurchasePass();
+        } finally {
+            for (const mat of Object.keys(targets)) c.buyMaterial(div,city,mat,0);
         }
-        if (anyNeeded) {
-            await waitForFreshPurchasePass();
-            for (const mat of Object.keys(targets))
-                c.buyMaterial(div, city, mat, 0);
-        }
+        if (anyNeeded) while (await c.nextUpdate() !== 'START') { /* settle before next city */ }
     }
     async function applyBoostMaterialsBatch(div, cityTargets, reserve = 0) {
         const targetsByCity = Object.fromEntries(Object.entries(cityTargets ?? {}).filter(([, targets]) => targets && Object.keys(targets).length > 0));
@@ -1301,14 +1288,14 @@ export async function main(ns) {
         }
     }
     // One-shot spike fill: top up all boost mats the moment a private stage is
-    // ready. Uses a revenue-based debt allowance so fills happen even if cash is
+    // ready. Uses an offer-backed debt allowance so fills happen even if cash is
     // temporarily tight. Fires once per stage (tracked by privateStageSpikeFired).
     async function tryPrivateStageSpikeRefresh(stageName) {
         if (privateStageSpikeFired[stageName])
             return false;
         privateStageSpikeFired[stageName] = true;
-        const debtAllowance = debtBudget(policy,stageName === C.PRIVATE_STAGE_PRE_IPO ? 4 : 3,
-            c.getCorporation(),R3.PRIVATE_STAGE_SPIKE_DEBT_MAX,R3.PRIVATE_STAGE_SPIKE_RECOVERY_SECS);
+        const liveOffer = c.getInvestmentOffer();
+        const debtAllowance = privateLimit(policy,stageName===C.PRIVATE_STAGE_PRE_IPO ? 4 : 3,liveOffer,R3.PRIVATE_STAGE_SPIKE_DEBT_MAX);
         const reserve = debtAllowance > 0 ? -debtAllowance : 0;
         log(ns, `INFO: Private stage spike fill (${stageName}) debt allowance ${formatMoney(debtAllowance)}`, true, 'info');
         await forceRefreshBoosts(C.DIV_AGRI, AGRI_BOOST.factors, AGRI_BOOST.sizes, AGRI_BOOST.mats, reserve);
@@ -3844,6 +3831,7 @@ export async function main(ns) {
             // offer a cycle to absorb the full boost mats before we accept.
             if (missing.length === 0 && !privateStageSpikeFired[config.stageName]) {
                 await tryPrivateStageSpikeRefresh(config.stageName);
+                continue; // Read a fresh quote and balance after material settlement.
             }
             log(ns, `  Round ${offer.round} offer: ${formatMoney(offer.funds)} (best ${formatMoney(bestOffer)})`, false);
             log(ns, `  Round ${offer.round} debug: ${formatPrivateStageDebug(config.stageName, corp, offer.funds ?? 0, bestOffer, bestReadyOffer, threshold, scaling.reserve, missing, readyChecks, stagnantChecks, { deferTa2: round === 3 })}`, false);

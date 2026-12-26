@@ -1,4 +1,4 @@
-import { readProfile, debt as debtBudget, target as offerGoal, accept as confirmOffer } from '/corp/economics.js';
+import { readProfile, privateLimit, target as offerGoal, accept as confirmOffer } from '/corp/economics.js';
 /**
 * Corporation round-1 bootstrap.
 *
@@ -13,7 +13,7 @@ import { readProfile, debt as debtBudget, target as offerGoal, accept as confirm
 * @param {NS} ns
 */
 import { formatMoney } from '/helpers.js';
-import { PRIVATE_STAGE_TARGETS, PRIVATE_STAGE_STRETCH_TARGETS, clamp, formatEta, estimateFundsWaitSeconds, combineRelativeGains, getPrivateOfferThreshold, } from '/corp/corp-optimizer-shared.js';
+import { PRIVATE_STAGE_TARGETS, PRIVATE_STAGE_STRETCH_TARGETS, clamp, formatEta, estimateFundsWaitSeconds, combineRelativeGains, getPrivateOfferThreshold, optimalBoosts, } from '/corp/corp-optimizer-shared.js';
 import { COMMON as C, ROUND1_CONSTANTS as R1} from '/corp/corp-constants.js';
 // Names
 function parseOptions(ns) {
@@ -1209,30 +1209,16 @@ export async function main(ns) {
     }
     function getCorpStateName() {
         try {
-            return String(c.getCorporation().state ?? '');
+            return String(c.getCorporation().nextState ?? '');
         }
         catch {
             return '';
         }
     }
-    async function waitForFreshPurchasePass(timeoutMs = C.CYCLE_MS + 5000) {
-        const initialState = getCorpStateName();
-        let lastState = initialState;
-        let sawStateChange = false;
-        let enteredFreshPurchase = false;
-        const deadline = Date.now() + Math.max(2000, Number(timeoutMs ?? 0) || 0);
-        while (Date.now() < deadline) {
-            await ns.sleep(200);
-            const state = getCorpStateName();
-            if (state !== initialState)
-                sawStateChange = true;
-            if (sawStateChange && state === 'PURCHASE')
-                enteredFreshPurchase = true;
-            if (enteredFreshPurchase && lastState === 'PURCHASE' && state !== 'PURCHASE')
-                return true;
-            lastState = state;
-        }
-        return false;
+    async function waitForFreshPurchasePass() {
+        // nextUpdate resolves with the state that just completed, including during bonus time.
+        while (await c.nextUpdate() !== "PURCHASE") { /* wait */ }
+        return true;
     }
     async function waitUntilNotPurchase(timeoutMs = C.CYCLE_MS + 5000) {
         const deadline = Date.now() + Math.max(2000, Number(timeoutMs ?? 0) || 0);
@@ -1704,15 +1690,40 @@ export async function main(ns) {
             spend: estimateMaterialTargetSpend(div, city, scaledTargets),
         };
     }
-    function getExperimentalRound1InitialBoostBudget(reserve = 0) {
-        try {
-            if (!useRound1Route())
-                return Math.max(0, Number(c.getCorporation().funds ?? 0) - reserve);
-            return Math.max(0, Number(c.getCorporation().funds ?? 0) - reserve + debtBudget(policy,1,c.getCorporation(),C.ROUND1_ROUTE_INITIAL_BOOST_DEBT,180));
+    // Also called when resuming an old Phase 2 save with empty boost inventories.
+    async function fillPrivateAgriculture(reason) {
+        const offer = c.getInvestmentOffer();
+        if (offer.round !== 1 || offer.funds >= getRound1SoftFloor()) return false;
+        const funds = c.getCorporation().funds;
+        const cap = privateLimit(policy,1,offer,C.ROUND1_ROUTE_INITIAL_BOOST_DEBT);
+        if (funds <= -cap) return false;
+        const targets = {};
+        let cost = 0;
+        for (const city of C.CITIES) {
+            const wh = c.getWarehouse(C.DIV_AGRI,city);
+            const goal = getExperimentalRound1AgriBoostTargets(city,'initial');
+            if (!Object.keys(goal).length) throw Error('Empty Agriculture boost targets in '+city);
+            const deficits = AGRI_BOOST.mats.map((mat,i)=>{
+                const stored = c.getMaterial(C.DIV_AGRI,city,mat).stored;
+                const need = Math.max(0,(goal[mat]||0)*C.ROUND1_ROUTE_INITIAL_BOOST_SCALE_CAP-stored);
+                return {mat,stored,need,size:AGRI_BOOST.sizes[i]};
+            });
+            const space = deficits.reduce((a,x)=>a+x.need*x.size,0);
+            const room = Math.max(0,wh.size*.96-wh.sizeUsed-C.ROUND1_ROUTE_INITIAL_BOOST_MIN_INPUT_SPACE);
+            const scale = space>0 ? Math.min(1,room/space) : 0;
+            targets[city] = Object.fromEntries(deficits.map(x=>[x.mat,x.stored+x.need*scale]));
+            cost += estimateMaterialTargetSpend(C.DIV_AGRI,city,targets[city]);
         }
-        catch {
-            return 0;
-        }
+        const budget = Math.max(0,funds+cap-getExperimentalRound1PrepCashReserve());
+        if (!Number.isFinite(cost) || cost<=0 || budget<=0) return false;
+        if (reason==='recovery' && Math.min(cost,budget)<1e9) return false;
+        log(ns,'INFO: R1 '+reason+' boost deficit '+formatMoney(cost)+', budget '+formatMoney(budget)+
+            ', debt limit '+formatMoney(cap)+', starting funds '+formatMoney(funds));
+        const floor = funds-budget;
+        const result = await applyBoostMaterialsBatchChunked(C.DIV_AGRI,targets,floor,
+            C.ROUND1_ROUTE_INITIAL_BOOST_CHUNK_FRACTION,C.ROUND1_ROUTE_INITIAL_BOOST_MAX_PASSES);
+        log(ns,'INFO: R1 '+reason+' boost passes '+result.passes+', funds '+formatMoney(c.getCorporation().funds));
+        return result.passes>0;
     }
     function estimateRound1AgriBoostFillSpend() {
         try {
@@ -1928,25 +1939,26 @@ export async function main(ns) {
         let anyNeeded = false;
         const activeBuys = [];
         await waitUntilNotPurchase();
-        for (const city of cities) {
-            try {
-                if (c.hasWarehouse(div, city)) {
-                    prevWHCapacity[`${div}|${city}`] = Number(c.getWarehouse(div, city).size ?? 0);
+        try {
+            for (const city of cities) {
+                try {
+                    if (c.hasWarehouse(div, city)) {
+                        prevWHCapacity[`${div}|${city}`] = Number(c.getWarehouse(div, city).size ?? 0);
+                    }
+                }
+                catch { }
+                for (const [mat, target] of Object.entries(targetsByCity[city])) {
+                    const stored = c.getMaterial(div, city, mat).stored;
+                    const needed = Math.max(0, target - stored) * scale;
+                    if (needed <= 0)
+                        continue;
+                    c.buyMaterial(div, city, mat, needed / C.CYCLE_SECS);
+                    activeBuys.push([city, mat]);
+                    anyNeeded = true;
                 }
             }
-            catch { }
-            for (const [mat, target] of Object.entries(targetsByCity[city])) {
-                const stored = c.getMaterial(div, city, mat).stored;
-                const needed = Math.max(0, target - stored) * scale;
-                if (needed <= 0)
-                    continue;
-                c.buyMaterial(div, city, mat, needed / C.CYCLE_SECS);
-                activeBuys.push([city, mat]);
-                anyNeeded = true;
-            }
-        }
-        if (anyNeeded) {
-            await waitForFreshPurchasePass();
+            if (anyNeeded) await waitForFreshPurchasePass();
+        } finally {
             for (const [city, mat] of activeBuys)
                 c.buyMaterial(div, city, mat, 0);
         }
@@ -1979,7 +1991,9 @@ export async function main(ns) {
             }
             if (!hasRemainingNeed)
                 break;
-            await applyBoostMaterialsBatch(div, chunkTargetsByCity, reserve);
+            if (!await applyBoostMaterialsBatch(div, chunkTargetsByCity, reserve)) break;
+            // Purchase expenses settle at START before sizing the next order.
+            while (await c.nextUpdate() !== 'START') { /* wait */ }
             passes++;
         }
         return { passes };
@@ -2218,7 +2232,7 @@ export async function main(ns) {
             return null;
         }
         const events = [];
-        const corpState = String(c.getCorporation().state ?? '');
+        const corpState = String(c.getCorporation().nextState ?? '');
         const preserveOffer = shouldPreserveExperimentalRound1Offer(bestOffer, currentOffer, stagnantChecks);
         const cityStates = [];
         for (const city of C.CITIES) {
@@ -2252,7 +2266,7 @@ export async function main(ns) {
                 });
                 const nearBest = bestOffer <= 0 || currentOffer >= bestOffer * C.ROUND1_ROUTE_BOOST_REFILL_NEAR_BEST_PCT;
                 const lowUsageWindow = usage <= C.ROUND1_ROUTE_BOOST_REFILL_START_PCT;
-                const stateAllowsRefill = corpState === 'SALE->START' || corpState === 'START->PURCHASE';
+                const stateAllowsRefill = corpState === 'START' || corpState === 'PURCHASE';
                 const shouldRefill = !wasActive && hasRefillNeed && lowUsageWindow && nearBest &&
                     stagnantChecks >= C.ROUND1_ROUTE_BOOST_REFILL_STAGNATION && stateAllowsRefill;
                 const wantsPretrim = !preserveOffer && hasTrimCapacity &&
@@ -3270,7 +3284,7 @@ export async function main(ns) {
         const smartFactoriesTarget = stretch ? C.ROUND1_REINVEST_SMART_FACTORIES_STRETCH : C.ROUND1_REINVEST_SMART_FACTORIES;
         const smartStorageTarget = Math.max(getRound1SmartStorageTarget(), stretch ? C.ROUND1_REINVEST_SMART_STORAGE - 1 : C.ROUND1_REINVEST_SMART_STORAGE);
         const reserve = getRound1ReinvestReserve(bestOffer);
-        const materialFloor = -debtBudget(policy,1,c.getCorporation(),stretch ? C.ROUND1_REINVEST_MATERIAL_DEBT_STRETCH : C.ROUND1_REINVEST_MATERIAL_DEBT,180);
+        const materialFloor = -privateLimit(policy,1,c.getInvestmentOffer(),stretch ? C.ROUND1_REINVEST_MATERIAL_DEBT_STRETCH : C.ROUND1_REINVEST_MATERIAL_DEBT);
         const maxDebtPushSpend = stretch ? C.ROUND1_RE_PUSH_MAX_SPEND_STRETCH : C.ROUND1_RE_PUSH_MAX_SPEND;
         const corpFunds = () => Number(c.getCorporation().funds ?? 0);
         const actions = [];
@@ -3822,38 +3836,7 @@ export async function main(ns) {
         await waitCycles(1);
         stopRound1AgriSupply(C.CITIES);
         log(ns, 'INFO: Applying Phase 1 Agriculture boost materials...', true);
-        const initialBoostReserve = getExperimentalRound1PrepCashReserve();
-        const initialBoostMaterialFloor = -debtBudget(policy,1,c.getCorporation(),C.ROUND1_ROUTE_INITIAL_BOOST_DEBT,180);
-        let initialBoostScale = 1;
-        const initialBoostTargetsByCity = {};
-        let projectedSpend = 0;
-        for (const city of C.CITIES) {
-            const targets = getExperimentalRound1AgriBoostTargets(city, 'initial');
-            initialBoostTargetsByCity[city] = targets;
-            projectedSpend += estimateMaterialTargetSpend(C.DIV_AGRI, city, targets);
-        }
-        const budget = getExperimentalRound1InitialBoostBudget(initialBoostReserve);
-        if (!Number.isFinite(projectedSpend) || projectedSpend <= 0 || budget <= 0) {
-            initialBoostScale = 0;
-        }
-        else if (projectedSpend > budget) {
-            initialBoostScale = budget / projectedSpend;
-        }
-        initialBoostScale = Math.min(initialBoostScale, C.ROUND1_ROUTE_INITIAL_BOOST_SCALE_CAP);
-        if (initialBoostScale < 0.999) {
-            noteRound1Gate('round1-initial-fill-budget', `Round-1 route initial Agri boost budget cap active - scaling phase-1 fill to ` +
-                `${(initialBoostScale * 100).toFixed(1)}% (budget ${formatMoney(budget)}, projected spend ${formatMoney(projectedSpend)}, ` +
-                `debt floor ${formatMoney(-debtBudget(policy,1,c.getCorporation(),C.ROUND1_ROUTE_INITIAL_BOOST_DEBT,180))}).`);
-        }
-        const initialBatchTargets = Object.fromEntries(C.CITIES.map((city) => [
-            city,
-            scaleMaterialTargets(initialBoostTargetsByCity[city] ?? getExperimentalRound1AgriBoostTargets(city, 'initial'), initialBoostScale),
-        ]));
-        const initialBatch = await applyBoostMaterialsBatchChunked(C.DIV_AGRI, initialBatchTargets, initialBoostMaterialFloor, C.ROUND1_ROUTE_INITIAL_BOOST_CHUNK_FRACTION, C.ROUND1_ROUTE_INITIAL_BOOST_MAX_PASSES);
-        if ((initialBatch?.passes ?? 0) > 1) {
-            noteRound1Gate('round1-initial-fill-execution', `Round-1 route initial Agri boost fill executed over ${initialBatch.passes} purchase passes ` +
-                `(chunk ${(C.ROUND1_ROUTE_INITIAL_BOOST_CHUNK_FRACTION * 100).toFixed(0)}%).`);
-        }
+        await fillPrivateAgriculture('initial');
         maintainRound1AgriSupply(C.CITIES, 0, 2 * C.CYCLE_SECS, 'initial');
         writePhase(2);
         phase = 2;
@@ -3863,6 +3846,11 @@ export async function main(ns) {
     // Docs: "Focus on Smart Storage and warehouse upgrade. Buy 2 Advert levels."
     // 
     if (phase <= 2) {
+        if (c.getInvestmentOffer().round === 1 && c.getDivision(C.DIV_AGRI).researchPoints >= 55 && c.getCorporation().funds >= 0) {
+            advanceRound1Prep(getRound1SmartStorageTarget(),getRound1WarehouseTarget(),getRound1AdvertTarget());
+            if (await fillPrivateAgriculture('recovery'))
+                maintainRound1AgriSupply(C.CITIES,0,C.CYCLE_SECS,'startup');
+        }
         const round1Target = getRound1Target();
         const round1SoftFloor = getRound1SoftFloor();
         const round1StagnationLimit = getRound1StagnationLimit();

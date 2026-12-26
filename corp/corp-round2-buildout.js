@@ -1,4 +1,4 @@
-import { readProfile, debt as debtBudget, target as offerGoal, accept as confirmOffer } from '/corp/economics.js';
+import { readProfile, privateLimit, target as offerGoal, accept as confirmOffer } from '/corp/economics.js';
 /**
 * Corporation round-2 bootstrap.
 *
@@ -12,7 +12,7 @@ import { readProfile, debt as debtBudget, target as offerGoal, accept as confirm
 * @param {NS} ns
 */
 import { formatMoney } from '/helpers.js';
-import { PRIVATE_STAGE_TARGETS, PRIVATE_STAGE_STRETCH_TARGETS, clamp, formatEta, estimateFundsWaitSeconds, combineRelativeGains, getPrivateOfferThreshold, } from '/corp/corp-optimizer-shared.js';
+import { PRIVATE_STAGE_TARGETS, PRIVATE_STAGE_STRETCH_TARGETS, clamp, formatEta, estimateFundsWaitSeconds, combineRelativeGains, getPrivateOfferThreshold, optimalBoosts, } from '/corp/corp-optimizer-shared.js';
 import { COMMON as C, ROUND2_BUILDOUT_CONSTANTS as R2B} from '/corp/corp-constants.js';
 // Names
 function parseOptions(ns) {
@@ -1101,30 +1101,16 @@ export async function main(ns) {
         }
         function getCorpStateName() {
             try {
-                return String(c.getCorporation().state ?? '');
+                return String(c.getCorporation().nextState ?? '');
             }
             catch {
                 return '';
             }
         }
-        async function waitForFreshPurchasePass(timeoutMs = C.CYCLE_MS + 5000) {
-            const initialState = getCorpStateName();
-            let lastState = initialState;
-            let sawStateChange = false;
-            let enteredFreshPurchase = false;
-            const deadline = Date.now() + Math.max(2000, Number(timeoutMs ?? 0) || 0);
-            while (Date.now() < deadline) {
-                await ns.sleep(200);
-                const state = getCorpStateName();
-                if (state !== initialState)
-                    sawStateChange = true;
-                if (sawStateChange && state === 'PURCHASE')
-                    enteredFreshPurchase = true;
-                if (enteredFreshPurchase && lastState === 'PURCHASE' && state !== 'PURCHASE')
-                    return true;
-                lastState = state;
-            }
-            return false;
+        async function waitForFreshPurchasePass() {
+            // nextUpdate resolves with the state that just completed, including during bonus time.
+            while (await c.nextUpdate() !== "PURCHASE") { /* wait */ }
+            return true;
         }
         async function waitUntilNotPurchase(timeoutMs = C.CYCLE_MS + 5000) {
             const deadline = Date.now() + Math.max(2000, Number(timeoutMs ?? 0) || 0);
@@ -4546,11 +4532,11 @@ export async function main(ns) {
                 // Lean-tob spike: once unlocked, allow up to SPIKE_DEBT_MAX in debt.
                 // The investment received will far exceed the debt, so this is safe.
                 if (useBn3LeanTobRound2() && isLeanTobSpikeUnlocked()) {
-                    return -debtBudget(policy,2,c.getCorporation(),C.ROUND2_BN3_LEAN_TOB_SPIKE_DEBT_MAX,180);
+                    return -privateLimit(policy,2,c.getInvestmentOffer(),C.ROUND2_BN3_LEAN_TOB_SPIKE_DEBT_MAX);
                 }
                 return reserve;
             }
-            const debtAllowance = debtBudget(policy,2,c.getCorporation(),C.ROUND2_BN3_HIGH_BUDGET_SPIKE_DEBT_MAX,C.ROUND2_BN3_HIGH_BUDGET_SPIKE_DEBT_RECOVERY_SECS);
+            const debtAllowance = privateLimit(policy,2,c.getInvestmentOffer(),C.ROUND2_BN3_HIGH_BUDGET_SPIKE_DEBT_MAX);
             return -debtAllowance;
         }
         function estimateBn3RemainingMaterialSpend() {
@@ -4902,7 +4888,7 @@ export async function main(ns) {
                 }
             }
             try {
-                await waitCycles(1);
+                await waitForFreshPurchasePass();
             }
             finally {
                 for (const city of selectedCities) {

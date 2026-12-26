@@ -174,3 +174,23 @@ export function buyback(cash, reserve, quoted, issued, fraction) {
     const spare = Math.max(0,cash - Math.max(100e9, .35 * cash, reserve));
     return issued >= 1e6 && quoted > 0 && spare * fraction >= quoted * 1e6 ? 1e6 : 0;
 }
+
+// Private rounds can repay material orders from investment proceeds. Limit
+// later spikes to 10% of a real offer and preserve post-settlement capital.
+export function privateLimit(p, round, offer, cap) {
+    if (!(p.value > 0) || offer.round !== round) return 0;
+    if (round === 1) return Math.min(cap, Math.max(0,435e9*p.value-100e9));
+    if (![2,3,4].includes(round) || !(offer.funds>0)) return 0;
+    const buffer = round === 2 ? 300e9 : 150e9;
+    // Extra ceiling only for well-backed spikes. This limits debt, never sets
+    // order quantities. Actual targets still come from warehouse capacity.
+    const extraRoom = Math.min(round===2 ? 100e9 : 400e9,offer.funds*.02);
+    return Math.max(0,Math.min(Math.max(cap,extraRoom),offer.funds*.1,offer.funds-buffer));
+}
+
+// Candidate asset rates are scenario inputs. The game averages ten cycle values.
+export function settlement(p,round,funds,rates,facilities) {
+    const valuation = rates.reduce((sum,r)=>sum+cycleValue(p,funds,r,facilities),0)/rates.length;
+    const offer = multiple[round]*valuation;
+    return {valuation,offer,net:funds+offer};
+}
