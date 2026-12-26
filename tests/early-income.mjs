@@ -28,7 +28,7 @@ function boot({money=1000,city='Sector-12',sf=true,free=32,work=null,earned=0,di
         checkOnDaedalusStatus:noop,checkIfBnIsComplete:noop,maybeAcceptStaneksGift:noop,maybeInstallAugmentations:noop,
         log:noop,log_once:(ns,s)=>{if(s.includes('deferred'))throw Error(s)},formatMoney:String,updateCachedData:noop,
         corporationBudget:(p,s,f)=>f,shouldWeKeepRunning:()=>true};
-    const step=new Function(...Object.keys(ctx),'"use strict";let ranCasino=false,seedActive=false,seedRetry=0;'+
+    const step=new Function(...Object.keys(ctx),'"use strict";let ranCasino=false,seedActive=false,seedRetry=0,seedInfilPid=0;'+
         ['mainLoop','earnCasinoSeed','maybeDoCasino','manageReservedMoney'].map(n=>fn(ap,n)).join('\n')+
         ';return async()=>{seedRetry=0;await mainLoop(ns)}')(...Object.values(ctx));
     return {player,events,step};

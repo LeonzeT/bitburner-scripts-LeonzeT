@@ -33,6 +33,7 @@
     "autoinfil":  "/Infil/autoinfil.js",
     "infiltrate":  "/Infil/infiltrator.js",
     "infil-nav":  "/Infil/infil-nav.js",
+    "direct-infil":  "/Infil/direct-infil.js",
     "helpers":  "/helpers.js",
     "daemon":  "/daemon/daemon.js",
     "corp-round1":  "/corp/corp-round1.js",
