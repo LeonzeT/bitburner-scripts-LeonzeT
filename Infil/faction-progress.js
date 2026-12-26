@@ -63,8 +63,8 @@ export async function managedIdleDecision(ns,{player,goals=[],allowCrime=false,o
             '(()=>{const p=ns.getPlayer(),f=ns.singularity.getFactionFavor(ns.args[0]);return ns.args.slice(1).map(type=>({type,gains:ns.formulas.work.factionGains(p,type,f)}));})()',
             [target.faction,...target.workTypes.map(t=>String(t).toLowerCase())]);
         if(!Array.isArray(rows)){
-            const share=await get("share","ns.getSharePower()");
-            rows=estimatedFactionRows(player,target.workTypes,share??1,hasSF15);
+            const shareMultiplier=await get("share","ns.getSharePower()");
+            rows=estimatedFactionRows(player,target.workTypes,shareMultiplier??1,hasSF15);
         }
         for(const candidate of rankFactionWork(player,target.faction,rows,target.workTypes,null)){
             if(readLease(ns))return {handled:true,work:owned,reason:"infiltration owns UI"};

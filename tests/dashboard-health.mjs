@@ -185,6 +185,8 @@ try {
         },
         ReactDOM:{render(el){tree=el.type();},unmountComponentAtNode(){}},
     };
+    doc.defaultView=globalThis.window;
+    globalThis.document=doc;
     const tabs=[];
     function click(name){
         const search=node=>{
@@ -224,5 +226,6 @@ try {
     callbacks.forEach(fn=>fn());
     Date.now=originalNow;
     delete globalThis.window;
+    delete globalThis.document;
 }
 console.log('Nexus snapshot isolation, launch recovery, stale/reset rejection, tab switching, gang/sleeve availability and stock/corp gather tests passed.');

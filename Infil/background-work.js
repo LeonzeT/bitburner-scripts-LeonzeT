@@ -26,14 +26,14 @@ export function rankCrimeWork(player,rows,maxDuration=10000){
 // multiplier, intelligence bonus) cancel when comparing work types. Approximate
 // their ratios from the v3.0.2 game formulas when Formulas.exe is unavailable;
 // this still avoids blindly treating hacking as the only worthwhile work.
-export function estimatedFactionRows(player,types,share=1,hasSF15=false){
+export function estimatedFactionRows(player,types,shareMultiplier=1,hasSF15=false){
     const s=player.skills??{},m=player.mults??{};
-    const hack=n(s.hacking),int=n(s.intelligence),cha=n(s.charisma);
+    const hackingSkill=n(s.hacking),int=n(s.intelligence),cha=n(s.charisma);
     const combat=n(s.strength)+n(s.defense)+n(s.dexterity)+n(s.agility);
-    const sharePower=Math.max(1,n(share));
-    const rep={hacking:(hack+int/3+(hasSF15?cha*.1:0))*sharePower,
-        security:.9*(combat+(hasSF15?cha*.3:0)+(hack+int)*sharePower)/4.5,
-        field:.9*(combat+cha+(hack+int+(hasSF15?cha*.3:0))*sharePower)/5.5};
+    const sharePower=Math.max(1,n(shareMultiplier));
+    const rep={hacking:(hackingSkill+int/3+(hasSF15?cha*.1:0))*sharePower,
+        security:.9*(combat+(hasSF15?cha*.3:0)+(hackingSkill+int)*sharePower)/4.5,
+        field:.9*(combat+cha+(hackingSkill+int+(hasSF15?cha*.3:0))*sharePower)/5.5};
     return types.map(t=>String(t).toLowerCase()).filter(t=>t in rep).map(type=>{
         const statExp=type==="field"?1:type==="security"?1.5:0;
         const gains={reputation:rep[type],strExp:statExp*(m.strength_exp??1)/5,defExp:statExp*(m.defense_exp??1)/5,
@@ -109,8 +109,8 @@ export async function beginRaidBackground(ns,{player,goal,city,reset,duration=75
             '(()=>{const p=ns.getPlayer(),f=ns.singularity.getFactionFavor(ns.args[0]);return ns.args.slice(1).map(type=>({type,gains:ns.formulas.work.factionGains(p,type,f)}));})()',
             [faction.faction,...faction.workTypes.map(t=>String(t).toLowerCase())],["getPlayer","singularity.getFactionFavor","formulas.work.factionGains"]);
         if(!Array.isArray(rows)){
-            const share=await get("share-power","ns.getSharePower()",[],["getSharePower"]);
-            rows=estimatedFactionRows(player,faction.workTypes,share??1,hasSF15);
+            const shareMultiplier=await get("share-power","ns.getSharePower()",[],["getSharePower"]);
+            rows=estimatedFactionRows(player,faction.workTypes,shareMultiplier??1,hasSF15);
         }
         for(const candidate of rankFactionWork(player,faction.faction,rows,faction.workTypes,chooseWorkType(faction.workTypes,player.skills))){
             const rec=await tryStart(candidate);if(rec)return rec;

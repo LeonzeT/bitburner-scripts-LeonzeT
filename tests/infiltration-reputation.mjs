@@ -1,3 +1,4 @@
+import { countdownWindow,fitsCountdown,planCountdownRaid } from "../Infil/countdown-policy.js";
 import { BACKGROUND,backgroundFaction,backgroundOptions,backgroundRecord,beginRaidBackground,bindRaidBackground,clearRaidBackground,retainRaidBackground,backgroundHolding,sameBackgroundWork,forgetChangedBackground,backgroundNeedsChange } from "../Infil/background-work.js";
 import { raidSafety,sampleRaidTraining } from "../Infil/bootstrap-policy.js";
 import { installThresholds,readyToInstall,validInstallSnapshot,measureInstallIncome,raidChoices,planNextInstall,raidCompanyKey,markRejectedCompany,companyRejected,companySpecificRaidFailure,gameplayRaidFailure,forecastTraining } from "../Infil/install-eta-policy.js";
@@ -21,6 +22,7 @@ assert.equal(extendNmiPriority(3500000,3600000,3490000,goal,success),3600000);
 assert.equal(extendNmiPriority(1200000,3600000,1140000,goal,{...success,faction:"CyberSec"}),1200000);assert.equal(goal.need,73126);assert.equal(goal.action,"rep");
 const raid=chooseRaid({player,goal,marketFloors:0,repMultiplier:1,moneyMultiplier:1});
 assert.ok(raid.target.difficulty<=3.35);assert.equal(raid.city,"Volhaven");assert.equal(raid.target.name,"CompuTek");
+assert.equal(raid.travelCost,200000,"cross-city selection preserves travel cost");
 assert.equal(chooseRaid({player,goal,marketFloors:0,repMultiplier:1,moneyMultiplier:1,stayInCity:true}).city,"New Tokyo");
 assert.equal(selectFactionWorkType(["Hacking","Security"],skill),"hacking");
 assert.equal(chooseAugGoal({...base,reps:{...base.reps,"Tian Di Hui":75000}}).action,"buy");
@@ -39,7 +41,7 @@ assert.equal(previewRep({querySelectorAll:()=>[]}),null);
 const ap=readFileSync(new URL("../autopilot.js",import.meta.url),"utf8");
 const fn=name=>{let at=ap.indexOf("function "+name+"(");return ap.slice(ap.lastIndexOf("\n",at)+1,ap.indexOf("\n    }",at)+6);};
 function fixture({work={type:"CRIME",crimeType:"Homicide"},factionRep=1874,owned=[],money=705e6,node=2,managed=true,
-    liveBB=false,mode="reputation",stockHold=false,travel=true,launch=true,factions=player.factions,installed=[],price=550e6,ordinaryReserved=0,daemonAge=999000,transient=false,crimeFocus=false,curatedOnly=true,cyberRep=100,etaSnapshot=null}={}){
+    liveBB=false,mode="reputation",stockHold=false,travel=true,launch=true,factions=player.factions,installed=[],price=550e6,ordinaryReserved=0,daemonAge=999000,transient=false,crimeFocus=false,curatedOnly=true,cyberRep=100,etaSnapshot=null,raceLease=false,killCountdownFails=false}={}){
     let now=1e6,alive=true,actions=[],disk=new Map(),normalPasses=0;
     const p={...player,money,factions};
     let processes=[{filename:"daemon/daemon.js",args:["--infiltration-ui-lease"],pid:2},
@@ -49,6 +51,7 @@ function fixture({work={type:"CRIME",crimeType:"Homicide"},factionRep=1874,owned
     if(transient)processes.push({filename:"Tasks/backdoor-all-servers.js",args:[],pid:7});
     if(ordinaryReserved)disk.set("reserve.txt",String(ordinaryReserved));
     if(etaSnapshot)disk.set("/Temp/affordable-augs.txt",JSON.stringify({
+        total_aug_cost:ordinaryReserved,total_rep_cost:0,
         purchased_augs:owned.slice(),affordable_augs:[],affordable_count_ex_nf:0,affordable_count_nf:0,
         awaiting_install_count_ex_nf:0,awaiting_install_count_nf:0,
         infiltration_eta:{version:1,time:now,reset:0,priceMultiplier:1.9,augs:[{name:"BitWire",providers:["CyberSec"]}],
@@ -63,12 +66,15 @@ function fixture({work={type:"CRIME",crimeType:"Homicide"},factionRep=1874,owned
             actions.push(["purchase",f,a]);if(factionRep>=75000&&money>=price){owned.push(a);return true;}return false;},
         travelToCity:city=>{actions.push(["travel",city]);if(travel)p.city=city;return travel}};
     const ctx={BACKGROUND,backgroundFaction,backgroundOptions,backgroundRecord,beginRaidBackground,bindRaidBackground,clearRaidBackground:(ns,opt)=>clearRaidBackground(ns,{...opt,now}),retainRaidBackground,backgroundHolding,sameBackgroundWork,forgetChangedBackground,backgroundNeedsChange,ns,player:p,NMI,chooseAugGoal,extraAugTargets,chooseRaid,estimateMarket,safeBackgroundWork,isManagedFactionWorker,inactiveBladeburner,
-        AUG_RESERVE,LEASE,TELEMETRY,readLease,releaseLease,incompatibleController,classifyRaidBlockers,installThresholds,readyToInstall,validInstallSnapshot,measureInstallIncome,raidChoices,planNextInstall,raidCompanyKey,markRejectedCompany,companyRejected,companySpecificRaidFailure,gameplayRaidFailure,forecastTraining,raidSafety,sampleRaidTraining,Date:{now:()=>now},managedMode,selectFactionWorkType,extendNmiPriority,
+        AUG_RESERVE,LEASE,TELEMETRY,readLease,releaseLease,incompatibleController,classifyRaidBlockers,countdownWindow,fitsCountdown,planCountdownRaid,installThresholds,readyToInstall,validInstallSnapshot,measureInstallIncome,raidChoices,planNextInstall,raidCompanyKey,markRejectedCompany,companyRejected,companySpecificRaidFailure,gameplayRaidFailure,forecastTraining,raidSafety,sampleRaidTraining,Date:{now:()=>now},managedMode,selectFactionWorkType,extendNmiPriority,
         options:{"infiltration-mode":mode,"infiltration-curated-only":curatedOnly,"infiltration-priority-augs":PRIORITY_AUGS,"skip-factions":[],"install-at-aug-count":1,"install-at-aug-plus-nf-count":1,"install-for-augs":[]},
         ranCasino:true,playerInGang:false,rushGang:crimeFocus,dictOwnedSourceFiles:{},resetInfo:{currentNode:node,lastAugReset:0},unlockedSFs:{4:3,7:1},reservingMoneyForDaedalus:false,
         prioritizeHackForWd:false,prioritizeHackForDaedalus:false,installedAugmentations:installed,daemonStartTime:1e6-daemonAge,
         reservedPurchase:ordinaryReserved,installCountdown:ordinaryReserved?1e6+300000:0,installCountdownResets:0,bitNodeMults:{InfiltrationRep:1,InfiltrationMoney:1},
-        getNsDataThroughFile:(ns,cmd,file,args=[])=>new Function("ns","return "+cmd)({args,singularity,bladeburner:{inBladeburner:()=>liveBB}}),
+        getNsDataThroughFile:(ns,cmd,file,args=[])=>{
+            if(raceLease&&cmd.includes("getFactionWorkTypes")){disk.set(LEASE,JSON.stringify({pid:8,manual:true,until:now+120000}));raceLease=false;}
+            return new Function("ns","return "+cmd)({args,singularity,bladeburner:{inBladeburner:()=>liveBB},kill:pid=>{actions.push(["stop-countdown",pid]);if(pid===8&&!killCountdownFails)alive=false;return !killCountdownFails;}});
+        },
         getFactionManagerOutput:()=>JSON.parse(disk.get("/Temp/affordable-augs.txt")||"null"),getPlayerMoneySources:()=>({sinceInstall:{}}),getRunningScripts:()=>processes,shouldDelayInstall:()=>stockHold,findScriptHelper:()=>null,
         killScript:async(ns,file,all,proc)=>{actions.push(["pause",proc.pid]);processes=processes.filter(p=>p.pid!==proc.pid);return true;},
         getScriptRamSafe:()=>1.6,getFreeHomeRam:()=>100,helperRam:()=>3,
@@ -76,7 +82,7 @@ function fixture({work={type:"CRIME",crimeType:"Homicide"},factionRep=1874,owned
         ensureInfiltrationHeadroom:()=>false,getPlayerInfo:()=>p,updateCachedData:()=>{},getStocksValue:()=>0,maybeDoCasino:()=>false,tryAdaptiveInfiltration:()=>{actions.push(["adaptive-cash"]);return false;},
         manageReservedMoney:()=>{},checkOnDaedalusStatus:()=>{},checkIfBnIsComplete:()=>{},maybeAcceptStaneksGift:()=>{},maybeInstallAugmentations:()=>actions.push(["ordinary-reset"]),
         shouldWeKeepRunning:()=>true};
-    const code='const rejectedInstallCompanies=new Map();let adaptiveRaidIntent=null,raidRiskUntil=0,raidRiskFloors=15,raidTrainingSample=null,nextBackgroundCheck=0,backgroundRelinquishUntil=0,installIncomeSample=null,etaDataMissingSince=0,repNextCheck=0,priorityHoldUntil=0,priorityGoal=null,priorityCashFallback=false,priorityHoldStarted=false,managedWorkKey=null,seedInfilPid=0,lastScriptsCheck=0,nmiCampaignUntil=0,nmiCampaignRetry=0,nmiRaidPid=0,nmiDrainUntil=0,nmiPriorityUntil=0,nmiPriorityRetry=0,nmiPriorityMaxUntil=0,adaptiveNextCheck=0,seedRetry=0;'+
+    const code='const rejectedInstallCompanies=new Map();let countdownRaidFixedDeadline=0,adaptiveRaidIntent=null,raidRiskUntil=0,raidRiskFloors=15,raidTrainingSample=null,nextBackgroundCheck=0,backgroundRelinquishUntil=0,installIncomeSample=null,etaDataMissingSince=0,repNextCheck=0,priorityHoldUntil=0,priorityGoal=null,priorityCashFallback=false,priorityHoldStarted=false,managedWorkKey=null,seedInfilPid=0,lastScriptsCheck=0,nmiCampaignUntil=0,nmiCampaignRetry=0,nmiRaidPid=0,nmiDrainUntil=0,nmiPriorityUntil=0,nmiPriorityRetry=0,nmiPriorityMaxUntil=0,adaptiveNextCheck=0,seedRetry=0;'+
         fn("nmiCampaignActive")+fn("endNmiCampaign")+fn("nextInstallInfiltrationGoal")+fn("tryPriorityInfiltration")+fn("mainLoop")+
         ';return {api:()=>tryPriorityInfiltration(ns,player),loop:()=>mainLoop(ns),active:()=>nmiCampaignActive(ns),reserve:()=>reservedPurchase,priorityHold:()=>priorityHoldUntil};';
     // Represent the actual normal AP launch gate: no worker relaunch while AP
@@ -202,6 +208,34 @@ await etaReady.loop();
 assert.match(JSON.parse(etaReady.disk.get("/Temp/infiltration-status.txt")).reason,/already affordable/);
 assert.ok(etaReady.actions.some(a=>a[0]==="ordinary-reset"),"ordinary installer keeps its turn");
 assert.ok(!etaReady.actions.some(a=>a[0]==="launch"||a[0]==="adaptive-cash"));
+// Countdown bonus raid: original purchase is reserved, only current-city
+// productive raid is allowed, and a stalled worker cannot overrun the cutoff.
+const bonus=fixture({mode:"adaptive",curatedOnly:false,owned:[NMI],installed:[NMI],etaSnapshot:{},ordinaryReserved:20000000,cyberRep:1450});
+const bonusFm=JSON.parse(bonus.disk.get("/Temp/affordable-augs.txt"));bonusFm.affordable_augs=["Reserved Aug"];bonusFm.affordable_count_ex_nf=1;
+bonus.disk.set("/Temp/affordable-augs.txt",JSON.stringify(bonusFm));
+assert.equal(await bonus.api(),false);bonus.tick(11000);
+assert.equal(await bonus.api(),true);
+assert.equal(JSON.parse(bonus.disk.get("/Temp/infiltration-status.txt")).goal.countdown,true);
+assert.ok(!bonus.actions.some(a=>a[0]==="travel"||a[0]==="background"),"countdown raids avoid spending on travel or new work");
+bonus.tick(245000);await bonus.loop();
+assert.ok(bonus.actions.some(a=>a[0]==="stop-countdown"&&a[1]===8),"stall canceled at final window");
+assert.ok(bonus.actions.some(a=>a[0]==="ordinary-reset"),"ordinary installer keeps its turn");
+assert.equal(JSON.parse(bonus.disk.get("/Temp/infiltration-install-window.txt")).deadline,1300000);
+const stubborn=fixture({mode:"adaptive",curatedOnly:false,owned:[NMI],installed:[NMI],etaSnapshot:{},ordinaryReserved:20000000,cyberRep:1450,killCountdownFails:true});
+stubborn.disk.set("/Temp/affordable-augs.txt",JSON.stringify(bonusFm));
+assert.equal(await stubborn.api(),false);stubborn.tick(11000);assert.equal(await stubborn.api(),true);
+stubborn.tick(245000);await stubborn.loop();assert.ok(!stubborn.actions.some(a=>a[0]==="ordinary-reset"));
+stubborn.tick(45000);await stubborn.loop();assert.ok(stubborn.actions.some(a=>a[0]==="ordinary-reset"),"failed worker cancellation cannot block due reset");
+const race=fixture({raceLease:true});
+assert.equal(await race.api(),false);
+assert.equal(JSON.parse(race.disk.get(LEASE)).manual,true);
+assert.equal(JSON.parse(race.disk.get(LEASE)).pid,8);
+assert.ok(!race.actions.some(a=>a[0]==="launch"),"racing manual lease preserved during awaited AP planning");
+const manual=fixture({mode:"adaptive",curatedOnly:false,owned:[NMI],installed:[NMI],etaSnapshot:{},ordinaryReserved:20000000});
+manual.disk.set(LEASE,JSON.stringify({pid:8,manual:true,until:1100000}));
+await manual.loop();assert.equal(manual.actions.length,0,"manual lease prevents AP UI work");
+manual.tick(300000);manual.disk.set(LEASE,JSON.stringify({pid:8,manual:true,until:1400000}));
+await manual.loop();assert.ok(manual.actions.some(a=>a[0]==="ordinary-reset"),"due ordinary reset not blocked indefinitely by manual lease");
 const etaStale=fixture({mode:"adaptive",curatedOnly:false,owned:[NMI],installed:[NMI]});
 await etaStale.loop();
 assert.match(JSON.parse(etaStale.disk.get("/Temp/infiltration-status.txt")).reason,/waiting for current/);

@@ -1,3 +1,4 @@
+import { countdownWindow, fitsCountdown, planCountdownRaid } from "./Infil/countdown-policy.js";
 import { NMI, PRIORITY_AUGS, AUG_RESERVE, managedMode, chooseAugGoal, extraAugTargets, chooseRaid, isManagedFactionWorker, inactiveBladeburner, safeBackgroundWork, readAugReserve, selectFactionWorkType, extendNmiPriority } from "./Infil/reputation-policy.js";
 import { installThresholds, readyToInstall, validInstallSnapshot, measureInstallIncome, raidChoices, planNextInstall, raidCompanyKey, markRejectedCompany, companyRejected, companySpecificRaidFailure, gameplayRaidFailure, forecastTraining } from './Infil/install-eta-policy.js';
 import { candidates as adaptiveCandidates, chooseAdaptivePlan, estimateMarket, sampleIncome } from './Infil/adaptive-policy.js';
@@ -131,7 +132,8 @@ export async function main(ns) {
     let daemonStartTime = 0; // The time we personally launched daemon.
     let lastContractSweep = 0; // Timestamp of last coding-contracts.js run
     let installCountdown = 0; // Start of a countdown before we install augmentations.
-    let installCountdownResets = 0; // Number of times we've reset the countdown because our affordable augs has increased
+    let installCountdownResets = 0;
+    let countdownRaidFixedDeadline=0; // Number of times we've reset the countdown because our affordable augs has increased
     // XP/money cycling state machine for efficiently reaching hack 2500 (Daedalus) or wdHack.
     // Instead of grinding forever, alternate: 30min XP grind → 30min money-making → install hacking augs → repeat.
     // Each cycle gives better hacking multipliers, making subsequent grinds faster.
@@ -299,7 +301,22 @@ export async function main(ns) {
         // While our bounded infiltration helper is alive it owns the game UI.
         // Yield without loading other activities or using the stale cash snapshot.
         if (seedInfilPid) {
-            if (ns.isRunning(seedInfilPid)) return true;
+            if (ns.isRunning(seedInfilPid)) {
+                const cutoff=adaptiveRaidIntent?.countdownCutoff;
+                if(!cutoff||Date.now()<cutoff)return true;
+                // Abort only our exact optional worker when its launch window
+                // closes. No raid may hold a committed reset past its deadline.
+                try{await getNsDataThroughFile(ns,"ns.kill(ns.args[0])","/Temp/infil-countdown-stop.txt",[seedInfilPid]);}catch{}
+                if(ns.isRunning(seedInfilPid)){
+                    if(Date.now()<adaptiveRaidIntent.countdownDeadline)return true;
+                    // If the RAM-dodged kill couldn't run, still let the
+                    // ordinary due installer proceed; ascend normally kills
+                    // scripts. Never revoke the live worker lease ourselves.
+                    await maybeInstallAugmentations(ns,await getPlayerInfo(ns));
+                    return shouldWeKeepRunning(ns);
+                }
+                log_once(ns,"INFO: Countdown raid window closed; yielding to ordinary install.");
+            }
             if (managedMode(options["infiltration-mode"])) {
                 releaseLease(ns,seedInfilPid);
                 // Give the normal AP loop a turn between raids; this also
@@ -356,7 +373,8 @@ export async function main(ns) {
                     const now=Date.now();
                     nmiPriorityUntil=extendNmiPriority(nmiPriorityUntil,nmiPriorityMaxUntil,now,priorityGoal,ended);
                     priorityHoldUntil=nmiPriorityUntil;
-                    if(nmiCampaignUntil>now) {
+                    const otherLease=readLease(ns,Date.now());
+                    if(nmiCampaignUntil>now&&(!otherLease||otherLease.pid===ns.pid)) {
                         // Atomic return of ownership before the next raid.
                         ns.write(LEASE,JSON.stringify({pid:ns.pid,until:now+120000}),"w");
                     } else endNmiCampaign(ns,60000);
@@ -370,6 +388,25 @@ export async function main(ns) {
             }
             seedInfilPid = 0;
             seedRetry = 0;
+        }
+        // Expose an exact AP countdown to the dashboard's manual coordinator.
+        // Old records are invalid when the AP PID/reset no longer match.
+        if(reservedPurchase>0)
+            ns.write("/Temp/infiltration-install-window.txt",JSON.stringify({time:Date.now(),reset:resetInfo.lastAugReset,pid:ns.pid,
+                deadline:installCountdown,reserve:reservedPurchase}),"w");
+        else if(ns.read("/Temp/infiltration-install-window.txt"))ns.write("/Temp/infiltration-install-window.txt","","w");
+        const manualLease=readLease(ns,Date.now());
+        if(manualLease?.manual&&manualLease.pid!==ns.pid){
+            if(reservedPurchase>0&&installCountdown>0){
+                countdownRaidFixedDeadline=installCountdown;
+                if(Date.now()>=installCountdown){
+                    // A manual raid may not indefinitely postpone a previously
+                    // committed reset. Preserve normal reset safeguards.
+                    await maybeInstallAugmentations(ns,await getPlayerInfo(ns));
+                    return shouldWeKeepRunning(ns);
+                }
+            }
+            return true; // no background cleanup, casino, or UI controllers during manual lease
         }
         // Preserve a bounded, still-current background assignment between
         // raids. Yield expired claims and reset/milestone priorities, and
@@ -418,12 +455,22 @@ export async function main(ns) {
             try { if (await tryAdaptiveInfiltration(ns,player)) return true; }
             catch (err) { log_once(ns,'INFO: Idle infiltration deferred: '+String(err).split('\n')[0]); }
         }
+        const midPassLease=readLease(ns,Date.now());
+        if(midPassLease?.manual&&midPassLease.pid!==ns.pid)return true;
         manageReservedMoney(ns, player, stocksValue);
         await checkOnDaedalusStatus(ns, player, stocksValue);
         await checkIfBnIsComplete(ns, player);
+        const controllerLease=readLease(ns,Date.now());
+        if(controllerLease?.manual&&controllerLease.pid!==ns.pid)return true;
         await maybeAcceptStaneksGift(ns, player);
         await checkOnRunningScripts(ns, player);
-        if (!managedMode(options["infiltration-mode"]) || Date.now() >= priorityHoldUntil) await maybeInstallAugmentations(ns, player);
+        const currentManualLease=readLease(ns,Date.now());
+        if(!(currentManualLease?.manual&&currentManualLease.pid!==ns.pid)&&
+            (!managedMode(options["infiltration-mode"]) || Date.now() >= priorityHoldUntil)) await maybeInstallAugmentations(ns, player);
+        if(reservedPurchase>0)
+            ns.write("/Temp/infiltration-install-window.txt",JSON.stringify({time:Date.now(),reset:resetInfo.lastAugReset,pid:ns.pid,
+                deadline:installCountdown,reserve:reservedPurchase}),"w");
+        else if(ns.read("/Temp/infiltration-install-window.txt"))ns.write("/Temp/infiltration-install-window.txt","","w");
         return shouldWeKeepRunning(ns); // Return false to shut down autopilot.js if we installed augs, or don't have enough home RAM
     }
     // A fresh BN with SF1 begins at 32GB. Post-casino, a modest permanent
@@ -911,6 +958,8 @@ export async function main(ns) {
      * @param {NS} ns
      * @param {Player} player */
     async function checkOnRunningScripts(ns, player) {
+        const manualLease=readLease(ns,Date.now());
+        if(manualLease?.manual&&manualLease.pid!==ns.pid)return;
         if (lastScriptsCheck > Date.now() - options['interval-check-scripts']) return;
         lastScriptsCheck = Date.now();
         const runningScripts = await getRunningScripts(ns); // Cache the list of running scripts for the duration
@@ -1297,7 +1346,7 @@ export async function main(ns) {
             if (launchOptional(ns, contractScript, [], false)) lastContractSweep = Date.now();
         }
         // Auto-launch the NEXUS dashboard when home has enough RAM to spare.
-        // 128 GB is the threshold — below that, the ~7 GB always-on cost is too steep
+        // 128 GB is the threshold — below that, the ~30.85 GB always-on cost (including the dashboard data worker) is too steep
         // relative to the scripts competing for home RAM.
         const dashScript = getFilePath(resolveScript('dashboard'));
         // Use resolveScript('dashboard') (the same path findScript resolves via getFilePath)
@@ -1646,6 +1695,8 @@ export async function main(ns) {
             if (occupied !== null) return false;
         }
         if (getFreeHomeRam() < scriptRam) return false;
+        const bootstrapLease=readLease(ns,Date.now());
+        if(bootstrapLease&&bootstrapLease.pid!==ns.pid)return false;
         seedInfilAttempted=true; // bounded: never repeatedly attempt a failed UI run
         const currentReserve=Number(ns.read('reserve.txt') || 0);
         if (currentReserve < goal) ns.write('reserve.txt',goal,'w');
@@ -1699,12 +1750,16 @@ export async function main(ns) {
         const thresholds=installThresholds(options,{node:resetInfo.currentNode,
             firstBN9:resetInfo.currentNode===9&&Math.abs(resetInfo.lastNodeReset-resetInfo.lastAugReset)<1000,
             ageMs,sf11Level:dictOwnedSourceFiles[11]??0,playerInGang});
-        // An authoritative ordinary reset is already worthwhile. Do not start
-        // a raid that would delay the normal reservation/install countdown.
-        if(readyToInstall(fm,thresholds))return wait("ordinary installation batch already affordable");
+        // Give the normal installer its first turn to reserve a worthwhile
+        // batch. Once the actual countdown is running, only a tightly bounded
+        // bonus raid may add to that purchase order without delaying its reset.
+        const hasCountdown=reservedPurchase>0&&installCountdown>0;
+        const countdown=hasCountdown?countdownWindow(now,installCountdown,reservedPurchase):null;
+        if(hasCountdown&&!countdown)return wait("ordinary install final window; yielding");
+        if(!countdown&&readyToInstall(fm,thresholds))return wait("ordinary installation batch already affordable");
         if(player.factions.includes("Daedalus")&&bitNodeMults?.FavorToDonateToFaction!==0&&
             ns.read("/Temp/Daedalus-donation-rep-attained.txt"))return wait("Daedalus donation reset is ready");
-        if(reservedPurchase || installCountdown>Date.now())return wait("ordinary install already scheduled");
+        if(!countdown&&(reservedPurchase || installCountdown>Date.now()))return wait("ordinary install already scheduled");
         const info=fm.infiltration_eta, skip=options['skip-factions'].map(f=>String(f).replaceAll('_',' '));
         const names=info.augs.map(a=>a.name).filter(a=>!owned.includes(a)&&Object.values(providers).some(list=>list.includes(a)));
         const prices=names.length?await dict('getAugmentationPrice',names):{},
@@ -1739,9 +1794,21 @@ export async function main(ns) {
         if(!sample.rates)return wait("collecting passive income and reputation sample");
         const market=estimateMarket(telemetry,now,resetInfo.lastAugReset);
         const raids=raidChoices({player,marketFloors:market.floors,repMultiplier:bitNodeMults?.InfiltrationRep,
-            moneyMultiplier:bitNodeMults?.InfiltrationMoney,stayInCity:["COMPANY","CLASS"].includes(work?.type),rejected:rejectedInstallCompanies,now,maxFloors:now<raidRiskUntil?raidRiskFloors:15,damageMultiplier});
+            moneyMultiplier:bitNodeMults?.InfiltrationMoney,stayInCity:!!countdown||["COMPANY","CLASS"].includes(work?.type),rejected:rejectedInstallCompanies,now,maxFloors:now<raidRiskUntil?raidRiskFloors:15,damageMultiplier});
         const rejected=[...rejectedInstallCompanies.values()].filter(r=>r.until>now);
         const queued={unique:fm.awaiting_install_count_ex_nf??0,total:(fm.awaiting_install_count_ex_nf??0)+(fm.awaiting_install_count_nf??0)};
+        if(countdown){
+            // Re-evaluate the exact wall clock after live reads and planning.
+            const raidWindow=countdownWindow(Date.now(),installCountdown,reservedPurchase);
+            const decision=planCountdownRaid({augs,owned,affordable:fm.affordable_augs,baseCost:fm.total_aug_cost+fm.total_rep_cost,
+                reservedPurchase,budget,reps,passive:sample.rates,allowRep,raids,marketFloors:market.floors,raidWindow,now:Date.now(),
+                multiplier:info.priceMultiplier,priorities:info.priorities,nfAvailable:nf.length>0});
+            ns.write("/Temp/infiltration-install-countdown.txt",JSON.stringify({time:Date.now(),raidWindow,budget,reservedPurchase,decision}),"w");
+            if(!decision)return wait("ordinary install countdown; no safe bonus augmentation raid");
+            return {goal:{action:decision.action,aug:decision.aug,faction:decision.faction,need:decision.need,price:decision.price,
+                workTypes:workTypes[decision.faction]??[],eta:true,countdown:true,cutoff:decision.cutoff,deadline:decision.deadline},
+                plan:decision.plan,reason:"countdown bonus augmentation raid"};
+        }
         const decision=planNextInstall({augs,nf,owned,thresholds,queued,multiplier:info.priceMultiplier,
             priorities:info.priorities,nfReserve:Math.max(0,info.nfReserve??0),budget,reps,passive:sample.rates,allowRep,raids,marketFloors:market.floors});
         const trainingPlan=now>=raidRiskUntil&&(worker||ownBackground)&&["CRIME","CLASS"].includes(work?.type)?
@@ -1867,6 +1934,8 @@ export async function main(ns) {
             }
             const running=await getRunningScripts(ns);
             if(findScriptHelper('ascend',running))return true;
+            const installLease=readLease(ns,Date.now());
+            if(installLease?.manual&&installLease.pid!==ns.pid)return status("manual infiltration owns UI");
             const pid=launchScriptHelper(ns,'ascend.js',['--install-augmentations',true,'--on-reset-script',ns.getScriptName()]);
             if(pid){status("installing NMI",{pid});log(ns,'INFO: NMI queued; installing immediately with normal ascend workflow.',true);return true;}
             return status("ascend launch failed");
@@ -1876,6 +1945,8 @@ export async function main(ns) {
             // reset safeguards at the install step, but lock in the critical
             // augmentation before any competing purchases raise its price.
             // Directly buy the critical aug before cheaper augs inflate its price.
+            const purchaseLease=readLease(ns,Date.now());
+            if(purchaseLease?.manual&&purchaseLease.pid!==ns.pid)return status("manual infiltration owns UI");
             const bought=await getNsDataThroughFile(ns,'ns.singularity.purchaseAugmentation(ns.args[0],ns.args[1])',
                 '/Temp/infil-priority-purchase.txt',[goal.faction,NMI]);
             if(bought){
@@ -1885,7 +1956,8 @@ export async function main(ns) {
             }
             return status("NMI purchase API returned false");
         }
-        if(reservedPurchase || installCountdown>Date.now())return status("augmentation install already scheduled");
+        if((reservedPurchase || installCountdown>Date.now())&&!goal.countdown)return status("augmentation install already scheduled");
+        if(goal.countdown&&!fitsCountdown(Date.now(),countdownWindow(Date.now(),installCountdown,reservedPurchase),plan))return status("ordinary install final window; yielding");
         if(goal.aug===NMI && now<nmiCampaignRetry)return status("NMI campaign retry cooldown",{retry:nmiCampaignRetry});
         const running=await getRunningScripts(ns);
         const inDivision=(7 in unlockedSFs)?await getNsDataThroughFile(ns,'ns.bladeburner.inBladeburner()'):false;
@@ -1924,6 +1996,8 @@ export async function main(ns) {
         }
         const file='Infil/direct-infil.js',ram=getScriptRamSafe(file);
         if(!ram || getFreeHomeRam()<Math.max(ram,helperRam(ns,'singularity.getCurrentWork'),helperRam(ns,'ps')))return status("worker missing or insufficient free RAM",{ram,free:getFreeHomeRam()});
+        const claimLease=readLease(ns,Date.now());
+        if(claimLease&&claimLease.pid!==ns.pid)return status("other UI lease acquired during planning");
         ns.write(LEASE,JSON.stringify({pid:ns.pid,until:Date.now()+120000}),"w");
         // Claim the lease *before* waiting for already-running periodic tools.
         // Otherwise daemon can relaunch the same tools forever and the raid
@@ -1933,6 +2007,8 @@ export async function main(ns) {
             if(!nmiCampaignUntil)nmiCampaignUntil=Math.min(nmiPriorityUntil,Date.now()+20*60000);
             if(!nmiDrainUntil)nmiDrainUntil=Date.now()+120000;
             if(Date.now()>=nmiDrainUntil)return status("timed out draining existing UI tasks",{blockers:conflicts.soft});
+            const drainLease=readLease(ns,Date.now());
+            if(drainLease&&drainLease.pid!==ns.pid)return status("other UI lease acquired while draining");
             preserveCampaign=true;
             repNextCheck=Date.now()+3000;
             ns.write(LEASE,JSON.stringify({pid:ns.pid,until:Date.now()+120000}),"w");
@@ -1987,6 +2063,8 @@ export async function main(ns) {
                 }
                 if(plan.action==="wait"){
                     repNextCheck=now+Math.max(5000,Math.ceil(plan.wait*1000));
+                    const waitLease=readLease(ns,Date.now());
+                    if(waitLease&&waitLease.pid!==ns.pid)return status("other UI lease acquired in market wait");
                     preserveCampaign=true;
                     ns.write(LEASE,JSON.stringify({pid:ns.pid,until:Date.now()+120000}),"w");
                     log_once(ns,'INFO: NMI infiltration waiting briefly for market demand; background work remains active.');
@@ -1998,7 +2076,7 @@ export async function main(ns) {
                 if(!await getNsDataThroughFile(ns,'ns.singularity.travelToCity(ns.args[0])','/Temp/infil-priority-travel.txt',[plan.city]))return status('travel API returned false');
             }
             if(getFreeHomeRam()<ram)return status("insufficient free RAM after lease",{ram,free:getFreeHomeRam()});
-            if(installedAugmentations.includes(NMI)&&Date.now()>=backgroundRelinquishUntil&&recheck===null&&(!inDivision||installedAugmentations.includes("The Blade's Simulacrum"))){
+            if(!goal.countdown&&installedAugmentations.includes(NMI)&&Date.now()>=backgroundRelinquishUntil&&recheck===null&&(!inDivision||installedAugmentations.includes("The Blade's Simulacrum"))){
                 try{startedBackground=!!await beginRaidBackground(ns,{player,goal,city:plan.city,reset:resetInfo.lastAugReset,duration:plan.target.duration,
                     noCrime:worker?.args.includes("--no-crime")||worker?.args.includes("--no-focus"),
                     noGym:worker?.args.includes("--no-studying"),crimePriority:rushGang||worker?.args.includes("--crime-focus"),
@@ -2007,17 +2085,27 @@ export async function main(ns) {
                 catch(err){log_once(ns,"INFO: Could not start optional raid background work: "+String(err).split("\n")[0]);}
             }
             if(getFreeHomeRam()<ram)return status("insufficient free RAM after background work",{ram,free:getFreeHomeRam()});
+            if(goal.countdown&&(!fitsCountdown(Date.now(),countdownWindow(Date.now(),installCountdown,reservedPurchase),plan)||
+                Number(ns.read("reserve.txt"))<reservedPurchase))
+                return status("ordinary install final window or protected reserve reached before launch");
             const minDemand=Math.max(.35,plan.target.optimal.minimumActualDemand-.03);
             const args=['--bootstrap','--priority','--start','--reward',goal.action==='rep'?'rep':'money',
                 '--company',plan.target.name,'--runs',1,'--min-demand',minDemand,'--wait',75,
                 '--max-final-difficulty',plan.target.safety?.maxFinalDifficulty??3.35];
-            if(goal.action==='rep')args.push('--faction',goal.faction,'--min-rep',Math.max(1,Math.floor(Math.min(goal.need,plan.expected*.5))));
-            else args.push('--min-cash',Math.max(1,Math.floor(Math.min(goal.eta?goal.need:goal.price-player.money,plan.expected*.5))));
+            if(goal.action==='rep')args.push('--faction',goal.faction,'--min-rep',Math.max(1,Math.floor(goal.countdown?goal.need:Math.min(goal.need,plan.expected*.5))));
+            else args.push('--min-cash',Math.max(1,Math.floor(goal.countdown?goal.need:Math.min(goal.eta?goal.need:goal.price-player.money,plan.expected*.5))));
+            const launchLease=readLease(ns,Date.now());
+            if(launchLease?.pid!==ns.pid)return status("UI lease lost before raid launch");
             const pid=launchScriptHelper(ns,file,args,false);
             if(!pid)return status("infiltration worker launch returned zero");
             seedInfilPid=pid;adopted=true;
             bindRaidBackground(ns,pid,resetInfo.lastAugReset);
             adaptiveRaidIntent={city:plan.city,company:plan.target.name,reward:goal.action==="rep"?"rep":"money",faction:goal.faction};
+            if(goal.countdown){
+                countdownRaidFixedDeadline=installCountdown; // freeze only countdowns where we actually launched an optional raid
+                adaptiveRaidIntent.countdownDeadline=installCountdown;
+                adaptiveRaidIntent.countdownCutoff=goal.cutoff;
+            }
             if(goal.aug===NMI){nmiRaidPid=pid;preserveCampaign=true;}
             ns.write(LEASE,JSON.stringify({pid,until:Date.now()+120000}),"w");
             status('raid launched',{pid,background:backgroundRecord(ns)?.choice??null});
@@ -2067,11 +2155,11 @@ export async function main(ns) {
             incomeRate:measured.rate,idleSeconds:45});
         ns.write('/Temp/infiltration-adaptive.txt',JSON.stringify({time:now,rate:measured.rate,market,plan}),"w");
         if (plan.action!=='run') return false;
-        if (readLease(ns,now)) return false;
+        if (readLease(ns,Date.now())) return false;
         // Hold the cooperative reservation before checking the process list.
         // Our daemon only accepts the reservation if explicitly launched with
         // its corresponding option; old or unguarded daemons are incompatible.
-        ns.write(LEASE,JSON.stringify({pid:ns.pid,until:now+120000}),"w");
+        ns.write(LEASE,JSON.stringify({pid:ns.pid,until:Date.now()+120000}),"w");
         let adopted=false,startedBackground=false;
         try {
             await ns.sleep(250);
@@ -2104,6 +2192,8 @@ export async function main(ns) {
             const args=['--bootstrap','--priority','--start','--reward','money','--company',plan.target.name,
                 '--runs',1,'--min-cash',minCash,'--min-demand',minDemand,'--wait',70,
                 '--max-final-difficulty',plan.target.safety?.maxFinalDifficulty??3.35];
+            const launchLease=readLease(ns,Date.now());
+            if(launchLease?.pid!==ns.pid)return false;
             const pid=launchScriptHelper(ns,file,args,false);
             if (!pid) return false;
             seedInfilPid=pid; adopted=true;
@@ -2124,6 +2214,8 @@ export async function main(ns) {
     }
 
     async function maybeDoCasino(ns, player, stocksValue) {
+        const manualLease=readLease(ns,Date.now());
+        if(manualLease?.manual&&manualLease.pid!==ns.pid)return;
         if (ranCasino || options['disable-casino']) return;
         const goal = player.city === 'Aevum' ? 100000 : 300000;
         if (player.money < goal && Date.now() < seedRetry) return;
@@ -2162,6 +2254,8 @@ export async function main(ns) {
             log_once(ns,'WARNING: Casino missing or insufficient home RAM. Keeping income scripts running.');
             return;
         }
+        const beforeCasino=readLease(ns,Date.now());
+        if(beforeCasino?.manual&&beforeCasino.pid!==ns.pid)return;
         // Make sure resolveScript('work-for-factions') is dead first, lest it steal focus and break the casino script before it has a chance to kill all scripts.
         await killScript(ns, resolveScript('work-for-factions'),running);
         await killScript(ns, resolveScript('daemon'),running); // We also have to kill daemon which can make us study.
@@ -2174,6 +2268,8 @@ export async function main(ns) {
         // our memory after a successful launch instead of deadlocking startup.
         const yieldRam = ['bootstrap','adaptive','reputation'].includes(options['infiltration-mode']) &&
             getFreeHomeRam() < casinoRam + helperRam(ns,'getMoneySources');
+        const casinoLaunchLease=readLease(ns,Date.now());
+        if(casinoLaunchLease?.manual&&casinoLaunchLease.pid!==ns.pid)return;
         const pid = launchScriptHelper(ns, 'casino.js', ['--kill-all-scripts', '--on-completion-script', ns.getScriptName()]);
         if (pid) {
             if (yieldRam) {
@@ -2213,7 +2309,7 @@ export async function main(ns) {
         const facman = getFactionManagerOutput(ns);
         if (!facman) {
             setStatus(ns, `Faction manager output not available. Will try again later.`);
-            return reservedPurchase = 0;
+            return (installCountdown=0,installCountdownResets=0,countdownRaidFixedDeadline=0,reservedPurchase=0);
         }
         playerInstalledAugCount = facman.installed_count; // Augmentations bought *and installed* by the player (used for Daedalus requirement)
         // If we're in BN9 (where hacknet is most important) and we're still on our first reset (where we have an upgraded hacknet node), resist installing
@@ -2271,20 +2367,22 @@ export async function main(ns) {
                 `Waiting for ${augsNeeded} new augs (or ${augsNeededInclNf} including NeuroFlux levels) before installing.` +
                 `\nCan currently get: ${augSummary}` + (pendingAugCount == 0 ? '' : `\n  Total Cost: ${formatMoney(totalCost)}`) +
                 ` (\`run faction-manager.js\` for details)`, augSummary);
-            return reservedPurchase = 0; // If we were previously reserving money for a purchase, reset that flag now
+            return (installCountdown=0,installCountdownResets=0,countdownRaidFixedDeadline=0,reservedPurchase=0); // If we were previously reserving money for a purchase, reset that flag now
         }
         // If we want to reset, but there is a reason to delay, don't reset
         if (await shouldDelayInstall(ns, player, facman)) // If we're currently in a state where we should not be resetting, skip reset logic
-            return reservedPurchase = 0;
+            return (installCountdown=0,installCountdownResets=0,countdownRaidFixedDeadline=0,reservedPurchase=0);
         // Ensure the money needed for the above augs doesn't get ripped out from under us by reserving it
         if (reservedPurchase < totalCost) {
             // A countdown is displayed to give the user a heads up, and give us time to potentially earn money for more augmentations
-            if (reservedPurchase == 0)
+            if (reservedPurchase == 0) {
+                countdownRaidFixedDeadline=0;
                 installCountdown = Date.now() + options['install-countdown'];
+            }
             else { // If we were already reserving for a purchase and the number went up, log a notice of the timer being reset.
                 let purchaseChangeLog = `INFO: The augmentation purchase we can afford has increased from ${formatMoney(reservedPurchase)} to ${formatMoney(totalCost)}.`
                 // First, check if we're ready to install TRP - if so, don't delay the install for any additional augmentations.
-                if (!augsToInstall.includes(augTRP)) {
+                if (!augsToInstall.includes(augTRP) && countdownRaidFixedDeadline!==installCountdown) {
                     // Otherwise, each time we can afford more augs, reset the install delay timer to take advantage of "momentum"
                     // and potentially purchase many more augmentations in this reset. To avoid delaying an install indefinitely,
                     // we reduce the additional time we're willing to wait a little bit each time this happens.

@@ -55,16 +55,16 @@ export function chooseRaid({player,goal,marketFloors,repMultiplier,moneyMultipli
     const choices=[];
     for(const city of Object.keys(CITY)){
         if(stayInCity&&city!==player.city)continue;
-        const travel=city===player.city?0:200000;
-        if(travel && (player.money<1000000||player.money<travel))continue;
+        const travelCost=city===player.city?0:200000;
+        if(travelCost && (player.money<1000000||player.money<travelCost))continue;
         // Prefer a conservative difficulty margin and keep each run bounded.
         const targets=candidates({city,skills:player.skills,multiplier,mode,maxFloors,navigationSeconds:city===player.city?3:6})
             .map(t=>({...t,safety:raidSafety(player,t,{damageMultiplier})})).filter(t=>t.safety.safe&&!exclude(city,t.name,mode));
         const plan=chooseAdaptivePlan({targets,marketFloors,currentWork:null,mode,idleSeconds:75,minCash:1,
             remainingReputation:goal.need});
-        if(plan.action==="run"||plan.action==="wait")choices.push({...plan,city,travel});
+        if(plan.action==="run"||plan.action==="wait")choices.push({...plan,city,travelCost});
     }
-    choices.sort((a,b)=>b.score-a.score || a.travel-b.travel);
+    choices.sort((a,b)=>b.score-a.score || a.travelCost-b.travelCost);
     return choices[0]||null;
 }
 export function isManagedFactionWorker(p) {
@@ -86,9 +86,9 @@ export function safeBackgroundWork(work,ownedWorker,installedNmi,priorityNmi=fal
 // fallback deliberately avoids expensive best-work probing and focus changes.
 export function selectFactionWorkType(types,skills={}){
     const choices=(types||[]).map(t=>String(t).toLowerCase()).filter(t=>["hacking","field","security"].includes(t));
-    const hack=Number(skills.hacking)||0;
+    const hackingSkill=Number(skills.hacking)||0;
     const combat=["strength","defense","dexterity","agility"].reduce((s,k)=>s+(Number(skills[k])||0),0)/4;
-    const order=hack>=combat?["hacking","field","security"]:["security","field","hacking"];
+    const order=hackingSkill>=combat?["hacking","field","security"]:["security","field","hacking"];
     return order.find(x=>choices.includes(x))||null;
 }
 

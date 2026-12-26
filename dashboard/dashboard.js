@@ -1,13 +1,14 @@
+import { readManualStatus } from "./infiltration-manual-policy.js";
 import { mergeDashboardData, tickWorker, readSnapshot } from "./dashboard-health.js";
 
 /**
  * AUTHOR: LeonzeT
  *
- * dashboard.js — NEXUS overlay UI  (~3 GB, always running)
+ * dashboard.js — NEXUS overlay UI  (~27.85 GB, always running on v3.0.2)
  *
  * RAM breakdown (3-file split):
- *   dashboard.js           ~3 GB  always on, UI only
- *   dashboard-data.js     ~10 GB  always on, non-singularity data + actions
+ *   dashboard.js           ~27.85 GB  always on, UI only
+ *   dashboard-data.js      ~3 GB  always on, non-singularity data + actions
  *   dashboard-factions.js  large  ONLY while Factions tab is open
  *   dashboard-shortcuts.js  large  ONLY while Shortcuts tab is open
  *   dashboard-servers.js   small  ONLY while Servers tab is open
@@ -191,9 +192,10 @@ export async function main(ns) {
     // Resolve companion script paths relative to dashboard.js location
     const resolveScript = name => myScript.replace(/dashboard\.js$/, name);
 
-    const doc   = window.document;
-    const React = window.React;
-    const RDom  = window.ReactDOM;
+    const doc   = document;
+    const view  = doc.defaultView;
+    const React = view.React;
+    const RDom  = view.ReactDOM;
     if (!React || !RDom) { ns.tprint('ERROR: React/ReactDOM not on window.'); return; }
     const h     = React.createElement;
 
@@ -1048,7 +1050,12 @@ export async function main(ns) {
                 infilLocations, infilRunning, infilMode, infilManaged,
                 infilBestMoney, infilBestRep,
                 infilCompany: activeCompany, infilCity: activeCity,
-                infilReward: activeReward, infilFaction: activeFaction } = data;
+                infilReward: activeReward, infilFaction: activeFaction, manualInfilStatus } = data;
+        const manualBusy = !!manualInfilStatus?.active;
+        // The user can choose a target while AP runs another raid. Only the
+        // selected manual request or a legacy manual loop locks its selectors.
+        const legacyBusy = infilRunning && !infilManaged;
+        const controlsBusy = manualBusy || legacyBusy;
         const mults = data.bnMults ?? {};
         const money = player?.money ?? 0;
         const sc = {
@@ -1062,30 +1069,29 @@ export async function main(ns) {
             : null;
 
         // ── Infiltration dropdown state ────────────────────────────────────────
-        const [infilCity,    setInfilCity]    = React.useState(activeCity    ?? '');
-        const [infilCompany, setInfilCompany] = React.useState(activeCompany ?? '');
-        const [infilReward,  setInfilReward]  = React.useState('money');
-        const [infilFaction, setInfilFaction] = React.useState('');
+        const [infilCity,    setInfilCity]    = React.useState(manualInfilStatus?.request?.city ?? (legacyBusy ? activeCity : '') ?? '');
+        const [infilCompany, setInfilCompany] = React.useState(manualInfilStatus?.request?.company ?? (legacyBusy ? activeCompany : '') ?? '');
+        const [infilReward,  setInfilReward]  = React.useState(manualInfilStatus?.request?.reward ?? 'money');
+        const [infilFaction, setInfilFaction] = React.useState(manualInfilStatus?.request?.faction ?? '');
 
         React.useEffect(() => {
-            if (infilRunning) {
-                if (activeCity    && !infilCity)    setInfilCity(activeCity);
-                if (activeCompany && !infilCompany) setInfilCompany(activeCompany);
-                // Always sync reward + faction from the running process — these
-                // can't be changed while running anyway, and the dropdowns need
-                // to reflect the actual launched args (not their default state).
-                if (activeReward)  setInfilReward(activeReward);
+            if (manualBusy && manualInfilStatus.request) {
+                const r=manualInfilStatus.request;
+                setInfilCity(r.city); setInfilCompany(r.company);
+                setInfilReward(r.reward); setInfilFaction(r.faction ?? '');
+            } else if (legacyBusy) {
+                if (activeCity) setInfilCity(activeCity);
+                if (activeCompany) setInfilCompany(activeCompany);
+                if (activeReward) setInfilReward(activeReward);
                 if (activeFaction) setInfilFaction(activeFaction);
-            } else if (activeCity == null) {
-                setInfilCity(''); setInfilCompany('');
             }
-        }, [infilRunning, activeCity, activeCompany, activeReward, activeFaction]);
+        }, [manualBusy, manualInfilStatus?.id, legacyBusy, activeCity, activeCompany, activeReward, activeFaction]);
 
         const locs            = infilLocations ?? [];
         const cities          = [...new Set(locs.map(l => l.city))];
         const companiesInCity = locs.filter(l => l.city === infilCity);
         const selectedLoc     = companiesInCity.find(l => l.name === infilCompany) ?? null;
-        const canLaunch       = !infilRunning && !!infilCity && !!infilCompany
+        const canLaunch       = !controlsBusy && !!selectedLoc
             && (infilReward === 'money' || !!infilFaction);
 
         function diffColor(d) {
@@ -1200,7 +1206,7 @@ export async function main(ns) {
                         h('span', { className:'nd-lbl', style:{ width:54, flexShrink:0 } }, 'City'),
                         h('select', {
                             className: 'nd-select', style: { flex:1 },
-                            disabled: infilRunning,
+                            disabled: controlsBusy,
                             value: infilCity,
                             onChange: e => { setInfilCity(e.target.value); setInfilCompany(''); },
                         },
@@ -1214,7 +1220,7 @@ export async function main(ns) {
                         h('span', { className:'nd-lbl', style:{ width:54, flexShrink:0 } }, 'Company'),
                         h('select', {
                             className: 'nd-select', style: { flex:1 },
-                            disabled: infilRunning || !infilCity,
+                            disabled: controlsBusy || !infilCity,
                             value: infilCompany,
                             onChange: e => setInfilCompany(e.target.value),
                         },
@@ -1257,7 +1263,7 @@ export async function main(ns) {
                         h('span', { className: 'nd-lbl', style: { width: 54, flexShrink: 0 } }, 'Reward'),
                         h('select', {
                             className: 'nd-select',
-                            disabled: infilRunning,
+                            disabled: controlsBusy,
                             value: infilReward,
                             onChange: e => {
                                 setInfilReward(e.target.value);
@@ -1274,7 +1280,7 @@ export async function main(ns) {
                         h('span', { className: 'nd-lbl', style: { width: 54, flexShrink: 0 } }, 'Faction'),
                         h('select', {
                             className: 'nd-select', style: { flex: 1 },
-                            disabled: infilRunning,
+                            disabled: controlsBusy,
                             value: infilFaction,
                             onChange: e => setInfilFaction(e.target.value),
                         },
@@ -1287,24 +1293,20 @@ export async function main(ns) {
 
                     // Status row + Launch/Stop
                     h('div', { className:'nd-row-ac' },
-                        infilRunning
-                            ? h(React.Fragment, null,
-                                h('span', { className:'nd-hi', style:{ flex:1, fontSize:12 } },
-                                    '● ' + (infilManaged ? 'Managed/direct infiltration' : 'Infiltrating') +
-                                    (infilMode ? '  ·  ' + infilMode : '')),
-                                !infilManaged && h(Btn, { sm:true, color:'red', cmd:{ type:'killInfil' } }, 'Stop'),
-                              )
-                            : h(React.Fragment, null,
-                                h('span', { style:{ flex:1 } }),
-                                h(Btn, {
-                                    disabled: !canLaunch,
-                                    title: !infilCity ? 'Select a city first'
-                                        : !infilCompany ? 'Select a company'
-                                        : '',
-                                    cmd: { type: 'launchInfil', company: infilCompany, city: infilCity,
-                                           reward: infilReward, faction: infilFaction || undefined },
-                                }, 'Launch'),
-                              ),
+                        h('span', { className:infilRunning?'nd-hi':'nd-dim', style:{flex:1,fontSize:12} },
+                            infilRunning ? '● ' + (infilManaged ? 'Managed/direct infiltration' : 'Legacy infiltration') +
+                                (activeCompany ? ' · '+activeCompany : '') + (infilMode ? ' · '+infilMode : '') : ''),
+                        legacyBusy
+                            ? h(Btn, { sm:true, color:'red', cmd:{ type:'killInfil' } }, 'Stop legacy loop')
+                            : h(Btn, {
+                                disabled: !canLaunch,
+                                title: manualBusy ? 'One manual request is already in progress'
+                                    : !infilCity ? 'Select a city first' : !selectedLoc ? 'Select a company'
+                                    : infilRunning ? 'Queue one selected raid; wait for Autopilot to release the game UI'
+                                    : 'Run one selected raid with the direct solver',
+                                cmd: { type:'launchInfil', company:infilCompany, city:infilCity,
+                                       reward:infilReward, faction:infilFaction || undefined },
+                            }, infilRunning && !manualBusy ? 'Queue one raid' : 'Launch one raid'),
                     ),
                 ),
         );
@@ -1737,7 +1739,7 @@ export async function main(ns) {
         const [data, setData]   = React.useState({});
         const [tab,  setTabSt]  = React.useState('HWGW');
         const [mini, setMini]   = React.useState(false);
-        const [pos,  setPos]    = React.useState({ x: Math.max(10, window.innerWidth - 850), y: 20 });
+        const [pos,  setPos]    = React.useState({ x: Math.max(10, view.innerWidth - 850), y: 20 });
         const drag = React.useRef({ on:false, ox:0, oy:0 });
         const [, setTick] = React.useState(0);
 
@@ -1754,8 +1756,8 @@ export async function main(ns) {
         React.useEffect(() => {
             const onMove = (e) => {
                 if (!drag.current.on) return;
-                setPos({ x:Math.max(0, Math.min(Math.max(0, window.innerWidth - Math.min(820, window.innerWidth - 20) - 2),e.clientX-drag.current.ox)),
-                    y:Math.max(0,Math.min(window.innerHeight - 36,e.clientY-drag.current.oy)) });
+                setPos({ x:Math.max(0, Math.min(Math.max(0, view.innerWidth - Math.min(820, view.innerWidth - 20) - 2),e.clientX-drag.current.ox)),
+                    y:Math.max(0,Math.min(view.innerHeight - 36,e.clientY-drag.current.oy)) });
             };
             const onUp   = ()  => { drag.current.on = false; };
             doc.addEventListener('mousemove', onMove); doc.addEventListener('mouseup', onUp);
@@ -1795,6 +1797,10 @@ export async function main(ns) {
                 (data.dashboardHealth?.messages ?? ['Waiting for first dashboard snapshot']).length > 0 &&
                     h('div', { className:'nd-notif-bar', role:'status', style:{ color:'#ffd700' } },
                         (data.dashboardHealth?.messages ?? ['Waiting for first dashboard snapshot']).join(' · ')),
+                tab==='Shortcuts' && data.manualInfilStatus && h('div', { className:'nd-notif-bar', role:'status',
+                    style:{ color:data.manualInfilStatus.phase==='complete'?'#33ff33':'#ffd700' } },
+                    h('span',{style:{flex:1}},data.manualInfilStatus.message),
+                    data.manualInfilStatus.active && h(Btn,{sm:true,color:'red',cmd:{type:'cancelManualInfil'}},'Cancel manual raid')),
                 h('div', { className:'nd-body' },
                     data.dashboardHealth?.tabReady === false ? h('div', { className:'nd-empty' }, 'Loading fresh details...') :
                     ActiveTab
@@ -1846,9 +1852,12 @@ export async function main(ns) {
 
         // Each producer is independent. A bad or stale companion file cannot
         // freeze the core player/HWGW data or overwrite a fresh active tab.
-        if (pushData) pushData(mergeDashboardData(
-            file => ns.read(file), currentTab, Date.now(), sessionStart, tabSince,
-            { base:baseState.message, tab:tabMessage }));
+        if (pushData) {
+            const merged=mergeDashboardData(file => ns.read(file), currentTab, Date.now(), sessionStart, tabSince,
+                { base:baseState.message, tab:tabMessage });
+            if(currentTab==='Shortcuts')merged.manualInfilStatus=readManualStatus(ns,Date.now(),merged.dashboardResetAt??sessionStart);
+            pushData(merged);
+        }
 
         await ns.sleep(1000);
     }

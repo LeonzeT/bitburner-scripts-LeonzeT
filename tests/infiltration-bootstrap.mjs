@@ -45,7 +45,7 @@ function boot({mode="bootstrap",money=1000,city="Sector-12",sf=false,free=32,wor
         singularity:{getCurrentWork:()=>work,getCrimeChance:()=>.5,
             commitCrime:(crime,focus)=>{events.push(["crime",crime,focus]);work={type:"CRIME",crimeType:crime};return 2000},
             stopAction:()=>events.push("stop")}};
-    const ctx={backgroundRecord:()=>null,backgroundOptions:()=>[],backgroundFaction:()=>null,beginRaidBackground:()=>null,bindRaidBackground:()=>{},clearRaidBackground:()=>false,retainRaidBackground:()=>false,backgroundHolding:()=>false,sameBackgroundWork:()=>false,forgetChangedBackground:()=>false,backgroundNeedsChange:()=>false,selectFactionWorkType:()=>null,ns,player:p,events,options:{"infiltration-mode":mode,"disable-casino":disabled},unlockedSFs:sf?{4:3}:{},
+    const ctx={readLease:()=>null,installCountdown:0,backgroundRecord:()=>null,backgroundOptions:()=>[],backgroundFaction:()=>null,beginRaidBackground:()=>null,bindRaidBackground:()=>{},clearRaidBackground:()=>false,retainRaidBackground:()=>false,backgroundHolding:()=>false,sameBackgroundWork:()=>false,forgetChangedBackground:()=>false,backgroundNeedsChange:()=>false,selectFactionWorkType:()=>null,ns,player:p,events,options:{"infiltration-mode":mode,"disable-casino":disabled},unlockedSFs:sf?{4:3}:{},
         resetInfo:{currentNode:node},installedAugmentations:[],reservedPurchase,reservingMoneyForDaedalus:false,
         bitNodeMults:{InfiltrationMoney:mult,CrimeMoney:1},
         chooseBootstrapTarget, bootstrapAllowed, uiConflict,managedMode,readAugReserve,
@@ -61,7 +61,7 @@ function boot({mode="bootstrap",money=1000,city="Sector-12",sf=false,free=32,wor
         checkOnDaedalusStatus:noop,checkIfBnIsComplete:noop,maybeAcceptStaneksGift:noop,maybeInstallAugmentations:()=>events.push("install"),
         log:noop,log_once:(ns,s)=>{if(s.includes("deferred"))throw Error(s)},formatMoney:String,updateCachedData:noop,
         corporationBudget:(p,s,f)=>f,shouldWeKeepRunning:()=>true};
-    const step=new Function(...Object.keys(ctx),'"use strict";let ranCasino=false,seedActive=false,seedRetry=0,seedInfilAttempted=false,seedInfilPid=0,priorityHoldUntil=0;'+
+    const step=new Function(...Object.keys(ctx),'"use strict";let ranCasino=false,seedActive=false,seedRetry=0,seedInfilAttempted=false,seedInfilPid=0,priorityHoldUntil=0,adaptiveRaidIntent=null;'+
         ["mainLoop","earnCasinoSeed","tryBootstrapInfiltration","maybeDoCasino","manageReservedMoney"].map(fn).join("\n")+
         ';return async()=>{seedRetry=0;return await mainLoop(ns)}')(...Object.values(ctx));
     return {player:p,events,step,finish(){alive=false;p.money=outcome},externalCash(){p.money=500000;}};

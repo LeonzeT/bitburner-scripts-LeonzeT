@@ -248,11 +248,11 @@ export function raidChoices({player,marketFloors,repMultiplier,moneyMultiplier,s
     const result={rep:[],money:[],blocked:[]};
     for(const city of Object.keys(CITY)){
         if(stayInCity&&city!==player.city)continue;
-        const travel=city===player.city?0:200000;
-        if(travel&&player.money<1e6)continue;
+        const travelCost=city===player.city?0:200000;
+        if(travelCost&&player.money<1e6)continue;
         for(const [mode,multiplier] of [["rep",repMultiplier],["money",moneyMultiplier]]){
             if(!(multiplier>0))continue;
-            for(const target of candidates({city,skills:player.skills,multiplier,mode,maxFloors,navigationSeconds:travel?6:3})){
+            for(const target of candidates({city,skills:player.skills,multiplier,mode,maxFloors,navigationSeconds:travelCost?6:3})){
                 const safety=raidSafety(player,target,{damageMultiplier});
                 if(!safety.safe){
                     if(!result.blocked.some(x=>x.city===city&&x.company===target.name))
@@ -260,7 +260,7 @@ export function raidChoices({player,marketFloors,repMultiplier,moneyMultiplier,s
                     continue;
                 }
                 if(!target.optimal||companyRejected(rejected,city,target.name,mode,now))continue;
-                result[mode].push({city,travel,target:{...target,safety},rate:target.optimal.rate});
+                result[mode].push({city,travelCost,target:{...target,safety},rate:target.optimal.rate});
             }
         }
     }
@@ -294,7 +294,7 @@ export function chooseInstallAction({batches,context,raids,marketFloors,maxRaidS
                 if(!(expected>0))continue;
                 const futureReps=Object.fromEntries(Object.entries(context.reps).map(([f,v])=>[f,v+positive(context.passive.rep?.[f])*elapsed]));
                 if(mode==="rep")futureReps[faction]+=expected;
-                const future={...context,reps:futureReps,budget:context.budget-c.travel+positive(context.passive.cash)*elapsed+(mode==="money"?expected:0)};
+                const future={...context,reps:futureReps,budget:context.budget-c.travelCost+positive(context.passive.cash)*elapsed+(mode==="money"?expected:0)};
                 const tail=batchEta(b,future);
                 const eta=elapsed+tail;
                 if(!qualifies(b,thresholds,queued,eta))continue;
@@ -311,7 +311,7 @@ export function chooseInstallAction({batches,context,raids,marketFloors,maxRaidS
                     adjusted=elapsed+Math.min(passiveTail,nextWait+batchEta(b,later));
                 }
                 choices.push({action:wait>.01?"wait":mode,mode,faction,eta:adjusted,passiveEta:idleEta,batch:b,deficit,
-                    plan:{action:wait>.01?"wait":"run",target:c.target,city:c.city,travel:c.travel,wait,expected,score:expected/elapsed}});
+                    plan:{action:wait>.01?"wait":"run",target:c.target,city:c.city,travelCost:c.travelCost,wait,expected,score:expected/elapsed}});
             }
         };
         consider("money",null);

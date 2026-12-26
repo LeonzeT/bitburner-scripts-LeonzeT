@@ -59,7 +59,7 @@ assert.equal(measureInstallIncome(sample2.sample,{time:21000,reset:1,budget:0,re
 
 const a=(name,price,required,faction="A",prereqs=[])=>({name,price,required,prereqs,
     providers:[{faction,work:true,raid:true}]});
-const r=(gross,rate)=>({city:"Sector-12",travel:0,target:{name:"Example",gross,floors:5,duration:20,optimal:{
+const r=(gross,rate)=>({city:"Sector-12",travelCost:0,target:{name:"Example",gross,floors:5,duration:20,optimal:{
     rate,targetFloors:15,minimumActualDemand:.775}},rate});
 const base={augs:[a("a",1e9,30000)],nf:[],owned:[],thresholds:{unique:1,total:1,quick:4,quickWindow:0,milestones:[]},
     queued:{unique:0,total:0},multiplier:1.9,priorities:[],budget:0,reps:{A:0},passive:{cash:5e6,rep:{A:20}},

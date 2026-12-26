@@ -331,3 +331,40 @@ different existing jobs, respects no-crime, no-focus, invite-only, active
 Bladeburner/grafting protections and the managed infiltration UI lease.
 Income and infiltration controllers remain independent; a background action
 is not a reason to block an otherwise worthwhile money raid.
+
+## RAM accounting (BitBurner v3.0.2)
+The game's static RAM estimator charges some ordinary identifier names
+as Netscript calls. Internal raid-planner travel costs and hacking/share
+estimates use unambiguous identifiers (`travelCost`, `hackingSkill`,
+`shareMultiplier`), not names shared with expensive game APIs. This is
+a naming-only change to the formulas; the travel fee still reduces the
+estimated spendable budget. NEXUS uses one DOM global, `document`,
+and its standard `defaultView` for the same React/viewport access,
+rather than paying separately for `window` and `document`.
+The measured candidate costs on v3.0.2 were 3.35 GB for Autopilot,
+3.10 GB for work-for-factions, and 27.85 GB for the dashboard UI,
+versus 9.85, 5.60, and 52.85 GB respectively. These are one-thread
+static costs, not the peak including temporary helpers and workers.
+
+## Shortcuts and the ordinary install countdown
+The NEXUS Shortcuts infiltration panel routes a selected company and reward
+to the native direct solver, rather than the old external WebSocket/Python
+automation. The requested raid can queue briefly (up to two minutes) while
+an earlier AP raid owns the UI. A manual controller holds its own cooperative
+lease, will not take over a protected activity, and only pauses the exact
+tagged AP faction controller when compatible. The existing background game
+action continues unfocused with NMI. The panel reports each outcome and can
+cancel only the selected manual request. Manual requests yield to an active
+augmentation install countdown.
+
+In adaptive mode after NMI, the ordinary augmentation countdown permits
+worthwhile same-city raids before the final 45-second safety window, when
+the pending purchase reserve is covered. It favors the extra augmentations
+a single raid can unlock, then meaningful additional purchase money if
+more desired augmentations or NeuroFlux remain available. No travel or
+new paid work is started for these optional raids. Launching one fixes
+the original install deadline; it cannot extend the countdown. At the
+cutoff, AP releases or stops its exact optional raid worker and gives
+installation priority. A short quick-install timer naturally has no raid
+window. Diagnostics: /Temp/infiltration-install-countdown.txt and
+/Temp/infiltration-install-window.txt.

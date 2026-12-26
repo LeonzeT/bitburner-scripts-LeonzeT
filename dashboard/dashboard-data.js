@@ -1,3 +1,5 @@
+import { launchManualInfiltration, requestManualStop } from "./infiltration-manual-policy.js";
+
 // Resolve registered script paths via script-paths.json (0 GB — ns.read only)
 let _scriptPaths = null;
 function resolveScript(ns, key) {
@@ -90,28 +92,13 @@ const LOCAL_CMDS = {
     },
 
     // ── Infiltration ─────────────────────────────────────────────────────────
-    // autoinfil.js uses ns.flags() — args must be named flags, not positional.
-    // It stays alive as a nav-monitor loop; infiltrator.js runs its automation
-    // via window.setInterval independently. killInfil must kill both scripts.
-    launchInfil: (ns, cmd) => {
-        try {
-            const l = JSON.parse(ns.read('/Temp/infiltration-ui-lease.txt'));
-            if (l?.until > Date.now() && l.until <= Date.now()+120000 && ns.isRunning(l.pid)) {
-                ns.print('WARN: Infiltration UI is reserved by Autopilot; manual launch deferred.');
-                return;
-            }
-        } catch {}
-        const s = resolveScript(ns, 'autoinfil');
-        const args = [
-            '--company', cmd.company,
-            '--city',    cmd.city,
-            '--reward',  cmd.reward ?? 'money',
-        ];
-        if (cmd.faction) args.push('--faction', cmd.faction);
-        if (cmd.port)    args.push('--port',    cmd.port);
-        ns.exec(s, 'home', 1, ...args);
-    },
+    // Manual dashboard requests use the native direct solver, not the legacy
+    // Python/WebSocket loop. The short-lived coordinator owns one UI lease.
+    launchInfil: (ns, cmd) => launchManualInfiltration(ns,cmd,
+        ns.getScriptName().replace(/dashboard-data\.js$/, 'dashboard-infiltration.js')),
+    cancelManualInfil: ns => requestManualStop(ns),
     killInfil: (ns) => {
+        // Legacy Stop only. Never kill Autopilot's direct-infil worker.
         // Kills both autoinfil.js (nav monitor) and infiltrator.js (setInterval loop).
         // Written fresh each time so it doesn't race with killByName writing KILL_SCRIPT.
         ns.write(KILL_SCRIPT, [

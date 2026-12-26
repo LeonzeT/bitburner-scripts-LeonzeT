@@ -17,7 +17,7 @@ function boot({money=1000,city='Sector-12',sf=true,free=32,work=null,earned=0,di
         singularity:{getCurrentWork:()=>work,getCrimeChance:n=>chances[['Shoplift','Mug','Deal Drugs','Homicide'].indexOf(n)],
         commitCrime:(crime,focus)=>{assert.equal(focus,false);events.push(crime);work={type:'CRIME',crimeType:crime};return 2000},
         stopAction:()=>{events.push('stop');work=null}}};
-    const ctx={backgroundRecord:()=>null,backgroundOptions:()=>[],backgroundFaction:()=>null,beginRaidBackground:()=>null,bindRaidBackground:()=>{},clearRaidBackground:()=>false,retainRaidBackground:()=>false,backgroundHolding:()=>false,sameBackgroundWork:()=>false,forgetChangedBackground:()=>false,backgroundNeedsChange:()=>false,selectFactionWorkType:()=>null,ns,player,events,managedMode,readAugReserve,options:{'disable-casino':disabled},unlockedSFs:sf?{4:3}:{},resetInfo:{currentNode:2},
+    const ctx={readLease:()=>null,installCountdown:0,backgroundRecord:()=>null,backgroundOptions:()=>[],backgroundFaction:()=>null,beginRaidBackground:()=>null,bindRaidBackground:()=>{},clearRaidBackground:()=>false,retainRaidBackground:()=>false,backgroundHolding:()=>false,sameBackgroundWork:()=>false,forgetChangedBackground:()=>false,backgroundNeedsChange:()=>false,selectFactionWorkType:()=>null,ns,player,events,managedMode,readAugReserve,options:{'disable-casino':disabled},unlockedSFs:sf?{4:3}:{},resetInfo:{currentNode:2},
         installedAugmentations:[],reservedPurchase:0,reservingMoneyForDaedalus:false,bitNodeMults:{CrimeMoney:1},
         getPlayerInfo:()=>player,getStocksValue:()=>0,getTimeInAug:()=>1000,getTimeInBitnode:()=>1000,
         getPlayerMoneySources:()=>({sinceInstall:{casino:earned}}),getFreeHomeRam:()=>free,
@@ -29,7 +29,7 @@ function boot({money=1000,city='Sector-12',sf=true,free=32,work=null,earned=0,di
         checkOnDaedalusStatus:noop,checkIfBnIsComplete:noop,maybeAcceptStaneksGift:noop,maybeInstallAugmentations:noop,
         log:noop,log_once:(ns,s)=>{if(s.includes('deferred'))throw Error(s)},formatMoney:String,updateCachedData:noop,
         corporationBudget:(p,s,f)=>f,shouldWeKeepRunning:()=>true};
-    const step=new Function(...Object.keys(ctx),'"use strict";let ranCasino=false,seedActive=false,seedRetry=0,seedInfilPid=0;'+
+    const step=new Function(...Object.keys(ctx),'"use strict";let ranCasino=false,seedActive=false,seedRetry=0,seedInfilPid=0,adaptiveRaidIntent=null;'+
         ['mainLoop','earnCasinoSeed','maybeDoCasino','manageReservedMoney'].map(n=>fn(ap,n)).join('\n')+
         ';return async()=>{seedRetry=0;await mainLoop(ns)}')(...Object.values(ctx));
     return {player,events,step};
