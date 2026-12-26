@@ -809,6 +809,30 @@ export async function main(ns) {
             return { factors: [...fallbackFactors], sizes: [...fallbackSizes], mats: [...mats] };
         }
     }
+    // Industry and material metadata require ownership, even before the first division.
+    const founding = !c.hasCorporation();
+    if (founding) {
+        log(ns, `INFO: Creating "${C.CORP_NAME}"...`, true, 'info');
+        const inBn3 = ns.getResetInfo().currentNode === 3;
+        if (ns.args.includes('--auto-funded')) {
+            const plan = JSON.parse(ns.read('/Temp/corp-funding.txt') || '{}');
+            if (!plan.launch || plan.seed || plan.node !== ns.getResetInfo().currentNode ||
+                Date.now() - plan.now > 60000 ||
+                !(ns.getServerMoneyAvailable('home') >= Math.max(Number(ns.read('reserve.txt') || 0),150e9 + plan.protectedCash))) {
+                ns.print('Funding changed. Deferring corporation creation.');
+                return;
+            }
+        }
+        if (!c.createCorporation(C.CORP_NAME, !inBn3 || opts['self-fund'])) {
+            log(ns, `ERROR: Could not create corp. ${inBn3 ? 'Need SF3.' : 'Need SF3 or $150B.'}`, true, 'error');
+            return;
+        }
+        ns.write('/Temp/corp-funding.txt', JSON.stringify({created:true}), 'w');
+        if (!c.hasCorporation()) return;
+        writePhase(0);
+        writeSetupRoute(null);
+        ns.rm(C.SETUP_DONE_FLAG, 'home');
+    }
     const AGRI_BOOST = getBoostConfig(C.IND_AGRI, C.AGRI_FACTORS, C.AGRI_SIZES, C.AGRI_MATS);
     const CHEM_BOOST = getBoostConfig(C.IND_CHEM, C.CHEM_FACTORS, C.CHEM_SIZES, C.CHEM_MATS);
     const TOB_BOOST = getBoostConfig(C.IND_TOBACCO, C.TOB_FACTORS, C.TOB_SIZES, C.TOB_MATS);
@@ -1135,12 +1159,10 @@ export async function main(ns) {
         }
         return inferred;
     }
-    if (!c.hasCorporation())
-        writeSetupRoute(null);
-    else
-        restorePersistedBn3Round2State();
+    if (founding) await waitCycles(1);
+    else restorePersistedBn3Round2State();
     ns.tprint('INFO: Round1 before reconcile');
-    let phase = reconcilePhase();
+    let phase = founding ? 0 : reconcilePhase();
     ns.tprint(`INFO: Round1 after reconcile - phase=${phase}`);
     try {
         clearLingeringMaterialBuys();
@@ -3726,25 +3748,6 @@ export async function main(ns) {
     // PHASE 0 Create corp + essential unlocks
     // 
     if (phase <= 0) {
-        if (!c.hasCorporation()) {
-            log(ns, `INFO: Creating "${C.CORP_NAME}"...`, true, 'info');
-            const inBn3 = ns.getResetInfo().currentNode === 3;
-            if (ns.args.includes('--auto-funded')) {
-                const plan = JSON.parse(ns.read('/Temp/corp-funding.txt') || '{}');
-                if (!plan.launch || plan.seed || plan.node !== ns.getResetInfo().currentNode ||
-                    Date.now() - plan.now > 60000 ||
-                    !(ns.getServerMoneyAvailable('home') >= Math.max(Number(ns.read('reserve.txt') || 0),150e9 + plan.protectedCash))) {
-                    ns.print('Funding changed. Deferring corporation creation.');
-                    return;
-                }
-            }
-            if (!c.createCorporation(C.CORP_NAME, !inBn3 || opts['self-fund'])) {
-                log(ns, `ERROR: Could not create corp. ${inBn3 ? 'Need SF3.' : 'Need SF3 or $150B.'}`, true, 'error');
-                return;
-            }
-            ns.write('/Temp/corp-funding.txt', JSON.stringify({created:true}), 'w');
-            await waitCycles(1);
-        }
         log(ns, `INFO: "${c.getCorporation().name}" active. Funds: ${formatMoney(c.getCorporation().funds)}`, true);
         for (const name of [C.UNLOCKS.warehouseAPI, C.UNLOCKS.officeAPI])
             buyUnlock(name);
