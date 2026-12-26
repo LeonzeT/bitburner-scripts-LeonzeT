@@ -62,7 +62,7 @@ function writeGatherScript(ns) {
 
 async function runTemp(ns, script, timeout = 5000) {
     const pid = ns.exec(script, 'home');
-    if (!pid) { ns.print('WARN: could not exec ' + script); return false; }
+    if (!pid) { ns.print('WARN: could not exec ' + script); await ns.sleep(3000); return false; }
     const deadline = Date.now() + timeout;
     while (ns.isRunning(pid) && Date.now() < deadline) await ns.sleep(50);
     return !ns.isRunning(pid);
@@ -97,6 +97,7 @@ export async function main(ns) {
         while (!cmdPort.isEmpty()) {
             try {
                 const cmd = JSON.parse(cmdPort.read());
+                if (cmd.dashboardTab && cmd.dashboardTab !== MY_TAB) continue;
                 switch (cmd.type) {
                     case 'upgradeServer':
                         await runCmd(ns, `ns.cloud.upgradeServer("${cmd.name}", ${cmd.nextRam})`);
@@ -112,7 +113,8 @@ export async function main(ns) {
         }
 
         // Gather data via temp script
-        if (await runTemp(ns, GATHER_SCRIPT)) {
+        if (!ns.isRunning(GATHER_SCRIPT, 'home')) ns.write(GATHER_OUT, '', 'w');
+        if (!ns.isRunning(GATHER_SCRIPT, 'home') && await runTemp(ns, GATHER_SCRIPT)) {
             try {
                 const raw = ns.read(GATHER_OUT);
                 if (raw) ns.write(SERVERS_FILE, raw, 'w');

@@ -44,6 +44,7 @@ function writeGatherScript(ns) {
         '  try { d.setupPhase = Number.parseInt(ns.read("/corp-setup-phase.txt") || "0", 10) || 0; } catch { d.setupPhase = 0; }',
         '  const api = ns.corporation;',
         '  if (!api || typeof api.hasCorporation !== "function") {',
+        '    d.corpTimestamp = Date.now();',
         `    ns.write("${GATHER_OUT}", JSON.stringify(d), "w");`,
         '    return;',
         '  }',
@@ -54,6 +55,7 @@ function writeGatherScript(ns) {
         '    d.public = false;',
         '    d.divisions = [];',
         '    d.offerFunds = 0;',
+        '    d.corpTimestamp = Date.now();',
         `    ns.write("${GATHER_OUT}", JSON.stringify(d), "w");`,
         '    return;',
         '  }',
@@ -143,7 +145,7 @@ function writeGatherScript(ns) {
 
 async function runTemp(ns, script, timeout = 5000) {
     const pid = ns.exec(script, 'home');
-    if (!pid) { ns.print('WARN: could not exec ' + script); return false; }
+    if (!pid) { ns.print('WARN: could not exec ' + script); await ns.sleep(3000); return false; }
     const deadline = Date.now() + timeout;
     while (ns.isRunning(pid) && Date.now() < deadline) await ns.sleep(50);
     return !ns.isRunning(pid);
@@ -171,7 +173,8 @@ export async function main(ns) {
             }
         } catch {}
 
-        if (await runTemp(ns, GATHER_SCRIPT)) {
+        if (!ns.isRunning(GATHER_SCRIPT, 'home')) ns.write(GATHER_OUT, '', 'w');
+        if (!ns.isRunning(GATHER_SCRIPT, 'home') && await runTemp(ns, GATHER_SCRIPT)) {
             try {
                 const raw = ns.read(GATHER_OUT);
                 if (raw) ns.write(CORP_FILE, raw, 'w');

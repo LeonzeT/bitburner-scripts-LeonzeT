@@ -1,3 +1,4 @@
+import { makeInstallSnapshot } from "./Infil/install-eta-policy.js";
 import {
     log, getConfiguration, instanceCount, formatNumberShort, formatMoney,
     getNsDataThroughFile, getActiveSourceFiles, tryGetBitNodeMultipliers, getStocksValue
@@ -29,7 +30,7 @@ let augCountMult = 1.9; // The multiplier for the cost increase of augmentations
 let favorToDonate = 0; // Based on the current BitNode Multipliers, the favour required to donate to factions for reputation.
 // Various globals because this script does not do modularity well. Assigned values are all ignored, just used to get type hints
 let playerData = (/**@returns{Player}*/() => null)(), bitNode = 0, gangFaction = "";
-let numAugsAwaitingInstall = 0, nfLevelPurchased = 0, startingPlayerMoney = 0, stockValue = 0; // If the player holds stocks, their liquidation value will be determined
+let numAugsAwaitingInstall = 0, nfLevelPurchased = 0, startingPlayerMoney = 0, stockValue = 0, etaNfReserve = 0; // If the player holds stocks, their liquidation value will be determined
 let factionNames = [""], joinedFactions = [""], desiredAugs = [""], desiredStatsFilters = [""], purchaseFactionDonations = [];
 let ownedAugmentations = [""], simulatedOwnedAugmentations = [""], allAugStats = [""], priorityAugs = [""];
 let effectiveSourceFiles = (/**@returns {{[bitNode: number]: number}}*/() => ({}))();
@@ -111,6 +112,7 @@ export async function main(ns) {
     factionNames = [], joinedFactions = [], desiredAugs = [], desiredStatsFilters = [], purchaseFactionDonations = [];
     ownedAugmentations = [], simulatedOwnedAugmentations = [], effectiveSourceFiles = {}, allAugStats = [], priorityAugs = [], purchaseableAugs = [];
     factionData = {}, augmentationData = {}, bitNodeMults = {};
+    etaNfReserve = 0;
 
     printToTerminal = (options.v || options.verbose === true || options.verbose === null) && !options['join-only'];
     ignorePlayerData = options.i || options['ignore-player-data'];
@@ -250,6 +252,16 @@ export async function main(ns) {
             affordable_count_ex_nf: purchaseableAugs.filter(a => a.name != strNF).length, // Count of unique augs we can currently afford to buy, ignoring NeuroFlux
             total_rep_cost: Object.values(purchaseFactionDonations).reduce((t, r) => t + r, 0), // Total money needed to buy the reputation needed for all affordable augs
             total_aug_cost: getTotalCost(purchaseableAugs), // Total money needed to buy all affordable augs (excludes the rep cost above)
+            // Share the ordinary manager's actual policy with the opt-in ETA
+            // scheduler. No new purchases, faction joins or decisions here.
+            infiltration_eta: makeInstallSnapshot({
+                time:Date.now(),reset:resetInfo.lastAugReset,multiplier:augCountMult,
+                priorities:priorityAugs,nfReserve:etaNfReserve,
+                augs:Object.values(augmentationData),factions:Object.values(factionData),omit:omitAugs,
+                disableDonations:options['disable-donations'],
+                donationRate:1e6 / playerData.mults.faction_rep / bitNodeMults.FactionWorkRepGain,
+                purchaseable:purchaseableAugs,stockAllowed:!options['ignore-stocks']
+            }),
             // Unpurchased augs
             unpurchased_count: Object.values(augmentationData).filter(a => !a.owned).length, // Number of augs are we have not yet purchased (note: depending on config, may not include all augs in the game)
         }, undefined, 2), "w");
@@ -803,6 +815,7 @@ async function managePurchaseableAugs(ns, outputRows, accessibleAugs) {
             const reserveFor4S = apiCost + dataCost;
             if (reserveFor4S > 0 && nfBudget > reserveFor4S) {
                 nfBudget -= reserveFor4S;
+                etaNfReserve=reserveFor4S;
                 const in4SBn = resetInfo?.currentNode == 8;
                 if (!in4SBn || !playerData?.factions?.includes('Daedalus'))
                     log(ns, `INFO: Reserving ${formatMoney(reserveFor4S)} for 4S TIX API (reducing NF budget from ` +

@@ -67,7 +67,8 @@ const SINGULARITY_CMDS = new Set([
 
 // Commands handled locally — only needs ns.write (0 GB) and ns.exec (already paid)
 const LOCAL_CMDS = {
-    setActiveTab:     (ns, cmd) => ns.write(ACTIVE_TAB_FILE, cmd.tab ?? '', 'w'),
+    // The UI owns active-tab state directly; ignore queued old-tab messages.
+    setActiveTab:     () => {},
     setForceTarget:   (ns, cmd) => ns.write('/Temp/hwgw-force-target.txt', cmd.target ?? '', 'w'),
     // Kill by PID — delegated to temp script so dashboard-data.js avoids ns.ps (0.2 GB) + ns.kill (0.5 GB)
     killManager:      (ns) => killByName(ns, 'hacking/hwgw-manager.js'),
@@ -93,6 +94,13 @@ const LOCAL_CMDS = {
     // It stays alive as a nav-monitor loop; infiltrator.js runs its automation
     // via window.setInterval independently. killInfil must kill both scripts.
     launchInfil: (ns, cmd) => {
+        try {
+            const l = JSON.parse(ns.read('/Temp/infiltration-ui-lease.txt'));
+            if (l?.until > Date.now() && l.until <= Date.now()+120000 && ns.isRunning(l.pid)) {
+                ns.print('WARN: Infiltration UI is reserved by Autopilot; manual launch deferred.');
+                return;
+            }
+        } catch {}
         const s = resolveScript(ns, 'autoinfil');
         const args = [
             '--company', cmd.company,
@@ -199,6 +207,11 @@ function writeGatherScript(ns) {
   const d = {};
 
   d.player = safe(() => ns.getPlayer());
+  const reset = safe(() => ns.getResetInfo());
+  if (reset) {
+    d.dashboardResetAt = reset.lastAugReset;
+    d.singularityAvailable = reset.currentNode === 4 || reset.ownedSF?.has(4);
+  }
 
   // Derive sleeves-unlocked from the sleeves data file (0 GB — just ns.read).
   // dashboard-sleeves.js writes this file when the Sleeves tab is active;
@@ -355,6 +368,10 @@ export async function main(ns) {
             try {
                 const cmd = JSON.parse(cmdPort.read());
                 if (FORWARD_CMDS.has(cmd.type)) {
+                    if (cmd.dashboardTab && cmd.dashboardTab !== ns.read(ACTIVE_TAB_FILE).trim()) {
+                        ns.print('WARN: tab changed before forwarding ' + cmd.type);
+                        continue;
+                    }
                     // Side-effect: write WFF override file so work-for-factions
                     // respects the dashboard-selected faction/workType.
                     if (cmd.type === 'workForFaction') {
@@ -377,7 +394,10 @@ export async function main(ns) {
         }
 
         // Run the gather temp script — it writes directly to DATA_FILE
-        await runTemp(ns, GATHER_SCRIPT);
+        if (!ns.isRunning(GATHER_SCRIPT, 'home') && !await runTemp(ns, GATHER_SCRIPT)) {
+            ns.print('WARN: Dashboard core gather deferred; check free RAM.');
+            await ns.sleep(3000);
+        }
 
         await ns.sleep(1000);
     }

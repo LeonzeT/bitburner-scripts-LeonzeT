@@ -116,20 +116,10 @@ export async function main(ns) {
         }));
     } catch { d.darkwebPrograms = []; }
 
-    const stock = ns.stock ?? {};
-    const stockFlag = (...names) => {
-        for (const name of names) {
-            try {
-                const fn = stock[name];
-                if (typeof fn === "function") return !!fn.call(stock);
-            } catch {}
-        }
-        return undefined;
-    };
-    d.hasWse    = stockFlag("hasWseAccount", "hasWSEAccount");
-    d.hasTix    = stockFlag("hasTixApiAccess", "hasTIXAPIAccess");
-    d.has4SData = stockFlag("has4SData");
-    d.has4SApi  = stockFlag("has4SDataTixApi", "has4SDataTIXAPI");
+    d.hasWse = safe(() => ns.stock.hasWseAccount());
+    d.hasTix = safe(() => ns.stock.hasTixApiAccess());
+    d.has4SData = safe(() => ns.stock.has4SData());
+    d.has4SApi = safe(() => ns.stock.has4SDataTixApi());
     try {
         const raw = ns.read("/Temp/bitNode-multipliers.txt");
         const mults = raw && raw !== "" ? JSON.parse(raw) : {};
@@ -160,11 +150,12 @@ export async function main(ns) {
     const locationData  = ${locationDataJson};
 
     // Read player snapshot (free — written each cycle by dashboard-data.js gather)
-    let playerStats = { str:0, def:0, dex:0, agi:0, cha:0, int:0 };
+    let playerStats = { str:0, def:0, dex:0, agi:0, cha:0, int:0 }, playerCity = null;
     try {
         const raw = ns.read("/Temp/dashboard-player.txt");
         if (raw && raw !== "") {
             const p = JSON.parse(raw);
+            playerCity = p.city ?? null;
             playerStats = {
                 str: p.skills?.strength     ?? 0,
                 def: p.skills?.defense      ?? 0,
@@ -250,18 +241,18 @@ export async function main(ns) {
     d.infilRamPct    = Math.min(1, (d.homeMaxRam ?? 0) / 2048);
     try {
         const procs     = safe(() => ns.ps("home")) ?? [];
-        const infilProc = procs.find(p =>
-            p.filename === 'autoinfil.js' || p.filename.endsWith('/autoinfil.js'));
+        const infilProc = procs.find(p => ['autoinfil.js','direct-infil.js'].includes(String(p.filename).split('/').pop()));
         d.infilRunning  = !!infilProc;
+        d.infilManaged = !!infilProc?.filename.endsWith('direct-infil.js');
         if (infilProc) {
             const iArgs      = infilProc.args ?? [];
-            const reward     = iArgs[iArgs.indexOf('--reward')  + 1] ?? 'money';
+            const reward     = iArgs.indexOf('--reward') >= 0 ? iArgs[iArgs.indexOf('--reward') + 1] : 'money';
             const faction    = iArgs.indexOf('--faction') >= 0
                 ? iArgs[iArgs.indexOf('--faction') + 1] : null;
             const company    = iArgs.indexOf('--company') >= 0
                 ? iArgs[iArgs.indexOf('--company') + 1] : null;
             const city       = iArgs.indexOf('--city') >= 0
-                ? iArgs[iArgs.indexOf('--city') + 1] : null;
+                ? iArgs[iArgs.indexOf('--city') + 1] : playerCity;
             d.infilMode    = reward === 'rep' && faction ? \`rep → \${faction}\` : 'money';
             d.infilCompany = company;
             d.infilCity    = city;
@@ -283,7 +274,7 @@ export async function main(ns) {
 
 async function runTemp(ns, script, timeout = 5000) {
     const pid = ns.exec(script, 'home');
-    if (!pid) { ns.print('WARN: could not exec ' + script); return false; }
+    if (!pid) { ns.print('WARN: could not exec ' + script); await ns.sleep(3000); return false; }
     const deadline = Date.now() + timeout;
     while (ns.isRunning(pid) && Date.now() < deadline) await ns.sleep(50);
     return !ns.isRunning(pid);
@@ -309,7 +300,8 @@ export async function main(ns) {
         } catch {}
 
         // Gather data via temp script — pays singularity RAM only for <1s
-        if (await runTemp(ns, GATHER_SCRIPT)) {
+        if (!ns.isRunning(GATHER_SCRIPT, 'home')) ns.write(GATHER_OUT, '', 'w');
+        if (!ns.isRunning(GATHER_SCRIPT, 'home') && await runTemp(ns, GATHER_SCRIPT)) {
             try {
                 const raw = ns.read(GATHER_OUT);
                 if (raw) ns.write(SHORTCUTS_FILE, raw, 'w');

@@ -1,3 +1,5 @@
+import { mergeDashboardData, tickWorker, readSnapshot } from "./dashboard-health.js";
+
 /**
  * AUTHOR: LeonzeT
  *
@@ -25,14 +27,7 @@
  */
 
 const CMD_PORT      = 17;
-const DATA_FILE     = '/Temp/dashboard-data.txt';
-const FACTIONS_FILE   = '/Temp/dashboard-factions.txt';
-const SHORTCUTS_FILE  = '/Temp/dashboard-shortcuts.txt';
-const SERVERS_FILE    = '/Temp/dashboard-servers.txt';
-const STOCKS_FILE     = '/Temp/dashboard-stocks.txt';
-const CORP_FILE       = '/Temp/dashboard-corp-ui.txt';
-const GANGS_FILE      = '/Temp/dashboard-gangs.txt';
-const SLEEVES_FILE    = '/Temp/dashboard-sleeves.txt';
+const ACTIVE_TAB_FILE = '/Temp/dashboard-active-tab.txt';
 
 // Maps each tab to the companion script that gathers its data.
 // Tabs not in this map (HWGW, Player, Darknet) use always-on data from dashboard-data.js.
@@ -99,9 +94,9 @@ function hwgwAutoMinMoney(hackLevel, bnMults = {}) {
 
 // ── CSS ───────────────────────────────────────────────────────────────────────
 const CSS = `
-.nd{position:fixed;width:820px;background:#060b06;border:1px solid #173317;border-radius:3px;
+.nd{position:fixed;width:820px;max-width:calc(100vw - 20px);background:#060b06;border:1px solid #173317;border-radius:3px;
   font-family:'Courier New',Courier,monospace;font-size:13px;color:#7aac7a;
-  z-index:2147483647;box-shadow:0 0 60px rgba(30,160,30,.08),0 14px 44px rgba(0,0,0,.97);
+  z-index:1250;box-shadow:0 0 60px rgba(30,160,30,.08),0 14px 44px rgba(0,0,0,.97);
   overflow:hidden;pointer-events:all;user-select:none;}
 .nd-header{display:flex;align-items:center;gap:6px;padding:7px 10px;background:#0b140b;
   border-bottom:1px solid #173317;cursor:move;min-height:30px;}
@@ -193,18 +188,11 @@ export async function main(ns) {
     // Resolve companion script paths relative to dashboard.js location
     const resolveScript = name => myScript.replace(/dashboard\.js$/, name);
 
-    if (!ns.isRunning(dataScript, 'home')) {
-        if (!ns.run(dataScript)) {
-            ns.tprint(`ERROR: Could not launch ${dataScript} — is the file missing?`);
-            return;
-        }
-    }
-
     const doc   = window.document;
     const React = window.React;
     const RDom  = window.ReactDOM;
-    const h     = React.createElement;
     if (!React || !RDom) { ns.tprint('ERROR: React/ReactDOM not on window.'); return; }
+    const h     = React.createElement;
 
     doc.getElementById('nd-style')?.remove();
     const oldRoot = doc.getElementById('nd-root');
@@ -217,14 +205,21 @@ export async function main(ns) {
 
     // Stop keyboard events from bubbling to the game terminal when typing
     // inside any dashboard input, so the terminal doesn't consume the keystrokes.
-    const stopKeys = e => { if (doc.activeElement?.closest('#nd-root')) e.stopImmediatePropagation(); };
+    const stopKeys = e => {
+        if (['INPUT','TEXTAREA','SELECT'].includes(doc.activeElement?.tagName) &&
+            doc.activeElement?.closest('#nd-root') && e.key !== 'Escape')
+            e.stopImmediatePropagation();
+    };
     doc.addEventListener('keydown', stopKeys, true);
     doc.addEventListener('keyup',   stopKeys, true);
 
     // Shared between React and main loop (module-level closure)
     let currentTab = 'HWGW';
+    const sessionStart = Date.now();
+    let tabSince = sessionStart;
+    let baseRetry = 0, tabRetry = 0;
     const cmdQueue = [];
-    const enqueue  = (cmd) => cmdQueue.push(cmd);
+    const enqueue  = (cmd) => cmdQueue.push({ ...cmd, dashboardTab: currentTab });
     let pushData   = null;
 
     ns.atExit(() => {
@@ -714,6 +709,8 @@ export async function main(ns) {
 
         if (!factionsLoaded) return h('div', { className: 'nd-empty' },
             'Loading faction data (dashboard-factions.js starting up)...');
+        if (data.factionsAvailable === false) return h('div', { className:'nd-empty' },
+            'Faction details require Singularity access (BN4 or SF4).');
 
         const toggleSection = (f, sec) =>
             setSection(prev => ({ ...prev, [f]: prev[f] === sec ? null : sec }));
@@ -766,6 +763,8 @@ export async function main(ns) {
                 h(Btn, { color: 'yel', cmd: { type: 'installAugs' } }, 'Install Now'),
             ),
             h(Sec, { title: 'Joined Factions' }),
+            data.factionAugDetailsLoaded === false && h('div', { className:'nd-notify', role:'status' },
+                'Faction reputation is available; augmentation details are waiting for RAM or a successful API read.'),
             !factionData?.length
                 ? h('div', { className: 'nd-empty' }, 'No factions joined')
                 : factionData.map(f => {
@@ -926,9 +925,9 @@ export async function main(ns) {
         // or because hasTixApiAccess() returned false (no WSE/TIX).
         // Use stocksLoaded flag to distinguish the two cases.
         if (!stocks) return h('div', { className:'nd-empty' },
-            data.stocksLoaded === true
-                ? 'No TIX API access — buy it from the Shortcuts tab'
-                : 'Loading...');
+            data.stocksLoaded !== true ? 'Loading...' :
+            data.hasTix === false || data.hasWse === false ? 'No TIX API access — buy it from the Shortcuts tab' :
+            'Stock details unavailable; waiting for a successful market data read.');
         const { allStocks, has4S, totalVal, totalPnL } = stocks;
         const longPositions  = (allStocks ?? []).filter(s => s.longSh  > 0);
         const shortPositions = (allStocks ?? []).filter(s => s.shortSh > 0);
@@ -1043,7 +1042,7 @@ export async function main(ns) {
                 pendingAugs, darkwebPrograms, player,
                 hasTor, hasWse, hasTix, has4SData, has4SApi, stockCosts,
                 shortcutsLoaded,
-                infilLocations, infilRunning, infilMode,
+                infilLocations, infilRunning, infilMode, infilManaged,
                 infilBestMoney, infilBestRep,
                 infilCompany: activeCompany, infilCity: activeCity,
                 infilReward: activeReward, infilFaction: activeFaction } = data;
@@ -1184,7 +1183,7 @@ export async function main(ns) {
 
             // ── Infiltration ────────────────────────────────────────────────────
             h(Sec, { title: 'Infiltration' }),
-            locs.length === 0
+            locs.length === 0 && !infilRunning
                 ? h('div', { style:{ color:'#2d5a2d', fontSize:11 } },
                     shortcutsLoaded ? 'No locations available.' : 'Loading...')
                 : h(React.Fragment, null,
@@ -1288,8 +1287,9 @@ export async function main(ns) {
                         infilRunning
                             ? h(React.Fragment, null,
                                 h('span', { className:'nd-hi', style:{ flex:1, fontSize:12 } },
-                                    '● Infiltrating' + (infilMode ? '  ·  ' + infilMode : '')),
-                                h(Btn, { sm:true, color:'red', cmd:{ type:'killInfil' } }, 'Stop'),
+                                    '● ' + (infilManaged ? 'Managed/direct infiltration' : 'Infiltrating') +
+                                    (infilMode ? '  ·  ' + infilMode : '')),
+                                !infilManaged && h(Btn, { sm:true, color:'red', cmd:{ type:'killInfil' } }, 'Stop'),
                               )
                             : h(React.Fragment, null,
                                 h('span', { style:{ flex:1 } }),
@@ -1485,7 +1485,9 @@ export async function main(ns) {
                 territoryWarfareEngaged, otherGangs, members, ascensionResults, gangsLoaded,
                 canRecruit, nextRecruitAt, maxMembers } = data;
 
-        if (!gangsLoaded) return h('div', { className: 'nd-empty' }, 'Loading...');
+        if (!gangsLoaded) return h('div', { className: 'nd-empty' },
+            data.gangMembership === true ? 'Gang exists, but live details require the gang manager to be running.' :
+            data.gangMembership === null ? 'Gang API unavailable (requires SF2 or BN2).' : 'Loading gang data...');
         if (!inGang) return h('div', { className: 'nd-empty' },
             'Not in a gang yet. Need karma ≤ -54,000 or BitNode 2.');
 
@@ -1590,7 +1592,7 @@ export async function main(ns) {
         // Per-sleeve override editor state: { [index]: draftSpec | null }
         const [editing, setEditing] = React.useState({});
 
-        if (!sleevesUnlocked)
+        if (data.sleevesLoaded && sleevesUnlocked === false)
             return h('div', { className: 'nd-empty' }, 'Sleeves not available (requires SF10 or BN10).');
         if (!sleeves || !sleeves.length)
             return h('div', { className: 'nd-empty' }, 'Loading sleeve data...');
@@ -1736,12 +1738,22 @@ export async function main(ns) {
         const drag = React.useRef({ on:false, ox:0, oy:0 });
         const [, setTick] = React.useState(0);
 
-        const setTab = (t) => { currentTab = t; setTabSt(t); enqueue({ type:'setActiveTab', tab:t }); };
+        const setTab = (t) => {
+            if (t === currentTab) return;
+            currentTab = t;
+            tabSince = Date.now();
+            tabRetry = 0;
+            setTabSt(t);
+        };
 
         React.useEffect(() => { pushData = (d) => setData(d); return () => { pushData = null; }; }, []);
         React.useEffect(() => { const id = setInterval(() => setTick(t => t+1), 1000); return () => clearInterval(id); }, []);
         React.useEffect(() => {
-            const onMove = (e) => { if (!drag.current.on) return; setPos({ x:e.clientX-drag.current.ox, y:e.clientY-drag.current.oy }); };
+            const onMove = (e) => {
+                if (!drag.current.on) return;
+                setPos({ x:Math.max(0, Math.min(Math.max(0, window.innerWidth - Math.min(820, window.innerWidth - 20) - 2),e.clientX-drag.current.ox)),
+                    y:Math.max(0,Math.min(window.innerHeight - 36,e.clientY-drag.current.oy)) });
+            };
             const onUp   = ()  => { drag.current.on = false; };
             doc.addEventListener('mousemove', onMove); doc.addEventListener('mouseup', onUp);
             return () => { doc.removeEventListener('mousemove', onMove); doc.removeEventListener('mouseup', onUp); };
@@ -1777,9 +1789,13 @@ export async function main(ns) {
                     }, t))
                 ),
                 h(NotifBar, { data }),
+                (data.dashboardHealth?.messages ?? ['Waiting for first dashboard snapshot']).length > 0 &&
+                    h('div', { className:'nd-notif-bar', role:'status', style:{ color:'#ffd700' } },
+                        (data.dashboardHealth?.messages ?? ['Waiting for first dashboard snapshot']).join(' · ')),
                 h('div', { className:'nd-body' },
+                    data.dashboardHealth?.tabReady === false ? h('div', { className:'nd-empty' }, 'Loading fresh details...') :
                     ActiveTab
-                        ? h(ErrBound, null, h(ActiveTab, { data }))
+                        ? h(ErrBound, { key:tab }, h(ActiveTab, { data }))
                         : h('div', { className:'nd-empty' }, '...')
                 )
             )
@@ -1792,6 +1808,32 @@ export async function main(ns) {
     const port = ns.port.getHandle(CMD_PORT);
 
     while (true) {
+        const now = Date.now();
+        // Update the tab directly *before* dispatch or launching workers. Old
+        // tab jobs must observe this even when the new tab is always-on.
+        ns.write(ACTIVE_TAB_FILE, currentTab, 'w');
+        const baseState = tickWorker({ running: ns.isRunning(dataScript, 'home'),
+            retryAt:baseRetry, now, launch:() => ns.run(dataScript) });
+        baseRetry = baseState.retryAt;
+
+        const coreSnapshot = currentTab === 'Factions' && readSnapshot(file => ns.read(file),
+            ['/Temp/dashboard-data.txt','dataTimestamp',8000], now, sessionStart).data;
+        const onDemandScript = currentTab === 'Factions' && coreSnapshot?.singularityAvailable === false ?
+            null : ON_DEMAND_TABS[currentTab];
+        let tabMessage = null;
+        if (onDemandScript) {
+            const resolved = resolveScript(onDemandScript);
+            const oldRunning = Object.values(ON_DEMAND_TABS).some(name =>
+                name !== onDemandScript && ns.isRunning(resolveScript(name), 'home'));
+            if (oldRunning) tabMessage = 'waiting for the previous tab collector to release RAM';
+            else {
+                const state = tickWorker({ running:ns.isRunning(resolved, 'home'), retryAt:tabRetry,
+                    now, launch:() => ns.run(resolved) });
+                tabRetry = state.retryAt;
+                tabMessage = state.message;
+            }
+        }
+
         while (cmdQueue.length > 0) {
             const cmd = cmdQueue.shift();
             if (cmd.type === 'exit') { ns.exit(); return; }
@@ -1799,42 +1841,11 @@ export async function main(ns) {
                 ns.print('WARN: port full, dropping: ' + cmd.type);
         }
 
-        // Launch the companion script for the current tab (on-demand tabs only).
-        // Each script self-exits when the tab changes away — one script runs at a time.
-        const onDemandScript = ON_DEMAND_TABS[currentTab];
-        if (onDemandScript) {
-            // Write ACTIVE_TAB_FILE directly here so the companion reads the correct tab
-            // name the moment it starts. If we rely solely on the port→dashboard-data.js
-            // path, the companion can launch, read the stale old-tab value, and self-exit
-            // before dashboard-data.js has processed the setActiveTab command.
-            ns.write('/Temp/dashboard-active-tab.txt', currentTab, 'w');
-            const resolved = resolveScript(onDemandScript);
-            if (!ns.isRunning(resolved, 'home')) {
-                const pid = ns.run(resolved);
-                if (!pid) ns.print(`WARN: failed to launch ${resolved} — file missing or insufficient RAM?`);
-            }
-        }
-
-        // Merge all data files: always-on base + whichever on-demand file is fresh
-        try {
-            const raw  = ns.read(DATA_FILE);
-            const rawF = ns.read(FACTIONS_FILE);
-            const rawS = ns.read(SHORTCUTS_FILE);
-            const rawR = ns.read(SERVERS_FILE);
-            const rawT = ns.read(STOCKS_FILE);
-            const rawC = ns.read(CORP_FILE);
-            const rawG = ns.read(GANGS_FILE);
-            const rawSl = ns.read(SLEEVES_FILE);
-            const base  = raw   && raw   !== '' ? JSON.parse(raw)   : {};
-            const facs  = rawF  && rawF  !== '' ? JSON.parse(rawF)  : {};
-            const shcut = rawS  && rawS  !== '' ? JSON.parse(rawS)  : {};
-            const srvs  = rawR  && rawR  !== '' ? JSON.parse(rawR)  : {};
-            const stks  = rawT  && rawT  !== '' ? JSON.parse(rawT)  : {};
-            const corp  = rawC  && rawC  !== '' ? JSON.parse(rawC)  : {};
-            const gangs = rawG  && rawG  !== '' ? JSON.parse(rawG)  : {};
-            const slvs  = rawSl && rawSl !== '' ? JSON.parse(rawSl) : {};
-            if (pushData) pushData({ ...base, ...facs, ...shcut, ...srvs, ...stks, ...corp, ...gangs, ...slvs });
-        } catch (e) { ns.print('Data parse error: ' + (e?.message ?? e)); }
+        // Each producer is independent. A bad or stale companion file cannot
+        // freeze the core player/HWGW data or overwrite a fresh active tab.
+        if (pushData) pushData(mergeDashboardData(
+            file => ns.read(file), currentTab, Date.now(), sessionStart, tabSince,
+            { base:baseState.message, tab:tabMessage }));
 
         await ns.sleep(1000);
     }

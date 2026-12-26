@@ -1,3 +1,4 @@
+import { raidCompanyKey,markRejectedCompany,companyRejected,companySpecificRaidFailure } from "../Infil/install-eta-policy.js";
 import {NMI,managedMode,isManagedFactionWorker,inactiveBladeburner,safeBackgroundWork} from "../Infil/reputation-policy.js";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -44,17 +45,17 @@ function fixture({work=null,afterLeaseWork=work,free=32,homeRam=64,sf=true,runni
         getTimeInAug:()=>now,getScriptRamSafe:()=>1.6,getFreeHomeRam:()=>free,helperRam:()=>2.1,
         getPlayerMoneySources:()=>({sinceInstall:{hacking:cash}}),
         getNsDataThroughFile:()=>checks++?afterLeaseWork:work,getRunningScripts:()=>running,
-        adaptiveCandidates,chooseAdaptivePlan,estimateMarket,sampleIncome,LEASE,TELEMETRY,readLease:(ns,t)=>readLease(ns,t),
+        adaptiveCandidates,chooseAdaptivePlan,estimateMarket,sampleIncome,raidCompanyKey,markRejectedCompany,companyRejected,companySpecificRaidFailure,LEASE,TELEMETRY,readLease:(ns,t)=>readLease(ns,t),
         releaseLease,incompatibleController,daemonStartTime:mature?time:now,
         launchScriptHelper:(ns,k,args,convert)=>{events.push({k,args,convert});launched++;alive=launch;return launch?8:0;},
         log:noop,formatMoney:String,log_once:noop,
         getPlayerInfo:()=>{playerReads++;return player;},updateCachedData:noop,getStocksValue:()=>0,
         maybeDoCasino:noop,manageReservedMoney:noop,checkOnDaedalusStatus:noop,checkIfBnIsComplete:noop,
         maybeAcceptStaneksGift:noop,checkOnRunningScripts:noop,maybeInstallAugmentations:noop,shouldWeKeepRunning:()=>true};
-    const api=new Function(...Object.keys(ctx),'let ranCasino=true,seedInfilPid=0,seedRetry=0,adaptiveNextCheck=0,adaptiveSample=null,repNextCheck=0,priorityHoldUntil=0,priorityGoal=null,priorityCashFallback=false,nmiCampaignUntil=0,nmiCampaignRetry=0,nmiRaidPid=0,lastScriptsCheck=0;'+
+    const api=new Function(...Object.keys(ctx),'const rejectedInstallCompanies=new Map();let adaptiveRaidIntent=null,ranCasino=true,seedInfilPid=0,seedRetry=0,adaptiveNextCheck=0,adaptiveSample=null,repNextCheck=0,priorityHoldUntil=0,priorityGoal=null,priorityCashFallback=false,nmiCampaignUntil=0,nmiCampaignRetry=0,nmiRaidPid=0,lastScriptsCheck=0;'+
         fn(ap,"tryAdaptiveInfiltration")+'\n'+fn(ap,"endNmiCampaign")+'\n'+fn(ap,"mainLoop")+'\nreturn {attempt:()=>tryAdaptiveInfiltration(ns,player),loop:()=>mainLoop(ns)};')(...Object.values(ctx));
     return {ns,disk,events,api,get launched(){return launched},get playerReads(){return playerReads},
-        advance(){now+=31000;cash+=income;},finish(){alive=false;}};
+        advance(){now+=31000;cash+=income;},finish(result=null){alive=false;if(result)disk.set(TELEMETRY,JSON.stringify(result));}};
 }
 let f=fixture({running:[{filename:"daemon/daemon.js",args:["--infiltration-ui-lease"]}]});
 assert.equal(await f.api.attempt(),false); // initial sample
@@ -62,6 +63,13 @@ f.advance();assert.equal(await f.api.attempt(),true);
 assert.equal(f.launched,1);
 assert.ok(f.events[0].args.includes("--min-demand"));
 assert.equal(JSON.parse(f.disk.get(LEASE)).pid,8);
+const rejectedFallback=fixture({running:[{filename:"daemon/daemon.js",args:["--infiltration-ui-lease"]}]});
+await rejectedFallback.api.attempt();rejectedFallback.advance();assert.equal(await rejectedFallback.api.attempt(),true);
+const chosen=rejectedFallback.events[0].args[rejectedFallback.events[0].args.indexOf("--company")+1];
+rejectedFallback.finish({pid:8,completed:0,error:"Current infiltration reward is below the required minimum",reward:"money"});
+await rejectedFallback.api.loop();
+assert.equal(JSON.parse(rejectedFallback.disk.get("/Temp/infiltration-install-rejected.txt"))[0].name,chosen);
+
 const playerReads=f.playerReads;await f.api.loop();
 assert.equal(f.playerReads,playerReads); // no work, resetting, or casino while worker alive
 f.finish();await f.api.loop();assert.equal(f.disk.get(LEASE),"");assert.ok(f.playerReads>playerReads);

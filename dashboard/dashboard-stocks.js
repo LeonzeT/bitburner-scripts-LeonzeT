@@ -30,22 +30,10 @@ function writeGatherScript(ns) {
 export async function main(ns) {
     const d = {}, safe = f => { try { return f(); } catch { return undefined; } };
 
-    const stock = ns.stock ?? {};
-    const stockFlag = (...names) => {
-        for (const name of names) {
-            try {
-                const fn = stock[name];
-                if (typeof fn === "function") return !!fn.call(stock);
-            } catch {}
-        }
-        return undefined;
-    };
-
-    const hasWse    = stockFlag("hasWseAccount", "hasWSEAccount");
-    const hasTix    = stockFlag("hasTixApiAccess", "hasTIXAPIAccess");
-    const has4SData = stockFlag("has4SData");
-    const has4S     = stockFlag("has4SDataTixApi", "has4SDataTIXAPI");
-
+    const hasWse = safe(() => ns.stock.hasWseAccount());
+    const hasTix = safe(() => ns.stock.hasTixApiAccess());
+    const has4SData = safe(() => ns.stock.has4SData());
+    const has4S = safe(() => ns.stock.has4SDataTixApi());
     d.hasWse = hasWse;
     d.hasTix = hasTix;
     d.has4SData = has4SData;
@@ -101,7 +89,7 @@ export async function main(ns) {
 
 async function runTemp(ns, script, timeout = 5000) {
     const pid = ns.exec(script, 'home');
-    if (!pid) { ns.print('WARN: could not exec ' + script); return false; }
+    if (!pid) { ns.print('WARN: could not exec ' + script); await ns.sleep(3000); return false; }
     const deadline = Date.now() + timeout;
     while (ns.isRunning(pid) && Date.now() < deadline) await ns.sleep(50);
     return !ns.isRunning(pid);
@@ -135,6 +123,7 @@ export async function main(ns) {
         while (!singPort.isEmpty()) {
             try {
                 const cmd = JSON.parse(singPort.read());
+                if (cmd.dashboardTab && cmd.dashboardTab !== MY_TAB) continue;
                 switch (cmd.type) {
                     case 'buyStock':
                         await runCmd(ns, `ns.stock.buyStock(${JSON.stringify(cmd.sym)}, ${cmd.qty})`);
@@ -150,7 +139,8 @@ export async function main(ns) {
             } catch (e) { ns.print('STOCKS port error: ' + (e?.message ?? e)); }
         }
 
-        if (await runTemp(ns, GATHER_SCRIPT)) {
+        if (!ns.isRunning(GATHER_SCRIPT, 'home')) ns.write(GATHER_OUT, '', 'w');
+        if (!ns.isRunning(GATHER_SCRIPT, 'home') && await runTemp(ns, GATHER_SCRIPT)) {
             try {
                 const raw = ns.read(GATHER_OUT);
                 if (raw) ns.write(STOCKS_FILE, raw, 'w');

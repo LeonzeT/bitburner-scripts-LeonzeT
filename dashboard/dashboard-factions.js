@@ -29,10 +29,11 @@ function resolveScript(ns, key) {
 const SING_PORT       = 18;
 const FACTIONS_FILE   = '/Temp/dashboard-factions.txt';
 const ACTIVE_TAB_FILE = '/Temp/dashboard-active-tab.txt';
-const PLAYER_FILE     = '/Temp/dashboard-player.txt';
 const MY_TAB          = 'Factions';
 const GATHER_SCRIPT   = '/Temp/dash-factions-gather.js';
 const GATHER_OUT      = '/Temp/dash-factions-gathered.txt';
+const DETAIL_SCRIPT   = '/Temp/dash-factions-details.js';
+const DETAIL_OUT      = '/Temp/dash-factions-details.txt';
 const CMD_SCRIPT      = '/Temp/dash-factions-cmd.js';
 
 function writeGatherScript(ns) {
@@ -41,68 +42,76 @@ export async function main(ns) {
     const safe = f => { try { return f(); } catch { return undefined; } };
     const d = {};
 
-    // Read player from file (written every 1s by dashboard-data.js — free, 0 GB here)
-    let player = null;
-    try { const r = ns.read('${PLAYER_FILE}'); player = r ? JSON.parse(r) : null; } catch {}
-    if (!player) player = safe(() => ns.getPlayer());
-
-    const bnMults = (() => {
-        try { const r = ns.read('/Temp/bitNode-multipliers.txt'); return r ? JSON.parse(r) : null; }
-        catch { return null; }
-    })();
-
-    // Favor threshold and rep mult
-    const donateMinFavor = Math.floor(150 * ((bnMults?.FavorToDonateToFaction) ?? 1));
-    const fRepMult = (player?.mults?.faction_rep ?? 1) * ((bnMults?.FactionWorkRepGain) ?? 1);
-    d.donateMinFavor = donateMinFavor;
-    d.fRepMult       = fRepMult;
-
-    // Current work and pending augs
+    const player = safe(() => ns.getPlayer());
+    const bnMults = safe(() => JSON.parse(ns.read('/Temp/bitNode-multipliers.txt') || "{}")) ?? {};
+    d.donateMinFavor = Math.floor(150 * (bnMults.FavorToDonateToFaction ?? 1));
+    d.fRepMult = (player?.mults?.faction_rep ?? 1) * (bnMults.FactionWorkRepGain ?? 1);
     d.currentWork = safe(() => ns.singularity.getCurrentWork());
-    try {
-        const installed = safe(() => ns.singularity.getOwnedAugmentations(false)) ?? [];
-        const withPend  = safe(() => ns.singularity.getOwnedAugmentations(true))  ?? [];
-        d.pendingAugs   = withPend.length - installed.length;
-    } catch {}
-
-    // Per-faction data with unowned augs
-    try {
-        const factions = player?.factions ?? [];
-        const owned    = new Set(safe(() => ns.singularity.getOwnedAugmentations(true)) ?? []);
-        const money    = player?.money ?? 0;
-
-        d.factionData = factions.slice(0, 20).map(f => {
-            const rep       = safe(() => ns.singularity.getFactionRep(f))       ?? 0;
-            const favor     = safe(() => ns.singularity.getFactionFavor(f))     ?? 0;
-            const workTypes = safe(() => ns.singularity.getFactionWorkTypes(f)) ?? [];
-            const augNames  = safe(() => ns.singularity.getAugmentationsFromFaction(f)) ?? [];
-            const augs = augNames.filter(a => !owned.has(a)).map(a => {
-                const repReq = safe(() => ns.singularity.getAugmentationRepReq(a))   ?? 0;
-                const price  = safe(() => ns.singularity.getAugmentationPrice(a))    ?? 0;
-                const prereq = safe(() => ns.singularity.getAugmentationPrereq(a))   ?? [];
-                const stats  = safe(() => ns.singularity.getAugmentationStats(a))    ?? {};
-                const prereqMet = prereq.every(p => owned.has(p));
-                const canBuy = rep >= repReq && money >= price && prereqMet;
-                return { name: a, repReq, price, canBuy, prereq, stats };
-            }).sort((a, b) => a.repReq - b.repReq);
-            return {
-                name: f, rep, favor, workTypes, augs,
-                canDonate: favor >= donateMinFavor,
-                buyable: augs.filter(a => a.canBuy).length,
-            };
-        }).sort((a, b) => b.buyable - a.buyable || b.rep - a.rep);
-    } catch {}
-
-    d.factionsLoaded    = true;
+    const installed = safe(() => ns.singularity.getOwnedAugmentations(false));
+    const withPend = safe(() => ns.singularity.getOwnedAugmentations(true));
+    d.factionsAvailable = Array.isArray(installed) && Array.isArray(withPend);
+    d.factionAugDetailsLoaded = false;
+    d.factionData = [];
+    if (d.factionsAvailable && player) {
+        d.pendingAugs = withPend.length - installed.length;
+        const owned = new Set(withPend);
+        d._owned = withPend;
+        d._money = player.money;
+        d.factionData = (player.factions ?? []).map(name => {
+            const rep = safe(() => ns.singularity.getFactionRep(name));
+            const favor = safe(() => ns.singularity.getFactionFavor(name));
+            const workTypes = safe(() => ns.singularity.getFactionWorkTypes(name)) ?? [];
+            const names = safe(() => ns.singularity.getAugmentationsFromFaction(name));
+            const augNames = Array.isArray(names) ? names.filter(a => !owned.has(a)) : null;
+            return { name, rep, favor, workTypes, augNames, augs: [], buyable: 0,
+                canDonate: Number.isFinite(favor) && favor >= d.donateMinFavor };
+        }).sort((a,b) => (b.rep ?? 0) - (a.rep ?? 0));
+    }
+    d.factionsLoaded = !!player || !d.factionsAvailable;
     d.factionsTimestamp = Date.now();
     ns.write('${GATHER_OUT}', JSON.stringify(d), 'w');
+}
+`, 'w');
+
+    // Keep the expensive augmentation lookups in a separate one-shot job.
+    // Summary and detail launch sequentially, so their RAM never overlaps.
+    ns.write(DETAIL_SCRIPT, `
+export async function main(ns) {
+    const safe = f => { try { return f(); } catch { return undefined; } };
+    const d = safe(() => JSON.parse(ns.read('${GATHER_OUT}')));
+    if (!d || !d.factionsAvailable || !Array.isArray(d.factionData)) return;
+    const owned = new Set(d._owned ?? []);
+    const cache = new Map();
+    let complete = true;
+    for (const f of d.factionData) {
+        if (!Array.isArray(f.augNames)) { complete = false; continue; }
+        f.augs = f.augNames.map(name => {
+            if (!cache.has(name)) {
+                const repReq = safe(() => ns.singularity.getAugmentationRepReq(name));
+                const price = safe(() => ns.singularity.getAugmentationPrice(name));
+                const prereq = safe(() => ns.singularity.getAugmentationPrereq(name));
+                const stats = safe(() => ns.singularity.getAugmentationStats(name));
+                const valid = Number.isFinite(repReq) && Number.isFinite(price) && Array.isArray(prereq);
+                if (!valid || !stats) complete = false;
+                cache.set(name, {name, repReq, price, prereq:prereq ?? [], stats:stats ?? {}, valid});
+            }
+            const {valid,...aug} = cache.get(name);
+            const canBuy = valid && Number.isFinite(f.rep) && Number.isFinite(d._money) &&
+                f.rep >= aug.repReq && d._money >= aug.price && aug.prereq.every(p => owned.has(p));
+            return {...aug,canBuy};
+        }).sort((a,b)=>(a.repReq ?? Infinity)-(b.repReq ?? Infinity));
+        f.buyable = f.augs.filter(a=>a.canBuy).length;
+    }
+    d.factionData.sort((a,b)=>b.buyable-a.buyable || (b.rep ?? 0)-(a.rep ?? 0));
+    d.factionAugDetailsLoaded = complete;
+    ns.write('${DETAIL_OUT}', JSON.stringify(d), 'w');
 }
 `, 'w');
 }
 
 async function runTemp(ns, script, timeout = 8000) {
     const pid = ns.exec(script, 'home');
-    if (!pid) { ns.print('WARN: could not exec ' + script); return false; }
+    if (!pid) { ns.print('WARN: could not exec ' + script); await ns.sleep(3000); return false; }
     const deadline = Date.now() + timeout;
     while (ns.isRunning(pid) && Date.now() < deadline) await ns.sleep(50);
     return !ns.isRunning(pid);
@@ -138,6 +147,7 @@ export async function main(ns) {
         while (!cmdPort.isEmpty()) {
             try {
                 const cmd = JSON.parse(cmdPort.read());
+                if (cmd.dashboardTab && cmd.dashboardTab !== MY_TAB) continue;
                 switch (cmd.type) {
                     case 'buyAug':
                         await runCmd(ns, `ns.singularity.purchaseAugmentation("${cmd.faction}", "${cmd.aug}")`);
@@ -175,12 +185,29 @@ export async function main(ns) {
             } catch (e) { ns.print('CMD error: ' + (e?.message ?? e)); }
         }
 
-        // Gather data via temp script — pays singularity RAM only for <1s
-        if (await runTemp(ns, GATHER_SCRIPT, 8000)) {
-            try {
-                const raw = ns.read(GATHER_OUT);
-                if (raw) ns.write(FACTIONS_FILE, raw, 'w');
-            } catch {}
+        // Run the two gathers sequentially. Even if RAM is too scarce for
+        // augmentation details, show the current faction/rep summary instead
+        // of a permanently blank tab.
+        if (!ns.isRunning(GATHER_SCRIPT,'home') && !ns.isRunning(DETAIL_SCRIPT,'home')) {
+            ns.write(GATHER_OUT,'','w');
+            if (await runTemp(ns,GATHER_SCRIPT,8000)) {
+                try {
+                    const summary = JSON.parse(ns.read(GATHER_OUT));
+                    let data = summary;
+                    if (summary.factionsAvailable && summary.factionData.some(f=>!Array.isArray(f.augNames) || f.augNames.length)) {
+                        if (ns.read(ACTIVE_TAB_FILE).trim() === MY_TAB) {
+                            ns.write(DETAIL_OUT,'','w');
+                            if (await runTemp(ns,DETAIL_SCRIPT,8000)) {
+                                const raw = ns.read(DETAIL_OUT);
+                                if (raw) { try { data = JSON.parse(raw); } catch {} }
+                            }
+                        }
+                    } else if (summary.factionsAvailable) data.factionAugDetailsLoaded = true;
+                    delete data._owned; delete data._money;
+                    if (ns.read(ACTIVE_TAB_FILE).trim() === MY_TAB)
+                        ns.write(FACTIONS_FILE,JSON.stringify(data),'w');
+                } catch {}
+            }
         }
 
         await ns.sleep(2000); // Faction data changes slowly — 2s refresh is plenty

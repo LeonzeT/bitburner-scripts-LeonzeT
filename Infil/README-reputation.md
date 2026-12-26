@@ -28,15 +28,16 @@ automated reputation scheduling; the original seed mode works without SF4.
   subject to existing reset protections (grafting, Daedalus, near-4S, BN10 etc).
   Do not simply queue it indefinitely. Other eligible priorities are rep-only
   and feed the normal purchase/install planner.
-- Default explicit targets: The Red Pill, CashRoot Starter Kit, Neuregen, BitWire, Synaptic Enhancement
+- Explicit reputation-only (or adaptive with `--infiltration-curated-only`) targets remain:
+  The Red Pill, CashRoot Starter Kit, Neuregen, BitWire, Synaptic Enhancement
   Implant, Neurotrainer I, Neural-Retention Enhancement, Cranial Signal
-  Processors - Gen I, DataJack. Only target joined providers with all prerequisites
-  and present affordability. Set `--infiltration-priority-augs` to configure the
-  list; owned and already-rep-qualified targets are skipped. Once these have
-  no useful reachable goal, discover other presently affordable hacking or
-  faction-rep stat augmentations from joined providers and prioritize smallest
-  remaining rep requirement. NeuroFlux is excluded. Use `--infiltration-curated-only`
-  to disable automatic extra discovery.
+  Processors - Gen I, DataJack. Configure via `--infiltration-priority-augs`.
+  Uncurated reputation mode also discovers other affordable hacking/rep upgrades.
+- Default **adaptive**, after NMI is installed, instead reads faction-manager's
+  actual desired augmentations, priority order, providers, donation eligibility,
+  omissions and already approved NeuroFlux levels. It chooses the next action
+  to minimize estimated time to a *worthwhile ordinary install*, rather than
+  cycling separate fixed reputation and money target lists.
 - General adaptive cash raids are disabled until NMI is actually installed.
   Tagged faction management is briefly paused, while existing faction/crime/
   company work continues in the background. Hacking, HWGW, stock trading and
@@ -164,3 +165,71 @@ previously also blocked adaptive cash raids. The scheduler now permits
 adaptive cash fallback while retaining the reputation target and all
 existing background-work and UI safeguards. A regression test verifies the
 fallback and confirms regular reachable reputation goals retain priority.
+
+
+## Install ETA planner (post-NMI adaptive)
+
+The ordinary faction manager emits a timestamped install-planning snapshot in
+`/Temp/affordable-augs.txt`. AP verifies the reset and purchased augmentation
+list, refreshes actual prices, rep requirements, prerequisites and faction
+reputation, and samples net liquid wealth/passive rep at 10-second or longer
+intervals. Casino and infiltration earnings are excluded from passive income;
+verified redeemed rep is subtracted from the next faction sample. Net
+liquidation value matches the ordinary manager (unless `--ignore-stocks`).
+Existing Daedalus, ordinary install, protected work, gang-rush, and UI/reset
+safeguards remain authoritative. NMI retains its original protected campaign.
+
+A bounded beam search explores prerequisite-compatible batches across joined
+factions, using the ordinary manager's price multiplier and purchase ordering.
+Already queued augs and currently approved NF filler count toward the *same*
+regular and early quick-install thresholds as the actual installer. A
+configured milestone is also a valid batch. Priorities break ties within a
+bounded ETA window, instead of holding a materially faster valid install
+forever. Donation-eligible providers compare real donation costs with rep raids;
+the planner itself never donates or buys normal augs. It does not create an
+unbounded NF grind or alter the ordinary manager's 4S NF guard.
+
+For any batch, find the smallest feasible time T such that the sum of raid
+seconds for remaining faction rep and cash, after projected passive gains, is
+at most T. This is the continuous forecast; the first decision compares actual
+discrete raid rewards, travel, shared market recovery, and passive completion.
+Wait when passive income fills the need without enough benefit from a raid;
+re-evaluate after each result. The ordinary purchase and install workflow is
+unchanged and can run between every raid. With stale or missing manager data,
+give it time to refresh before allowing the former bounded opportunistic cash
+fallback. Forecasting only: this is not a guarantee of perfect global
+optimization or of future income. Candidates are bounded by joined access,
+conservative difficulty and 15 floors.
+
+Inspect `/Temp/infiltration-install-eta.txt` for current batch, action, budget,
+passive rates, thresholds, ETA, and market. Specific company/reward preview
+rejections trigger a 5-minute exclusion (doubles on repeat, capped at 30 min),
+shared by the ETA and opportunistic adaptive cash schedulers. Other interruptions
+retain the ordinary 2-minute global cooldown but do not penalize a particular
+company. Diagnostics: `/Temp/infiltration-install-rejected.txt` and
+`/Temp/infiltration-install-last-failure.txt`. No cooldown is permanent.
+
+Tested numerical cases and actual mocked Autopilot integration:
+```
+node tests/infiltration-install-eta.mjs
+node tests/infiltration-reputation.mjs
+node tests/infiltration-adaptive-controller.mjs
+```
+The ETA planner's continuous estimate is checked against analytic results; tests
+also exercise discrete cash/rep switches, passive wait, manager snapshot
+validity, queued thresholds, purchase order/prerequisites, common-faction rep
+reuse, alternate providers, cooldown and ordinary reset arbitration. The
+previous fresh-node NMI live verification applies to its preserved subsystem,
+not to this new planner, which has not yet been verified in a complete live
+BitNode through multiple post-NMI resets.
+
+## Company navigation regression
+Live Bitburner 3.0.2 displayed the company Noodle Bar under a changing title
+(e.g. Toodlu Bar, Noodoe Bmp). The exact company name remained the city map
+accessible label. The old exact heading test sent the worker back to City
+although Infiltrate Company was available. The managed worker now remembers
+the exact map-marker selection, verifies the returned company view, and
+independently checks the canonical infiltration state before Start. It also
+bounds failed transitions, pauses on unrelated game dialogs, and reports
+the selected company and navigation error in its telemetry. Tests reproduce
+the altered title and verify no raid starts at an unexpected company.

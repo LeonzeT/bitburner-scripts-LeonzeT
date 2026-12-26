@@ -171,6 +171,13 @@ export async function runSession(doc, options) {
     let victoryAt = null, selectOpened = false;
     let active = null, resultLength = 0, successes = 0, completed = 0, actedAt = now(), findAt = now(),
         stageSeen = null, steps = 0, navigationAt = 0, claimed = false, justCompleted = false;
+    // The v3.0.2 location title is sometimes animated/obfuscated (observed
+    // "Toodlu Bar" for Noodle Bar). The city map's aria-label is canonical.
+    // Track a verified map selection, then independently verify the internal
+    // model's canonical location before any Start or reward action.
+    let mapSelected = false, openingAt = null, navigationSteps = 0, lastNavigation = "initial";
+    const blockedModal = () => !!doc.querySelector('[role="dialog"], .MuiModal-root');
+    const navFail = error => ({completed, successes, error, navigationSteps, lastNavigation});
     while (now() - findAt <= waitMs) {
         // Fresh nodes receive faction invitations during travel and startup.
         // Defer this specific prompt; never join or reject a faction from the
@@ -182,37 +189,60 @@ export async function runSession(doc, options) {
         }
         const state = findState(doc);
         if (!state) {
-            if (active && !justCompleted) return {completed, successes, error: "Infiltration closed before victory; stopped"};
+            if (active && !justCompleted) return navFail("Infiltration closed before victory; stopped");
             if (claimed && completed >= runs) return {completed, successes};
-            // Optional exact company navigation only when explicitly selected.
             if (company && now() >= navigationAt) {
+                if (blockedModal()) {
+                    lastNavigation="blocked by game dialog";
+                    await sleep(100);continue;
+                }
+                // Do not bounce to City if a company intro is still loading.
+                if (openingAt!==null) {
+                    if (now()-openingAt>=8000) return navFail("Company infiltration did not open after verified selection");
+                    await sleep(100);continue;
+                }
+                if(navigationSteps>=8)return navFail("Navigation did not converge; stopped");
                 const companyElements = [...doc.querySelectorAll("[aria-label]")].filter(e => e.getAttribute("aria-label") === company);
                 const infiltration = findUniqueButton(doc, t => t === "Infiltrate Company");
                 const headings = [...doc.querySelectorAll("h1,h2,h3,h4,h5,h6")];
                 const atCompany = headings.some(h => (h.textContent || "").trim() === company);
-                if (infiltration && atCompany) {
-                    if (!executeClick(infiltration)) return {completed, successes, error: "Cannot open the selected company infiltration"};
-                    navigationAt = now() + 1000;
+                const atSelectedLocation = mapSelected && headings.length>0 &&
+                    !!findUniqueButton(doc,t=>t==="Return to World");
+                if (infiltration && (atCompany || atSelectedLocation)) {
+                    lastNavigation=atCompany?"exact company heading":"canonical map selection (display title changed)";
+                    navigationSteps++;
+                    if (!executeClick(infiltration)) return navFail("Cannot open the selected company infiltration");
+                    openingAt=now();navigationAt=now()+1000;
                 } else if (companyElements.length === 1 && !infiltration) {
                     companyElements[0].click();
+                    mapSelected=true;lastNavigation="selected exact city map label";navigationSteps++;
                     navigationAt = now() + 1000;
-                } else if (priority && !doc.querySelector('[role="dialog"]') &&
-                    findUniqueButton(doc,t=>t==="Do something else simultaneously")) {
+                } else if (priority && findUniqueButton(doc,t=>t==="Do something else simultaneously")) {
                     if(!executeClick(findUniqueButton(doc,t=>t==="Do something else simultaneously")))
-                        return {completed,successes,error:"Could not background existing work"};
+                        return navFail("Could not background existing work");
+                    mapSelected=false;lastNavigation="backgrounded existing work";navigationSteps++;
                     navigationAt=now()+500;
-                } else if (bootstrap && (priority || doc.querySelector("#terminal-input")) &&
-                           !doc.querySelector('[role="dialog"]')) {
+                } else if (bootstrap && (priority || doc.querySelector("#terminal-input"))) {
                     const city = findUniqueButton(doc,t => t === "City",'button,[role="button"]');
                     if (!city && priority) {await sleep(100);continue;}
                     if (!city || !executeClick(city))
-                        return {completed, successes, error: "Cannot open City from Terminal"};
+                        return navFail("Cannot open City from Terminal");
+                    mapSelected=false;lastNavigation="opened City";navigationSteps++;
                     navigationAt = now() + 1000;
                 }
             }
             await sleep(50); continue;
         }
-        if (company && state.location.name !== company) return {completed, successes, error: "Unexpected company; stopped"};
+        if (company && state.location.name !== company) {
+            // We may have opened a preview via the exact map marker while a
+            // competing controller changed locations. Cancel only a preview
+            // this worker just opened, never a pre-existing/manual raid.
+            if(bootstrap&&openingAt!==null&&state.gameStartTimestamp<0) {
+                try {state.cancel();}catch {}
+            }
+            return navFail("Unexpected company: "+state.location.name+"; stopped before starting");
+        }
+        openingAt=null;mapSelected=false;
         if (active !== state) {
             active = state; onActive(state); resultLength = state.results.length; stageSeen = null; steps = 0;
             findAt = now(); actedAt = now(); claimed = false; justCompleted = false; victoryAt=null; selectOpened=false;
@@ -254,6 +284,7 @@ export async function runSession(doc, options) {
                 const button = findUniqueButton(doc, t => reward==="rep"?t.startsWith("Trade for")&&t.endsWith("reputation"):t.startsWith("Sell for"));
                 if (!button || !executeClick(button)) return {completed, successes, error: "Victory reached; claim reward manually"};
                 completed++; claimed = true; justCompleted = true; findAt = now(); navigationAt = now() + 800;
+                navigationSteps=0;mapSelected=false;openingAt=null;lastNavigation="reward claimed";
             }
             if (now() - findAt > 5000) return {completed, successes, error: "Could not confirm reward screen closed; stopped"};
             await sleep(50); continue;
@@ -262,14 +293,15 @@ export async function runSession(doc, options) {
         if (state.gameStartTimestamp < 0) {
             if (autoStart) {
                 if (bootstrap) {
+                    if(blockedModal()){lastNavigation="blocked by game dialog before start";await sleep(100);continue;}
                     const cash = previewCash(doc);
                     const demand = previewMarket(doc);
                     const rep = previewRep(doc);
-                    onPreview({cash,rep,faction,reward,demand,floors:state.maxLevel,start:now()});
+                    onPreview({cash,rep,faction,reward,demand,floors:state.maxLevel,start:now(),navigationSteps,lastNavigation});
                     if (minDemand>0 && (demand===null || demand<minDemand))
-                        return {completed, successes, error: "Current market demand is too low"};
+                        return navFail("Current market demand is too low");
                     if (reward==="rep" ? rep===null || rep<minRep : cash === null || cash < minCash)
-                        return {completed, successes, error: "Current infiltration reward is below the required minimum"};
+                        return navFail("Current infiltration reward is below the required minimum");
                 }
                 const button = findUniqueButton(doc, t => t === "Start");
                 if (!button) return {completed, successes, error: "Start not available: difficulty may be impossible"};
@@ -296,7 +328,7 @@ export async function runSession(doc, options) {
         stage.onKey({key: a.key, altKey: false, ctrlKey: false, metaKey: false, shiftKey: false, preventDefault() {}});
         await sleep(delay);
     }
-    return {completed, successes, error: "Timed out waiting for infiltration"};
+    return navFail("Timed out waiting for infiltration ("+lastNavigation+")");
 }
 export async function main(ns) {
     const f = ns.flags([["start", false], ["reward","manual"], ["faction",""], ["priority",false], ["min-rep",0], ["company",""], ["runs",1], ["delay",15], ["wait",180], ["bootstrap",false], ["min-cash",0], ["min-demand",0], ["help",false]]);
@@ -337,12 +369,20 @@ export async function main(ns) {
         });
         if(f.bootstrap) {
             ns.write("/Temp/infiltration-last.json",JSON.stringify({
-                ...(preview||{}),completed:outcome.completed,successes:outcome.successes,
+                ...(preview||{}),company:f.company,reward:f.reward,faction:f.faction,
+                completed:outcome.completed,successes:outcome.successes,
+                navigationSteps:outcome.navigationSteps??preview?.navigationSteps??null,lastNavigation:outcome.lastNavigation??preview?.lastNavigation??null,
                 ended:Date.now(),pid:ns.pid,error:outcome.error||null
             }),"w");
         }
         ns.tprint(`Direct infiltration: ${outcome.completed} complete, ${outcome.successes} successful levels.`);
         if (outcome.error) ns.tprint("Stopped: " + outcome.error);
-    } catch (e) { ns.tprint("Stopped safely: " + String(e)); }
+    } catch (e) {
+        if(f.bootstrap)ns.write("/Temp/infiltration-last.json",JSON.stringify({
+            ...(preview||{}),company:f.company,reward:f.reward,faction:f.faction,
+            completed:0,successes:0,ended:Date.now(),pid:ns.pid,error:String(e)
+        }),"w");
+        ns.tprint("Stopped safely: " + String(e));
+    }
     finally { cancelManaged(); if (win.__directInfilRunning === token) delete win.__directInfilRunning; }
 }

@@ -1,4 +1,5 @@
 import { NMI, PRIORITY_AUGS, AUG_RESERVE, managedMode, chooseAugGoal, extraAugTargets, chooseRaid, isManagedFactionWorker, inactiveBladeburner, safeBackgroundWork, readAugReserve, selectFactionWorkType, extendNmiPriority } from "./Infil/reputation-policy.js";
+import { installThresholds, readyToInstall, validInstallSnapshot, measureInstallIncome, raidChoices, planNextInstall, raidCompanyKey, markRejectedCompany, companyRejected, companySpecificRaidFailure } from './Infil/install-eta-policy.js';
 import { candidates as adaptiveCandidates, chooseAdaptivePlan, estimateMarket, sampleIncome } from './Infil/adaptive-policy.js';
 import { LEASE, TELEMETRY, readLease, releaseLease, incompatibleController, classifyRaidBlockers } from './Infil/ui-lease.js';
 import { chooseBootstrapTarget, bootstrapAllowed, uiConflict } from './Infil/bootstrap-policy.js';
@@ -31,7 +32,7 @@ const argsSchema = [ // The set of all command line arguments
     ['wait-for-4s-threshold', 0.9], // Set to 0 to not reset until we have 4S. If money is above this ratio of the 4S Tix API cost, don't reset until we buy it.
     ['disable-wait-for-4s', false], // If true, will doesn't wait for the 4S Tix API to be acquired under any circumstantes
     ['disable-rush-gangs', false], // Set to true to disable focusing work-for-faction on Karma until gangs are unlocked
-    ['infiltration-mode', 'off'], // off, bootstrap, reputation (targeted augs), adaptive (targeted + post-NMI idle cash)
+    ['infiltration-mode', 'off'], // off, bootstrap, reputation (targeted augs), adaptive (post-NMI install ETA)
     ['infiltration-curated-only', false], // Don't discover extra affordable hacking/faction-rep augmentations
     ['infiltration-priority-augs', PRIORITY_AUGS], // target rep for these joined, currently affordable augmentations after NMI
     ['disable-casino-crimes', false], // Don't start a background crime for casino money.
@@ -104,6 +105,9 @@ export async function main(ns) {
     let wdHack = (/**@returns{null|number}*/() => null)(); // If the WD server is available (i.e. TRP is installed), caches the required hack level
     let seedActive = false, seedRetry = 0, seedInfilAttempted = false, seedInfilPid = 0;
     let adaptiveNextCheck = 0, adaptiveSample = null;
+    let installIncomeSample = null, etaDataMissingSince = 0;
+    const rejectedInstallCompanies = new Map();
+    let adaptiveRaidIntent=null;
     let repNextCheck = 0, priorityHoldUntil = 0, priorityGoal = null, priorityCashFallback = false, managedWorkKey = null;
     let nmiCampaignUntil=0, nmiCampaignRetry=0, nmiRaidPid=0, nmiDrainUntil=0;
     let nmiPriorityUntil=0, nmiPriorityRetry=0, nmiPriorityMaxUntil=0;
@@ -305,7 +309,22 @@ export async function main(ns) {
                 // Match telemetry to the exact worker PID, not an earlier raid.
                 let ended=null;
                 try {ended=JSON.parse(ns.read(TELEMETRY));}catch {}
-                if (ended?.pid!==seedInfilPid || ended.completed!==1 || ended.error) {
+                // Intent is captured only when the exact worker launches;
+                // a merely planned/blocked ETA target cannot taint a fallback.
+                const autoRaid=adaptiveRaidIntent;
+                const raidMismatch=autoRaid&&(ended?.reward!==autoRaid.reward||
+                    autoRaid.reward==="rep"&&(ended?.faction!==autoRaid.faction||!(ended.rep>0))||
+                    autoRaid.reward==="money"&&!(ended?.cash>0));
+                if (ended?.pid!==seedInfilPid || ended.completed!==1 || ended.error || raidMismatch) {
+                    if(autoRaid&&ended?.pid===seedInfilPid&&companySpecificRaidFailure(ended.error)){
+                        const rejected=markRejectedCompany(rejectedInstallCompanies,autoRaid.city,autoRaid.company,autoRaid.reward,Date.now(),ended.error);
+                        ns.write("/Temp/infiltration-install-rejected.txt",JSON.stringify([...rejectedInstallCompanies.values()]),"w");
+                        log_once(ns,"INFO: Raid rejected at "+rejected.name+" ("+rejected.reward+"); retry after cooldown.");
+                    }
+                    // Missing telemetry, unrelated dialogs, interruption or
+                    // a manual UI takeover get only the ordinary global backoff.
+                    if(autoRaid)ns.write("/Temp/infiltration-install-last-failure.txt",JSON.stringify({time:Date.now(),...autoRaid,
+                        reason:ended?.pid!==seedInfilPid?"missing exact worker telemetry":ended.error??"unexpected worker result"}),"w");
                     adaptiveNextCheck=Math.max(adaptiveNextCheck,Date.now()+120000);
                     repNextCheck=Math.max(repNextCheck,Date.now()+120000);
                     endNmiCampaign(ns,120000);
@@ -318,7 +337,12 @@ export async function main(ns) {
                         ns.write(LEASE,JSON.stringify({pid:ns.pid,until:now+120000}),"w");
                     } else endNmiCampaign(ns,60000);
                 }
+                else if(autoRaid){
+                    rejectedInstallCompanies.delete(raidCompanyKey(autoRaid.city,autoRaid.company,autoRaid.reward));
+                    ns.write("/Temp/infiltration-install-rejected.txt",JSON.stringify([...rejectedInstallCompanies.values()]),"w");
+                }
                 nmiRaidPid=0;
+                adaptiveRaidIntent=null;
             }
             seedInfilPid = 0;
             seedRetry = 0;
@@ -340,7 +364,7 @@ export async function main(ns) {
             // Reserve enough home RAM for the scheduler and its helpers
             // before daemon/optional controllers fill a new node's home.
             if(await ensureInfiltrationHeadroom(ns,player))return true;
-            try { if (await tryPriorityInfiltration(ns,player)) return true; }
+            try { if (await tryPriorityInfiltration(ns,player,stocksValue)) return true; }
             catch(err) { endNmiCampaign(ns,60000); 
                 ns.write("/Temp/infiltration-status.txt",JSON.stringify({time:Date.now(),mode:options['infiltration-mode'],
                     reason:"scheduler exception",error:String(err).split('\n')[0]}),"w");
@@ -1599,7 +1623,82 @@ export async function main(ns) {
 
     // One bounded raid per AP pass. Re-read actual reputation and cash before
     // choosing a subsequent run; never assume a victory was redeemed.
-    async function tryPriorityInfiltration(ns, player) {
+    // Estimate the fastest worthwhile install, using the normal faction
+    // manager's authoritative desired/priority snapshot and fresh live numbers.
+    // This helper only forecasts; actual buys/resets still use normal paths.
+    async function nextInstallInfiltrationGoal(ns,player,stocksValue,owned,providers,dict) {
+        const now=Date.now();
+        const wait=(reason,allowCashFallback=false)=>({goal:{action:"wait",aug:"ordinary install"},reason,allowCashFallback});
+        let fm=null;
+        try{fm=getFactionManagerOutput(ns);}catch{}
+        if(!validInstallSnapshot(fm,now,resetInfo.lastAugReset) ||
+            JSON.stringify(fm.purchased_augs?.slice().sort())!==JSON.stringify(owned.slice().sort())) {
+            if(!etaDataMissingSince)etaDataMissingSince=now;
+            // Do not monopolize UI while waiting for the daemon's next
+            // faction-manager pass. If data remains unavailable for several
+            // passes, restore existing low-priority cash behavior only.
+            return wait("waiting for current faction-manager ETA data",now-etaDataMissingSince>120000);
+        }
+        etaDataMissingSince=0;
+        const ageMs=now-resetInfo.lastAugReset;
+        const thresholds=installThresholds(options,{node:resetInfo.currentNode,
+            firstBN9:resetInfo.currentNode===9&&Math.abs(resetInfo.lastNodeReset-resetInfo.lastAugReset)<1000,
+            ageMs,sf11Level:dictOwnedSourceFiles[11]??0,playerInGang});
+        // An authoritative ordinary reset is already worthwhile. Do not start
+        // a raid that would delay the normal reservation/install countdown.
+        if(readyToInstall(fm,thresholds))return wait("ordinary installation batch already affordable");
+        if(player.factions.includes("Daedalus")&&bitNodeMults?.FavorToDonateToFaction!==0&&
+            ns.read("/Temp/Daedalus-donation-rep-attained.txt"))return wait("Daedalus donation reset is ready");
+        if(reservedPurchase || installCountdown>Date.now())return wait("ordinary install already scheduled");
+        const info=fm.infiltration_eta, skip=options['skip-factions'].map(f=>String(f).replaceAll('_',' '));
+        const names=info.augs.map(a=>a.name).filter(a=>!owned.includes(a)&&Object.values(providers).some(list=>list.includes(a)));
+        const prices=names.length?await dict('getAugmentationPrice',names):{},
+            requirements=names.length?await dict('getAugmentationRepReq',names):{},
+            prereqs=names.length?await dict('getAugmentationPrereq',names):{},
+            reps=await dict('getFactionRep',player.factions),
+            workTypes=await dict('getFactionWorkTypes',player.factions);
+        if(!reps||!prices||!requirements||!prereqs||!workTypes)return wait("live aug data unavailable");
+        const running=await getRunningScripts(ns),worker=running.find(isManagedFactionWorker);
+        const work=await getNsDataThroughFile(ns,'ns.singularity.getCurrentWork()','/Temp/infil-eta-work.txt');
+        if(!safeBackgroundWork(work,!!worker,true))return wait("protected player work");
+        const allowRep=!worker?.args.includes("--crime-focus")&&!rushGang;
+        const mapProviders=a=>a.providers.filter(f=>player.factions.includes(f)&&!skip.includes(f)&&providers[f]?.includes(a.name))
+            .map(f=>({faction:f,work:!!workTypes[f]?.length,raid:!!workTypes[f]?.length,
+                donationRate:info.factions[f]?.donationRate??0}));
+        const augs=info.augs.filter(a=>names.includes(a.name)).map(a=>({name:a.name,price:prices[a.name],
+            required:requirements[a.name],prereqs:prereqs[a.name],providers:mapProviders(a)})).filter(a=>Array.isArray(a.prereqs));
+        const nf=info.nf.map(a=>({...a,providers:mapProviders(a)}));
+        const moneySources=await getPlayerMoneySources(ns);
+        // Same net liquidation budget as faction-manager. Other strategic
+        // reservations (Daedalus, ordinary install) already gate this path.
+        const budget=Math.max(0,player.money+(info.stockAllowed!==false&&Number.isFinite(stocksValue)?stocksValue:0));
+        let telemetry=null;
+        try{telemetry=JSON.parse(ns.read(TELEMETRY));}catch{}
+        const sample=measureInstallIncome(installIncomeSample,{time:now,reset:resetInfo.lastAugReset,
+            budget,reps,moneySources:moneySources?.sinceInstall,telemetry});
+        installIncomeSample=sample.sample;
+        if(!sample.rates)return wait("collecting passive income and reputation sample");
+        const market=estimateMarket(telemetry,now,resetInfo.lastAugReset);
+        const raids=raidChoices({player,marketFloors:market.floors,repMultiplier:bitNodeMults?.InfiltrationRep,
+            moneyMultiplier:bitNodeMults?.InfiltrationMoney,stayInCity:work?.type==="COMPANY",rejected:rejectedInstallCompanies,now});
+        const rejected=[...rejectedInstallCompanies.values()].filter(r=>r.until>now);
+        const queued={unique:fm.awaiting_install_count_ex_nf??0,total:(fm.awaiting_install_count_ex_nf??0)+(fm.awaiting_install_count_nf??0)};
+        const decision=planNextInstall({augs,nf,owned,thresholds,queued,multiplier:info.priceMultiplier,
+            priorities:info.priorities,nfReserve:Math.max(0,info.nfReserve??0),budget,reps,passive:sample.rates,allowRep,raids,marketFloors:market.floors});
+        ns.write('/Temp/infiltration-install-eta.txt',JSON.stringify({time:now,budget,reps,passive:sample.rates,thresholds,queued,
+            allowRep,market,rejected,decision}),"w");
+        if(decision.action==="ready")return wait("forecast batch already affordable; waiting for normal purchase planner");
+        if(decision.action==="wait")return wait(decision.reason??"passive income or market recovery is faster",
+            decision.reason==="no reachable worthwhile batch from joined factions"&&!rejected.length);
+        const records=decision.batch.records;
+        const aug=(decision.mode==="rep"?records.filter(a=>a.faction===decision.faction).sort((a,b)=>b.required-a.required)[0]:records[0]);
+        return {goal:{action:decision.mode,aug:aug.name,faction:decision.faction??aug.faction,need:decision.deficit,
+            price:decision.batch.price,workTypes:workTypes[decision.faction]??[],eta:true,batch:records.map(a=>a.name),
+            raid:{city:decision.plan.city,company:decision.plan.target.name,reward:decision.mode}},
+            plan:decision.plan,reason:"ETA-selected raid",decision};
+    }
+
+    async function tryPriorityInfiltration(ns, player, stocksValue=0) {
         const now=Date.now();
         let goal=null, plan=null, work=null;
         const status=(reason,detail={})=>{
@@ -1639,6 +1738,16 @@ export async function main(ns) {
             a!=="NeuroFlux Governor"&&!owned.includes(a)&&allJoined.includes(a));
         const skip=options['skip-factions'].map(f=>String(f).replaceAll('_',' '));
         if(owned.includes(NMI)&&!installedAugmentations.includes(NMI))goal={action:"install",aug:NMI};
+        else if(nmiInstalled && options['infiltration-mode']==='adaptive' && !options['infiltration-curated-only']) {
+            const eta=await nextInstallInfiltrationGoal(ns,player,stocksValue,owned,providers,dict);
+            goal=eta.goal;
+            plan=eta.plan??null;
+            priorityCashFallback=!!eta.allowCashFallback;
+            if(goal.action==="wait"){
+                priorityGoal=goal; ns.write(AUG_RESERVE,"","w");
+                return status(eta.reason,{cashFallback:priorityCashFallback});
+            }
+        }
         else if(names.length) {
             const prices=await dict('getAugmentationPrice',names), requirements=await dict('getAugmentationRepReq',names),
                 prereqs=await dict('getAugmentationPrereq',names), reps=await dict('getFactionRep',player.factions),
@@ -1718,7 +1827,7 @@ export async function main(ns) {
         const running=await getRunningScripts(ns);
         const inDivision=(7 in unlockedSFs)?await getNsDataThroughFile(ns,'ns.bladeburner.inBladeburner()'):false;
         const worker=running.find(isManagedFactionWorker);
-        if(worker?.args.includes("--crime-focus") && goal.aug!==NMI) {
+        if(worker?.args.includes("--crime-focus") && goal.aug!==NMI && !(goal.eta&&goal.action==="money")) {
             // Keep the reputation goal for diagnostics, while letting adaptive
             // cash raids run opportunistically without replacing gang crime.
             priorityCashFallback=true;
@@ -1739,7 +1848,7 @@ export async function main(ns) {
         let telemetry=null;
         try{telemetry=JSON.parse(ns.read(TELEMETRY));}catch{}
         const market=estimateMarket(telemetry,now,resetInfo.lastAugReset);
-        plan=chooseRaid({player,goal,marketFloors:market.floors,repMultiplier:bitNodeMults?.InfiltrationRep,
+        plan=plan??chooseRaid({player,goal,marketFloors:market.floors,repMultiplier:bitNodeMults?.InfiltrationRep,
             moneyMultiplier:bitNodeMults?.InfiltrationMoney,stayInCity:work?.type==="COMPANY"});
         ns.write('/Temp/infiltration-priority.txt',JSON.stringify({time:now,goal,plan}),"w");
         if(!plan)return status("no suitable raid at current stats or market demand",{market,multipliers:{rep:bitNodeMults?.InfiltrationRep,money:bitNodeMults?.InfiltrationMoney}});
@@ -1820,10 +1929,11 @@ export async function main(ns) {
             const args=['--bootstrap','--priority','--start','--reward',goal.action==='rep'?'rep':'money',
                 '--company',plan.target.name,'--runs',1,'--min-demand',minDemand,'--wait',75];
             if(goal.action==='rep')args.push('--faction',goal.faction,'--min-rep',Math.max(1,Math.floor(Math.min(goal.need,plan.expected*.5))));
-            else args.push('--min-cash',Math.max(1,Math.floor(Math.min(goal.price-player.money,plan.expected*.5))));
+            else args.push('--min-cash',Math.max(1,Math.floor(Math.min(goal.eta?goal.need:goal.price-player.money,plan.expected*.5))));
             const pid=launchScriptHelper(ns,file,args,false);
             if(!pid)return status("infiltration worker launch returned zero");
             seedInfilPid=pid;adopted=true;
+            if(goal.eta)adaptiveRaidIntent={...goal.raid,faction:goal.faction};
             if(goal.aug===NMI){nmiRaidPid=pid;preserveCampaign=true;}
             ns.write(LEASE,JSON.stringify({pid,until:Date.now()+120000}),"w");
             status('raid launched',{pid});
@@ -1860,7 +1970,8 @@ export async function main(ns) {
         let telemetry=null;
         try {telemetry=JSON.parse(ns.read(TELEMETRY));}catch {}
         const market=estimateMarket(telemetry,now,resetInfo.lastAugReset);
-        const targets=adaptiveCandidates({city:player.city,skills:player.skills,multiplier:mult,maxFloors:15});
+        const targets=adaptiveCandidates({city:player.city,skills:player.skills,multiplier:mult,maxFloors:15})
+            .filter(t=>!companyRejected(rejectedInstallCompanies,player.city,t.name,"money",now));
         const plan=chooseAdaptivePlan({targets,marketFloors:market.floors,currentWork:null,
             incomeRate:measured.rate,idleSeconds:45});
         ns.write('/Temp/infiltration-adaptive.txt',JSON.stringify({time:now,rate:measured.rate,market,plan}),"w");
@@ -1893,6 +2004,7 @@ export async function main(ns) {
             const pid=launchScriptHelper(ns,file,args,false);
             if (!pid) return false;
             seedInfilPid=pid; adopted=true;
+            adaptiveRaidIntent={city:player.city,company:plan.target.name,reward:"money"};
             // Transfer lease to the actual worker. If Autopilot is killed while
             // the worker finishes, daemon still observes the worker's ownership.
             ns.write(LEASE,JSON.stringify({pid,until:Date.now()+120000}),"w");
@@ -1998,16 +2110,9 @@ export async function main(ns) {
         playerInstalledAugCount = facman.installed_count; // Augmentations bought *and installed* by the player (used for Daedalus requirement)
         // If we're in BN9 (where hacknet is most important) and we're still on our first reset (where we have an upgraded hacknet node), resist installing
         const inFirstBn9Aug = resetInfo.currentNode == 9 && Math.abs(resetInfo.lastNodeReset - resetInfo.lastAugReset) < 1000;
-        // Reduce the augmentations required to reset over time, except in cetain situations. This is because in most situations,
-        // pefoming an ascention in a slow-going BN will let us lock in bonuses that will speed up overall pogression.
-        let reducedAugReq = Math.floor(options['reduced-aug-requirement-per-hour'] * getTimeInAug() / 3.6E6);
-        // In our first BN9 augmentation and in BN8, use this mechanic to actually *increase* aug count requirements.
-        if (inFirstBn9Aug || resetInfo.currentNode == 8) // In BN8, no reset bonuses are possible, and we'd lose our stock progress
-            reducedAugReq = -2; // In our first BN9 augmentation, delay resetting as we'd lose our boosted hacknet server
-        // Collect additional information about how many augmentations we need before it's worth resetting, based on the current configuration
-        const sf11Level = dictOwnedSourceFiles[11] ?? 0; // SF11 makes augs scale cheaper, so for each level, require +1 augs
-        const augsNeeded = Math.max(1, options['install-at-aug-count'] + sf11Level - reducedAugReq);
-        const augsNeededInclNf = Math.max(1, options['install-at-aug-plus-nf-count'] + sf11Level - reducedAugReq);
+        const thresholds=installThresholds(options,{node:resetInfo.currentNode,firstBN9:inFirstBn9Aug,
+            ageMs:getTimeInAug(),sf11Level:dictOwnedSourceFiles[11]??0,playerInGang});
+        const augsNeeded=thresholds.unique, augsNeededInclNf=thresholds.total;
         // Get a count of pending augmentations (augs we plan to buy, plus any we've bought but not yet installed)
         const pendingAugCount = facman.affordable_count_ex_nf + facman.awaiting_install_count_ex_nf; // Excludes neuroflux levels
         const pendingNfCount = facman.affordable_count_nf + facman.awaiting_install_count_nf; // Only neuroflux levels
@@ -2042,7 +2147,7 @@ export async function main(ns) {
         // For example, in BN8, we get a big cash influx on each reset and can buy reputation immediately, so it's worth
         //     doing an few immediate installs to purchase upgrades, then reset for more free cash.
         // When in a gang, require a more augs and don't countdown as quickly, since each reset reduces gang member ascention multipliers
-        const quickInstallThreshold = playerInGang ? 6 : 4;
+        const quickInstallThreshold = thresholds.quick;
         if (!inFirstBn9Aug && (
             (getTimeInAug() < 20 * 60 * 1000 && pendingAugInclNfCount >= quickInstallThreshold) ||
             // Heuristic: In BN8, reinstall repeatedly for the first 10 minutes to purchase every little thing we can with our flat 10B casino winnings
