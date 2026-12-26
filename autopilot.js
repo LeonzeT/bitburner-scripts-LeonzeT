@@ -1,6 +1,7 @@
 import { NMI, PRIORITY_AUGS, AUG_RESERVE, managedMode, chooseAugGoal, extraAugTargets, chooseRaid, isManagedFactionWorker, inactiveBladeburner, safeBackgroundWork, readAugReserve, selectFactionWorkType, extendNmiPriority } from "./Infil/reputation-policy.js";
 import { installThresholds, readyToInstall, validInstallSnapshot, measureInstallIncome, raidChoices, planNextInstall, raidCompanyKey, markRejectedCompany, companyRejected, companySpecificRaidFailure, gameplayRaidFailure, forecastTraining } from './Infil/install-eta-policy.js';
 import { candidates as adaptiveCandidates, chooseAdaptivePlan, estimateMarket, sampleIncome } from './Infil/adaptive-policy.js';
+import { backgroundFaction, backgroundRecord, beginRaidBackground, bindRaidBackground, clearRaidBackground } from "./Infil/background-work.js";
 import { LEASE, TELEMETRY, readLease, releaseLease, incompatibleController, classifyRaidBlockers } from './Infil/ui-lease.js';
 import { chooseBootstrapTarget, bootstrapAllowed, uiConflict, raidSafety, sampleRaidTraining } from './Infil/bootstrap-policy.js';
 import { profile as corpProfile, funding as planFunding, trend as corpTrend, opportunity as corpOpportunity } from '/corp/economics.js';
@@ -300,6 +301,8 @@ export async function main(ns) {
         if (seedInfilPid) {
             if (ns.isRunning(seedInfilPid)) return true;
             if (managedMode(options["infiltration-mode"])) {
+                if(backgroundRecord(ns))await clearRaidBackground(ns,{reset:resetInfo.lastAugReset,query:getNsDataThroughFile,
+                    freeRam:()=>getFreeHomeRam(),requiredRam:helperRam,log:msg=>log(ns,msg,true)});
                 releaseLease(ns,seedInfilPid);
                 // Give the normal AP loop a turn between raids; this also
                 // allows a long priority pursuit's ordinary reset hold to expire.
@@ -362,6 +365,10 @@ export async function main(ns) {
             seedInfilPid = 0;
             seedRetry = 0;
         }
+        // Also resolve any short-lived work claim from an interrupted AP
+        // once its owning worker has exited. No record means no action.
+        if(backgroundRecord(ns))await clearRaidBackground(ns,{reset:resetInfo.lastAugReset,query:getNsDataThroughFile,
+            freeRam:()=>getFreeHomeRam(),requiredRam:helperRam,log:msg=>log(ns,msg,true)});
         const player = await getPlayerInfo(ns);
         await updateCachedData(ns);
         let stocksValue = 0;
@@ -1715,7 +1722,7 @@ export async function main(ns) {
         const records=decision.batch.records;
         const aug=(decision.mode==="rep"?records.filter(a=>a.faction===decision.faction).sort((a,b)=>b.required-a.required)[0]:records[0]);
         return {goal:{action:decision.mode,aug:aug.name,faction:decision.faction??aug.faction,need:decision.deficit,
-            price:decision.batch.price,workTypes:workTypes[decision.faction]??[],eta:true,batch:records.map(a=>a.name),
+            price:decision.batch.price,workTypes:workTypes[decision.faction]??[],background:backgroundFaction(decision,reps,workTypes),eta:true,batch:records.map(a=>a.name),
             raid:{city:decision.plan.city,company:decision.plan.target.name,reward:decision.mode}},
             plan:decision.plan,reason:"ETA-selected raid",decision};
     }
@@ -1948,6 +1955,15 @@ export async function main(ns) {
                 if(!await getNsDataThroughFile(ns,'ns.singularity.travelToCity(ns.args[0])','/Temp/infil-priority-travel.txt',[plan.city]))return status('travel API returned false');
             }
             if(getFreeHomeRam()<ram)return status("insufficient free RAM after lease",{ram,free:getFreeHomeRam()});
+            if(installedAugmentations.includes(NMI)&&recheck===null&&(!inDivision||installedAugmentations.includes("The Blade's Simulacrum"))){
+                try{await beginRaidBackground(ns,{player,goal,city:plan.city,reset:resetInfo.lastAugReset,duration:plan.target.duration,
+                    noCrime:worker?.args.includes("--no-crime")||worker?.args.includes("--no-focus"),
+                    noGym:worker?.args.includes("--no-studying"),crimePriority:worker?.args.includes("--crime-focus"),
+                    freeRam:()=>getFreeHomeRam(),requiredRam:helperRam,query:getNsDataThroughFile,
+                    chooseWorkType:selectFactionWorkType,hasSF15:(unlockedSFs[15]??0)>=3,log:msg=>log(ns,msg,true)});}
+                catch(err){log_once(ns,"INFO: Could not start optional raid background work: "+String(err).split("\n")[0]);}
+            }
+            if(getFreeHomeRam()<ram)return status("insufficient free RAM after background work",{ram,free:getFreeHomeRam()});
             const minDemand=Math.max(.35,plan.target.optimal.minimumActualDemand-.03);
             const args=['--bootstrap','--priority','--start','--reward',goal.action==='rep'?'rep':'money',
                 '--company',plan.target.name,'--runs',1,'--min-demand',minDemand,'--wait',75,
@@ -1957,14 +1973,19 @@ export async function main(ns) {
             const pid=launchScriptHelper(ns,file,args,false);
             if(!pid)return status("infiltration worker launch returned zero");
             seedInfilPid=pid;adopted=true;
+            bindRaidBackground(ns,pid,resetInfo.lastAugReset);
             adaptiveRaidIntent={city:plan.city,company:plan.target.name,reward:goal.action==="rep"?"rep":"money",faction:goal.faction};
             if(goal.aug===NMI){nmiRaidPid=pid;preserveCampaign=true;}
             ns.write(LEASE,JSON.stringify({pid,until:Date.now()+120000}),"w");
-            status('raid launched',{pid});
+            status('raid launched',{pid,background:backgroundRecord(ns)?.choice??null});
             log(ns,'INFO: Infiltrating '+plan.target.name+' for '+goal.aug+' via '+goal.faction+' ('+goal.action+').',true);
             return true;
         }finally{
-            if(!adopted&&!preserveCampaign)releaseLease(ns,ns.pid);
+            if(!adopted&&!preserveCampaign){
+                if(backgroundRecord(ns))await clearRaidBackground(ns,{reset:resetInfo.lastAugReset,query:getNsDataThroughFile,
+                    freeRam:()=>getFreeHomeRam(),requiredRam:helperRam,ownerOnly:true,log:msg=>log(ns,msg,true)});
+                releaseLease(ns,ns.pid);
+            }
             // Normal non-UI controllers still get a pass between raids.
             lastScriptsCheck=0;
         }
@@ -2023,6 +2044,16 @@ export async function main(ns) {
             if (getFreeHomeRam()<helperRam(ns,'singularity.getCurrentWork')) return false;
             const recheck=await getNsDataThroughFile(ns,'ns.singularity.getCurrentWork()','/Temp/infil-adaptive-work.txt');
             if (!safeBackgroundWork(recheck,false,true) || getFreeHomeRam()<ram) return false;
+            const worker=running.find(isManagedFactionWorker);
+            if(recheck===null&&(!inDivision||installedAugmentations.includes("The Blade's Simulacrum"))){
+                try{await beginRaidBackground(ns,{player,goal:null,city:player.city,reset:resetInfo.lastAugReset,duration:plan.target.duration,
+                    noCrime:worker?.args.includes("--no-crime")||worker?.args.includes("--no-focus"),
+                    noGym:worker?.args.includes("--no-studying"),crimePriority:worker?.args.includes("--crime-focus"),
+                    freeRam:()=>getFreeHomeRam(),requiredRam:helperRam,query:getNsDataThroughFile,
+                    chooseWorkType:selectFactionWorkType,hasSF15:(unlockedSFs[15]??0)>=3,log:msg=>log(ns,msg,true)});}
+                catch(err){log_once(ns,"INFO: Could not start optional raid background work: "+String(err).split("\n")[0]);}
+            }
+            if(getFreeHomeRam()<ram)return false;
             const minCash=Math.max(1e6,Math.ceil(measured.rate*.2*plan.target.duration));
             const minDemand=Math.max(.5,plan.target.optimal.minimumActualDemand-.02);
             const args=['--bootstrap','--priority','--start','--reward','money','--company',plan.target.name,
@@ -2031,6 +2062,7 @@ export async function main(ns) {
             const pid=launchScriptHelper(ns,file,args,false);
             if (!pid) return false;
             seedInfilPid=pid; adopted=true;
+            bindRaidBackground(ns,pid,resetInfo.lastAugReset);
             adaptiveRaidIntent={city:player.city,company:plan.target.name,reward:"money"};
             // Transfer lease to the actual worker. If Autopilot is killed while
             // the worker finishes, daemon still observes the worker's ownership.
@@ -2038,7 +2070,11 @@ export async function main(ns) {
             log(ns,'INFO: Idle infiltration at '+plan.target.name+' for estimated '+formatMoney(plan.expected)+'.',true);
             return true;
         } finally {
-            if (!adopted) releaseLease(ns,ns.pid);
+            if (!adopted) {
+                if(backgroundRecord(ns))await clearRaidBackground(ns,{reset:resetInfo.lastAugReset,query:getNsDataThroughFile,
+                    freeRam:()=>getFreeHomeRam(),requiredRam:helperRam,ownerOnly:true,log:msg=>log(ns,msg,true)});
+                releaseLease(ns,ns.pid);
+            }
         }
     }
 

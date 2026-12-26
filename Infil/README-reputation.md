@@ -268,3 +268,32 @@ productive existing training if the estimated resource completion is
 materially faster, but does not force an unmeasured gym loop or replace
 manual work. Unsafe company diagnostics include the required aggregate
 stats and HP. These are conservative forecasts, not guaranteed times.
+
+## Post-NMI background work
+A managed raid previously preserved an existing crime/faction action but did
+not start one if the player was idle. The scheduler now fills only confirmed
+idle time after NMI and after obtaining its UI lease. It prefers a useful,
+joined, unfinished faction in the selected install batch, then compares
+faction work types: prefer combat/field XP when the reputation rate stays at
+least 75% of peak. Formulas.exe gives actual rates; otherwise v3.0.2 relative
+reputation formulas and current skill multipliers provide an approximation.
+
+If no useful rep target can be worked, short crimes are ranked by expected
+weighted combat/charisma XP per second, including the game's 25% experience
+on failure and actual crime chance, not hardcoded homicide spam. The crime
+limit is 10 seconds or half the planned raid duration. If Formulas.exe is
+available and local gym training would yield at least 20% more weighted XP,
+a short gym job may be selected instead, within 0.1% of unreserved liquid
+cash ($1M maximum). No travel for gym work independently of the raid and no
+gym cost if rate/cost data is unavailable. Existing WFF no-crime/no-studying
+and crime-priority choices and active Bladeburner protection are respected.
+
+All such jobs start unfocused. A short-lived record binds the exact work
+signature and AP/raid worker PIDs, and is cleaned up when the worker exits
+successfully or fails, before ordinary faction automation resumes. A
+failed launch also cleans up its own job. Initial pre-NMI behavior and
+existing/manual background activities are not replaced. Exact-match and
+cycle-count checks avoid stopping a possibly manually restarted action;
+a stale or pre-reset claim may not authorize a later stop. No unconditional
+idle-crime fallback was reintroduced to work-for-factions.js. See
+/Temp/infiltration-background.txt while a raid-owned job is active.

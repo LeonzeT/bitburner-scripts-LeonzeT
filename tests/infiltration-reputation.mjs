@@ -1,3 +1,4 @@
+import { BACKGROUND,backgroundFaction,backgroundRecord,beginRaidBackground,bindRaidBackground,clearRaidBackground } from "../Infil/background-work.js";
 import { raidSafety,sampleRaidTraining } from "../Infil/bootstrap-policy.js";
 import { installThresholds,readyToInstall,validInstallSnapshot,measureInstallIncome,raidChoices,planNextInstall,raidCompanyKey,markRejectedCompany,companyRejected,companySpecificRaidFailure,gameplayRaidFailure,forecastTraining } from "../Infil/install-eta-policy.js";
 import assert from "node:assert/strict";
@@ -53,15 +54,15 @@ function fixture({work={type:"CRIME",crimeType:"Homicide"},factionRep=1874,owned
         infiltration_eta:{version:1,time:now,reset:0,priceMultiplier:1.9,augs:[{name:"BitWire",providers:["CyberSec"]}],
             priorities:[],factions:{CyberSec:{donationRate:0}},nf:[],...etaSnapshot}
     }));
-    const ns={pid:1,read:k=>disk.get(k)||"",write:(k,v)=>disk.set(k,v),sleep:async n=>{now+=n;},getServerMaxRam:()=>1024,isRunning:n=>n===1||n===8&&alive||processes.some(p=>p.pid===n),getScriptName:()=>"autopilot.js"};
+    const ns={pid:1,fileExists:()=>false,read:k=>disk.get(k)||"",write:(k,v)=>disk.set(k,v),sleep:async n=>{now+=n;},getServerMaxRam:()=>1024,isRunning:n=>n===1||n===8&&alive||processes.some(p=>p.pid===n),getScriptName:()=>"autopilot.js"};
     const singularity={getOwnedAugmentations:()=>owned,getAugmentationsFromFaction:f=>base.providers[f],
         getAugmentationPrice:a=>a===NMI?price:base.prices[a],getAugmentationRepReq:a=>base.requirements[a],
         getAugmentationPrereq:a=>base.prereqs[a],getAugmentationStats:a=>({hacking:1.05}),getFactionRep:f=>f==="Tian Di Hui"?factionRep:f==="CyberSec"?cyberRep:base.reps[f],
         getFactionWorkTypes:f=>base.workTypes[f],getCurrentWork:()=>work,
-        workForFaction:(f,t,focus)=>{assert.equal(focus,false);actions.push(["background",f,t]);work={type:"FACTION",factionName:f,factionWorkType:t};return true;},purchaseAugmentation:(f,a)=>{
+        getCrimeStats:c=>({time:c==="Homicide"?3000:2000,strength_exp:c==="Homicide"?8:1,defense_exp:c==="Homicide"?8:1,money:1e3}),getCrimeChance:()=>.5,commitCrime:(c,focus)=>{assert.equal(focus,false);actions.push(["crime-background",c]);work={type:"CRIME",crimeType:c,cyclesWorked:0};return 3000;},stopAction:()=>{actions.push(["stop-background"]);work=null;return true;},workForFaction:(f,t,focus)=>{assert.equal(focus,false);actions.push(["background",f,t]);work={type:"FACTION",factionName:f,factionWorkType:t};return true;},purchaseAugmentation:(f,a)=>{
             actions.push(["purchase",f,a]);if(factionRep>=75000&&money>=price){owned.push(a);return true;}return false;},
         travelToCity:city=>{actions.push(["travel",city]);if(travel)p.city=city;return travel}};
-    const ctx={ns,player:p,NMI,chooseAugGoal,extraAugTargets,chooseRaid,estimateMarket,safeBackgroundWork,isManagedFactionWorker,inactiveBladeburner,
+    const ctx={backgroundFaction,backgroundRecord,beginRaidBackground,bindRaidBackground,clearRaidBackground,ns,player:p,NMI,chooseAugGoal,extraAugTargets,chooseRaid,estimateMarket,safeBackgroundWork,isManagedFactionWorker,inactiveBladeburner,
         AUG_RESERVE,LEASE,TELEMETRY,readLease,releaseLease,incompatibleController,classifyRaidBlockers,installThresholds,readyToInstall,validInstallSnapshot,measureInstallIncome,raidChoices,planNextInstall,raidCompanyKey,markRejectedCompany,companyRejected,companySpecificRaidFailure,gameplayRaidFailure,forecastTraining,raidSafety,sampleRaidTraining,Date:{now:()=>now},managedMode,selectFactionWorkType,extendNmiPriority,
         options:{"infiltration-mode":mode,"infiltration-curated-only":curatedOnly,"infiltration-priority-augs":PRIORITY_AUGS,"skip-factions":[],"install-at-aug-count":1,"install-at-aug-plus-nf-count":1,"install-for-augs":[]},
         ranCasino:true,playerInGang:false,rushGang:crimeFocus,dictOwnedSourceFiles:{},resetInfo:{currentNode:node,lastAugReset:0},unlockedSFs:{4:3,7:1},reservingMoneyForDaedalus:false,
@@ -91,10 +92,10 @@ function fixture({work={type:"CRIME",crimeType:"Homicide"},factionRep=1874,owned
     api=new Function(...Object.keys(ctx),code)(...Object.values(ctx));
     return {...api,ns,disk,actions,get normalPasses(){return normalPasses},
         advance:()=>{now+=10000;alive=false;releaseLease(ns,8);},
-        finish:({success=true,elapsed=45000,demand=1,floors=15,repGain=4491,error="failure"}={})=>{
+        finish:({success=true,elapsed=45000,demand=1,floors=15,repGain=4491,error="failure",reward="rep",faction="Tian Di Hui",cash=1000000}={})=>{
             now+=elapsed;alive=false;
             if(success)factionRep+=repGain;
-            disk.set(TELEMETRY,JSON.stringify({pid:8,completed:success?1:0,error:success?null:error,reward:"rep",faction:"Tian Di Hui",rep:repGain,demand,floors,start:now-elapsed,ended:now}));
+            disk.set(TELEMETRY,JSON.stringify({pid:8,completed:success?1:0,error:success?null:error,reward,faction,cash,rep:repGain,demand,floors,start:now-elapsed,ended:now}));
         },
         tick:(n)=>now+=n, setWork:w=>work=w,finishTransient:()=>{processes=processes.filter(p=>p.pid!==7)},get worker(){return processes}};
 }
@@ -166,6 +167,26 @@ etaCash.tick(11000);
 assert.equal(await etaCash.api(),true,"money raid should advance real cash bottleneck despite gang-rush crime");
 assert.equal(etaCash.actions.find(a=>a[0]==="launch")[2].includes("money"),true);
 assert.equal(JSON.parse(etaCash.disk.get("/Temp/infiltration-install-eta.txt")).decision.action,"money");
+// Production controller integration: an idle post-NMI rep raid starts
+// useful background faction work, then stops only that owned temporary job.
+const idleRep=fixture({mode:"adaptive",curatedOnly:false,owned:[NMI],installed:[NMI],etaSnapshot:{},work:null});
+assert.equal(await idleRep.api(),false);idleRep.tick(11000);assert.equal(await idleRep.api(),true);
+assert.ok(idleRep.actions.some(a=>a[0]==="background"&&a[1]==="CyberSec"));
+let idleClaim=JSON.parse(idleRep.disk.get(BACKGROUND));assert.equal(idleClaim.worker,8);assert.equal(idleClaim.work.type,"FACTION");
+idleRep.finish({faction:"CyberSec"});await idleRep.loop();
+assert.ok(idleRep.actions.some(a=>a[0]==="stop-background"));assert.equal(idleRep.disk.get(BACKGROUND),"");
+const idleCash=fixture({mode:"adaptive",curatedOnly:false,owned:[NMI],installed:[NMI],etaSnapshot:{},money:1e6,cyberRep:1500,crimeFocus:true,work:null});
+assert.equal(await idleCash.api(),false);idleCash.tick(11000);assert.equal(await idleCash.api(),true);
+assert.ok(idleCash.actions.some(a=>a[0]==="crime-background"&&a[1]==="Homicide"));
+idleCash.finish({success:false,error:"Missed guard distraction window",reward:"money"});await idleCash.loop();
+assert.ok(idleCash.actions.some(a=>a[0]==="stop-background"));assert.equal(idleCash.disk.get(BACKGROUND),"");
+const unchangedWork=fixture({mode:"adaptive",curatedOnly:false,owned:[NMI],installed:[NMI],etaSnapshot:{},work:{type:"CRIME",crimeType:"Mug"}});
+await unchangedWork.api();unchangedWork.tick(11000);assert.equal(await unchangedWork.api(),true);
+assert.ok(!unchangedWork.disk.get(BACKGROUND));unchangedWork.finish({faction:"CyberSec"});await unchangedWork.loop();
+assert.ok(!unchangedWork.actions.some(a=>a[0]==="stop-background"));
+const failedLaunch=fixture({mode:"adaptive",curatedOnly:false,owned:[NMI],installed:[NMI],etaSnapshot:{},work:null,launch:false});
+await failedLaunch.api();failedLaunch.tick(11000);assert.equal(await failedLaunch.api(),false);
+assert.ok(failedLaunch.actions.some(a=>a[0]==="stop-background"));assert.equal(failedLaunch.disk.get(BACKGROUND),"");
 const etaReady=fixture({mode:"adaptive",curatedOnly:false,owned:[NMI],installed:[NMI],etaSnapshot:{},cyberRep:1500});
 const readyFm=JSON.parse(etaReady.disk.get("/Temp/affordable-augs.txt"));readyFm.affordable_augs=["BitWire"];readyFm.affordable_count_ex_nf=1;
 etaReady.disk.set("/Temp/affordable-augs.txt",JSON.stringify(readyFm));

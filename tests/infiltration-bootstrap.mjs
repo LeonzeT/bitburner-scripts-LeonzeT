@@ -45,7 +45,7 @@ function boot({mode="bootstrap",money=1000,city="Sector-12",sf=false,free=32,wor
         singularity:{getCurrentWork:()=>work,getCrimeChance:()=>.5,
             commitCrime:(crime,focus)=>{events.push(["crime",crime,focus]);work={type:"CRIME",crimeType:crime};return 2000},
             stopAction:()=>events.push("stop")}};
-    const ctx={ns,player:p,events,options:{"infiltration-mode":mode,"disable-casino":disabled},unlockedSFs:sf?{4:3}:{},
+    const ctx={backgroundRecord:()=>null,backgroundFaction:()=>null,beginRaidBackground:()=>null,bindRaidBackground:()=>{},clearRaidBackground:()=>false,selectFactionWorkType:()=>null,ns,player:p,events,options:{"infiltration-mode":mode,"disable-casino":disabled},unlockedSFs:sf?{4:3}:{},
         resetInfo:{currentNode:node},installedAugmentations:[],reservedPurchase,reservingMoneyForDaedalus:false,
         bitNodeMults:{InfiltrationMoney:mult,CrimeMoney:1},
         chooseBootstrapTarget, bootstrapAllowed, uiConflict,managedMode,readAugReserve,

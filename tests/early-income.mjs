@@ -17,7 +17,7 @@ function boot({money=1000,city='Sector-12',sf=true,free=32,work=null,earned=0,di
         singularity:{getCurrentWork:()=>work,getCrimeChance:n=>chances[['Shoplift','Mug','Deal Drugs','Homicide'].indexOf(n)],
         commitCrime:(crime,focus)=>{assert.equal(focus,false);events.push(crime);work={type:'CRIME',crimeType:crime};return 2000},
         stopAction:()=>{events.push('stop');work=null}}};
-    const ctx={ns,player,events,managedMode,readAugReserve,options:{'disable-casino':disabled},unlockedSFs:sf?{4:3}:{},resetInfo:{currentNode:2},
+    const ctx={backgroundRecord:()=>null,backgroundFaction:()=>null,beginRaidBackground:()=>null,bindRaidBackground:()=>{},clearRaidBackground:()=>false,selectFactionWorkType:()=>null,ns,player,events,managedMode,readAugReserve,options:{'disable-casino':disabled},unlockedSFs:sf?{4:3}:{},resetInfo:{currentNode:2},
         installedAugmentations:[],reservedPurchase:0,reservingMoneyForDaedalus:false,bitNodeMults:{CrimeMoney:1},
         getPlayerInfo:()=>player,getStocksValue:()=>0,getTimeInAug:()=>1000,getTimeInBitnode:()=>1000,
         getPlayerMoneySources:()=>({sinceInstall:{casino:earned}}),getFreeHomeRam:()=>free,
