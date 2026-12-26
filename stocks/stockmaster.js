@@ -214,7 +214,7 @@ export async function main(ns) {
                 // If we haven't detected the market cycle (or haven't detected it reliably), assume it might be quite soon and restrict bets to those that can turn a profit in the very-near term.
                 const estTick = Math.max(detectedCycleTick, marketCycleLength - (!marketCycleDetected ? 10 : inversionAgreementThreshold <= 8 ? 20 : inversionAgreementThreshold <= 10 ? 30 : marketCycleLength));
                 // Post-4S: sort by pure absReturn (highest ER first). Pre-4S: spread-coverage-time first to break even quickly under uncertainty.
-                for (const stk of allStocks.sort(purchaseOrder)) {
+                for (const stk of allStocks.sort(purchaseOrder(pre4s))) {
                     if (cash <= 0) break;
                     if (stk.blackoutWindow() >= marketCycleLength - estTick) continue;
                     if (pre4s && (Math.max(pre4sMinHoldTime, pre4sMinBlackoutWindow) >= marketCycleLength - estTick)) continue;
@@ -267,7 +267,7 @@ function getTimeInBitnode() { return Date.now() - resetInfo.lastNodeReset; }
 /* A sorting function to put stocks in the order we should prioritize investing in them.
  * Pre-4S: spread-coverage-time first (uncertain probabilities mean we want positions that break even fastest).
  * Post-4S: pure expected return (exact signals from API; spread is handled by estEndOfCycleValue check). */
-let purchaseOrder = (a, b) => pre4s
+const purchaseOrder = pre4s => (a, b) => pre4s
     ? ((Math.ceil(a.timeToCoverTheSpread()) - Math.ceil(b.timeToCoverTheSpread())) || (b.absReturn() - a.absReturn()))
     : (b.absReturn() - a.absReturn());
 
@@ -326,10 +326,10 @@ async function refresh(ns, has4s, allStocks, myStocks) {
     if (ticked) {
         if (Date.now() - lastTick < expectedTickTime - sleepInterval) {
             if (Date.now() - lastTick < catchUpTickTime - sleepInterval) {
-                let changedPrices = allStocks.filter(stk => stk.ask_price != dictAskPrices[stk.sym]);
+                let changedPrices = allStocks.filter(stk => stk.ask_price != allStockData[stk.sym].ask);
                 log(ns, `WARNING: Detected a stock market tick after only ${formatDuration(Date.now() - lastTick)}, but expected ~${formatDuration(expectedTickTime)}. ` +
                     (changedPrices.length >= 33 ? '(All stocks updated)' : `The following ${changedPrices.length} stock prices changed: ${changedPrices.map(stk =>
-                        `${stk.sym} ${formatMoney(stk.ask_price)} -> ${formatMoney(dictAskPrices[stk.sym])}`).join(", ")}`), false, 'warning');
+                        `${stk.sym} ${formatMoney(stk.ask_price)} -> ${formatMoney(allStockData[stk.sym].ask)}`).join(", ")}`), false, 'warning');
             } else
                 log(ns, `INFO: Detected a rapid stock market tick (${formatDuration(Date.now() - lastTick)}), likely to make up for lag / offline time.`)
         }
@@ -438,7 +438,7 @@ async function updateForecast(ns, allStocks, has4s) {
     // Print a summary of stocks as of this most recent tick (if enabled)
     if (prepSummary) {
         summary += `Market day ${detectedCycleTick + 1}${marketCycleDetected ? '' : '?'} of ${marketCycleLength} (${marketCycleDetected ? (100 * inversionAgreementThreshold / 19).toPrecision(2) : '0'}% certain) ` +
-            `Current Stock Summary and Pre-4S Forecasts (by best payoff-time):\n` + allStocks.sort(purchaseOrder).map(s => s.debugLog).join("\n")
+            `Current Stock Summary and Pre-4S Forecasts (by best payoff-time):\n` + allStocks.sort(purchaseOrder(!has4s)).map(s => s.debugLog).join("\n")
         if (showMarketSummary) await updateForecastFile(ns, summary); else log(ns, summary);
     }
     // Write out a file of stock probabilities so that other scripts can make use of this (e.g. hack orchestrator can manipulate the stock market)

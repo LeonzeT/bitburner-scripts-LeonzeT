@@ -153,3 +153,33 @@ assert.equal(actual[0].ECP.ask,101);
 assert.equal(actual[1],123);
 assert.deepEqual(spawned,[3.6,3.6,3.6,3.6,2.1]);
 console.log('Generated stock scripts executed within 4.55 GB');
+
+// Drive stockmaster.main through two rapid ticks and a 4S upgrade. Keep trades simulated.
+const trader = new vm.SourceTextModule(read('stocks/stockmaster.js')+'\nexport {purchaseOrder}');
+let day=0;
+const warnings=[], published=[];
+const fakeHelpers={...helpers,instanceCount:async()=>1,getActiveSourceFiles:async()=>({8:2}),
+    getStockSymbols:async()=>['ECP','MGCP'],tryGetBitNodeMultipliers:async()=>({}),
+    getConfiguration:(_,schema)=>({...Object.fromEntries(schema),mock:true,'pre-4s-min-tick-history':1}),
+    getNsDataThroughFile:async(_,code,file,args)=>{
+        const market={hasTixApiAccess:()=>true,has4SDataTixApi:()=>day>=2,getMaxShares:()=>1000,
+            getAskPrice:()=>101+day,getBidPrice:()=>99+day,getVolatility:()=>0.03,getForecast:()=>0.6};
+        return vm.runInNewContext(code,{ns:{args,stock:market,getPlayer:()=>({money:10000}),getResetInfo:()=>({lastNodeReset:0})}});
+    }};
+const stub=new vm.SyntheticModule(Object.keys(fakeHelpers),function(){
+    for(const [key,value] of Object.entries(fakeHelpers))this.setExport(key,value);
+});
+await trader.link(()=>stub);
+await trader.evaluate();
+const end=Error('end of ticks');
+await assert.rejects(trader.namespace.main({...home,getScriptName:()=> 'stocks/stockmaster.js',
+    print:m=>{if(m.includes('unexpected error'))warnings.push(m)},toast:noop,
+    write:(f,v)=>{if(f.endsWith('stock-probabilities.txt'))published.push(JSON.parse(v))},
+    sleep:async()=>{if(++day>=3)throw end}}),e=>e===end);
+assert.deepEqual(warnings,[]);
+assert.equal(published.length,3);
+console.log('Stockmaster main completed pre-4S, rapid tick and 4S transition');
+const quick={timeToCoverTheSpread:()=>1,absReturn:()=>0.01};
+const high={timeToCoverTheSpread:()=>8,absReturn:()=>0.03};
+assert.equal([high,quick].sort(trader.namespace.purchaseOrder(true))[0],quick);
+assert.equal([quick,high].sort(trader.namespace.purchaseOrder(false))[0],high);
