@@ -30,7 +30,7 @@ export function chooseAugGoal({owned,installed,providers,priority,prices,require
         // planner. Don't hoard cash or farm rep for presently unaffordable extras.
         if(aug!==NMI && (money<price||need<=0))continue;
         return {action:need>0?"rep":money>=price?"buy":"money",aug,faction,price,need,
-            required:requirements[aug],rep:reps[faction]};
+            required:requirements[aug],rep:reps[faction],workTypes:workTypes[faction]||[]};
     }
     return null;
 }
@@ -48,12 +48,13 @@ export function extraAugTargets({names,stats,prices,requirements,prereqs,provide
             return {a,gap};
         }).filter(x=>x.gap>0&&Number.isFinite(x.gap)).sort((a,b)=>a.gap-b.gap||prices[a.a]-prices[b.a]).map(x=>x.a);
 }
-export function chooseRaid({player,goal,marketFloors,repMultiplier,moneyMultiplier}) {
+export function chooseRaid({player,goal,marketFloors,repMultiplier,moneyMultiplier,stayInCity=false}) {
     if(!goal||!["rep","money"].includes(goal.action))return null;
     const mode=goal.action==="rep"?"rep":"money";
     const multiplier=mode==="rep"?repMultiplier:moneyMultiplier;
     const choices=[];
     for(const city of Object.keys(CITY)){
+        if(stayInCity&&city!==player.city)continue;
         const travel=city===player.city?0:200000;
         if(travel && (player.money<1000000||player.money<travel))continue;
         // Prefer a conservative difficulty margin and keep each run bounded.
@@ -74,8 +75,19 @@ export function inactiveBladeburner(p, inDivision, skills) {
     return /(?:^|\/)bladeburner\.js$/i.test(p.filename)&&!(p.args||[]).length&&!inDivision&&
         ["strength","defense","dexterity","agility"].some(k=>skills?.[k]<100);
 }
-export function safeBackgroundWork(work,ownedWorker,installedNmi) {
+export function safeBackgroundWork(work,ownedWorker,installedNmi,priorityNmi=false) {
     if(work===null)return true;
-    return !!(ownedWorker && ["FACTION","CRIME","COMPANY"].includes(work?.type) ||
+    return !!(ownedWorker && (["FACTION","CRIME","COMPANY"].includes(work?.type) || priorityNmi&&work?.type==="CLASS") ||
         installedNmi && ["FACTION","CRIME","COMPANY"].includes(work?.type));
+}
+
+// Hacking is the natural choice for a hacking-heavy build, otherwise choose a
+// permitted mixed or combat work type. The raid dominates rep earnings; this
+// fallback deliberately avoids expensive best-work probing and focus changes.
+export function selectFactionWorkType(types,skills={}){
+    const choices=(types||[]).map(t=>String(t).toLowerCase()).filter(t=>["hacking","field","security"].includes(t));
+    const hack=Number(skills.hacking)||0;
+    const combat=["strength","defense","dexterity","agility"].reduce((s,k)=>s+(Number(skills[k])||0),0)/4;
+    const order=hack>=combat?["hacking","field","security"]:["security","field","hacking"];
+    return order.find(x=>choices.includes(x))||null;
 }

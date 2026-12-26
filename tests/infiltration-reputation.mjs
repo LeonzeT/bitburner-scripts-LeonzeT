@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { NMI,PRIORITY_AUGS,AUG_RESERVE,managedMode,readAugReserve,chooseAugGoal,extraAugTargets,chooseRaid,isManagedFactionWorker,inactiveBladeburner,safeBackgroundWork } from "../Infil/reputation-policy.js";
+import { NMI,PRIORITY_AUGS,AUG_RESERVE,managedMode,readAugReserve,chooseAugGoal,extraAugTargets,chooseRaid,isManagedFactionWorker,inactiveBladeburner,safeBackgroundWork,selectFactionWorkType } from "../Infil/reputation-policy.js";
 import { estimateMarket } from "../Infil/adaptive-policy.js";
 import { LEASE,TELEMETRY,readLease,releaseLease,incompatibleController } from "../Infil/ui-lease.js";
 import { previewRep,runSession } from "../Infil/direct-infil.js";
@@ -14,6 +14,8 @@ let goal=chooseAugGoal(base);
 assert.equal(goal.faction,"Tian Di Hui");assert.equal(goal.need,73126);assert.equal(goal.action,"rep");
 const raid=chooseRaid({player,goal,marketFloors:0,repMultiplier:1,moneyMultiplier:1});
 assert.ok(raid.target.difficulty<=3.35);assert.equal(raid.city,"Volhaven");assert.equal(raid.target.name,"LexoCorp");
+assert.equal(chooseRaid({player,goal,marketFloors:0,repMultiplier:1,moneyMultiplier:1,stayInCity:true}).city,"New Tokyo");
+assert.equal(selectFactionWorkType(["Hacking","Security"],skill),"hacking");
 assert.equal(chooseAugGoal({...base,reps:{...base.reps,"Tian Di Hui":75000}}).action,"buy");
 assert.equal(chooseAugGoal({...base,reps:{...base.reps,"Tian Di Hui":75000},money:1e6}).action,"money");
 assert.equal(chooseAugGoal({...base,owned:[NMI]}).action,"install");
@@ -31,7 +33,7 @@ const ap=readFileSync(new URL("../autopilot.js",import.meta.url),"utf8");
 const fn=name=>{let at=ap.indexOf("function "+name+"(");return ap.slice(ap.lastIndexOf("\n",at)+1,ap.indexOf("\n    }",at)+6);};
 function fixture({work={type:"CRIME",crimeType:"Homicide"},factionRep=1874,owned=[],money=705e6,node=2,managed=true,
     liveBB=false,mode="reputation",stockHold=false,travel=true,launch=true,factions=player.factions,installed=[]}={}){
-    let now=1e6,alive=true,actions=[],disk=new Map();
+    let now=1e6,alive=true,actions=[],disk=new Map(),normalPasses=0;
     const p={...player,money,factions};
     let processes=[{filename:"daemon/daemon.js",args:["--infiltration-ui-lease"],pid:2},
         {filename:"stocks/stockmaster.js",args:[],pid:3},{filename:"hacking/hwgw-manager.js",args:[],pid:4},
@@ -41,11 +43,12 @@ function fixture({work={type:"CRIME",crimeType:"Homicide"},factionRep=1874,owned
     const singularity={getOwnedAugmentations:()=>owned,getAugmentationsFromFaction:f=>base.providers[f],
         getAugmentationPrice:a=>base.prices[a],getAugmentationRepReq:a=>base.requirements[a],
         getAugmentationPrereq:a=>base.prereqs[a],getAugmentationStats:a=>({hacking:1.05}),getFactionRep:f=>f==="Tian Di Hui"?factionRep:base.reps[f],
-        getFactionWorkTypes:f=>base.workTypes[f],getCurrentWork:()=>work,purchaseAugmentation:(f,a)=>{
+        getFactionWorkTypes:f=>base.workTypes[f],getCurrentWork:()=>work,
+        workForFaction:(f,t,focus)=>{assert.equal(focus,false);actions.push(["background",f,t]);work={type:"FACTION",factionName:f,factionWorkType:t};return true;},purchaseAugmentation:(f,a)=>{
             actions.push(["purchase",f,a]);if(factionRep>=75000&&money>=550e6){owned.push(a);return true;}return false;},
         travelToCity:city=>{actions.push(["travel",city]);if(travel)p.city=city;return travel}};
     const ctx={ns,player:p,NMI,chooseAugGoal,extraAugTargets,chooseRaid,estimateMarket,safeBackgroundWork,isManagedFactionWorker,inactiveBladeburner,
-        AUG_RESERVE,LEASE,TELEMETRY,readLease,releaseLease,incompatibleController,Date:{now:()=>now},managedMode,
+        AUG_RESERVE,LEASE,TELEMETRY,readLease,releaseLease,incompatibleController,Date:{now:()=>now},managedMode,selectFactionWorkType,
         options:{"infiltration-mode":mode,"infiltration-priority-augs":PRIORITY_AUGS,"skip-factions":[]},
         ranCasino:true,resetInfo:{currentNode:node,lastAugReset:0},unlockedSFs:{4:3,7:1},reservingMoneyForDaedalus:false,
         prioritizeHackForWd:false,prioritizeHackForDaedalus:false,installedAugmentations:installed,daemonStartTime:1000,
@@ -54,14 +57,38 @@ function fixture({work={type:"CRIME",crimeType:"Homicide"},factionRep=1874,owned
         getRunningScripts:()=>processes,shouldDelayInstall:()=>stockHold,findScriptHelper:()=>null,
         killScript:async(ns,file,all,proc)=>{actions.push(["pause",proc.pid]);processes=processes.filter(p=>p.pid!==proc.pid);return true;},
         getScriptRamSafe:()=>1.6,getFreeHomeRam:()=>100,helperRam:()=>3,
-        launchScriptHelper:(ns,file,args)=>{actions.push(["launch",file,args]);return launch?8:0;},log:()=>{}};
-    const api=new Function(...Object.keys(ctx),'let repNextCheck=0,priorityHoldUntil=0,priorityGoal=null,priorityHoldStarted=false,managedWorkKey=null,seedInfilPid=0,lastScriptsCheck=0;'+fn("tryPriorityInfiltration")+';return ()=>tryPriorityInfiltration(ns,player);')(...Object.values(ctx));
-    return {api,ns,disk,actions,advance:()=>{now+=10000;alive=false;releaseLease(ns,8);},get worker(){return processes}};
+        launchScriptHelper:(ns,file,args)=>{actions.push(["launch",file,args]);alive=launch;return launch?8:0;},log:()=>{},log_once:()=>{},
+        getPlayerInfo:()=>p,updateCachedData:()=>{},getStocksValue:()=>0,maybeDoCasino:()=>false,tryAdaptiveInfiltration:()=>false,
+        manageReservedMoney:()=>{},checkOnDaedalusStatus:()=>{},checkIfBnIsComplete:()=>{},maybeAcceptStaneksGift:()=>{},maybeInstallAugmentations:()=>actions.push(["ordinary-reset"]),
+        shouldWeKeepRunning:()=>true};
+    const code='let repNextCheck=0,priorityHoldUntil=0,priorityGoal=null,priorityHoldStarted=false,managedWorkKey=null,seedInfilPid=0,lastScriptsCheck=0,nmiCampaignUntil=0,nmiCampaignRetry=0,nmiRaidPid=0,adaptiveNextCheck=0,seedRetry=0;'+
+        fn("nmiCampaignActive")+fn("endNmiCampaign")+fn("tryPriorityInfiltration")+fn("mainLoop")+
+        ';return {api:()=>tryPriorityInfiltration(ns,player),loop:()=>mainLoop(ns),active:()=>nmiCampaignActive(ns)};';
+    // Represent the actual normal AP launch gate: no worker relaunch while AP
+    // owns the NMI campaign lease, but ordinary background controllers run.
+    assert.ok(ap.includes("!seedActive && !nmiCampaignActive(ns) && (4 in unlockedSFs)"));
+    let api;
+    ctx.checkOnRunningScripts=()=>{
+        normalPasses++;
+        if(!api.active()&&!processes.some(p=>p.pid===5)) {
+            actions.push(["resume",5]);processes.push({filename:"work-for-factions.js",args:["--infiltration-managed"],pid:5});
+        }
+    };
+    api=new Function(...Object.keys(ctx),code)(...Object.values(ctx));
+    return {...api,ns,disk,actions,get normalPasses(){return normalPasses},
+        advance:()=>{now+=10000;alive=false;releaseLease(ns,8);},
+        finish:({success=true,elapsed=45000,demand=1,floors=15,repGain=4491}={})=>{
+            now+=elapsed;alive=false;
+            if(success)factionRep+=repGain;
+            disk.set(TELEMETRY,JSON.stringify({pid:8,completed:success?1:0,error:success?null:"failure",demand,floors,start:now-elapsed,ended:now}));
+        },
+        tick:(n)=>now+=n, setWork:w=>work=w,get worker(){return processes}};
 }
 let f=fixture();assert.equal(await f.api(),true);
 assert.deepEqual(f.actions.filter(a=>a[0]==="pause").map(a=>a[1]),[5,6]);
 assert.ok(f.worker.some(p=>p.pid===3)&&f.worker.some(p=>p.pid===4));
 assert.deepEqual(f.actions.find(a=>a[0]==="travel"),["travel","Volhaven"]);
+assert.deepEqual(f.actions.find(a=>a[0]==="background"),["background","Tian Di Hui","hacking"]);
 let args=f.actions.find(a=>a[0]==="launch")[2];
 assert.equal(args[args.indexOf("--faction")+1],"Tian Di Hui");assert.equal(args[args.indexOf("--reward")+1],"rep");
 assert.equal(readAugReserve(f.ns,1e6),550e6);
@@ -73,6 +100,44 @@ for(const opt of [{work:{type:"GRAFTING"}},{managed:false},{liveBB:true},{node:8
     const t=fixture(opt);assert.equal(await t.api(),false,JSON.stringify(opt));assert.ok(!t.disk.get(LEASE));}
 f=fixture({owned:[NMI],stockHold:true});assert.equal(await f.api(),false);
 f=fixture({factionRep:76000,money:1e6});assert.equal(await f.api(),true);args=f.actions.find(a=>a[0]==="launch")[2];assert.equal(args[args.indexOf("--reward")+1],"money");
+// Campaign regression: a successful raid returns the UI reservation to AP,
+// conventional faction automation never relaunches in the between-raid pass,
+// and the next raid uses the real updated reputation.
+let c=fixture();
+assert.equal(await c.api(),true);
+c.finish();await c.loop();
+assert.equal(c.active(),true);
+assert.equal(JSON.parse(c.disk.get(LEASE)).pid,1);
+assert.equal(c.normalPasses,1);
+assert.ok(!c.actions.some(a=>a[0]==="resume"));
+c.tick(5000);
+assert.equal(await c.api(),true);
+assert.equal(c.actions.filter(a=>a[0]==="pause"&&a[1]===5).length,1);
+assert.equal(c.actions.filter(a=>a[0]==="background").length,1);
+assert.equal(c.actions.filter(a=>a[0]==="launch").length,2);
+assert.equal(JSON.parse(c.disk.get(LEASE)).pid,8);
+// Market cooldown preserves ownership across normal AP passes without
+// starting another raid prematurely or reassigning the background work.
+let wait=fixture();assert.equal(await wait.api(),true);
+wait.finish({elapsed:10000,demand:.75,floors:15});await wait.loop();wait.tick(5000);
+assert.equal(await wait.api(),false);assert.equal(wait.active(),true);
+assert.equal(wait.actions.filter(a=>a[0]==="launch").length,1);
+await wait.loop();assert.ok(!wait.actions.some(a=>a[0]==="resume"));
+wait.tick(60000);assert.equal(await wait.api(),true);
+assert.equal(wait.actions.filter(a=>a[0]==="pause"&&a[1]===5).length,1);
+let training=fixture({work:{type:"CLASS",classType:"Study Computer Science"}});
+assert.equal(await training.api(),true);assert.ok(training.actions.some(a=>a[0]==="background"));
+// Failure releases AP control and permits the worker to resume.
+c.finish({success:false});await c.loop();
+assert.equal(c.active(),false);
+assert.ok(c.actions.some(a=>a[0]==="resume"));
+// Expiry also releases the lease and allows normal operations.
+c=fixture();assert.equal(await c.api(),true);c.finish({elapsed:21*60000});await c.loop();
+assert.equal(c.active(),false);assert.ok(c.actions.some(a=>a[0]==="resume"));
+// A completed target purchases without running another raid.
+c=fixture({factionRep:74000});assert.equal(await c.api(),true);c.finish({repGain:2000});await c.loop();c.tick(5000);
+assert.equal(await c.api(),true);assert.ok(c.actions.some(a=>a[0]==="purchase"));
+c.tick(5000);assert.equal(await c.api(),true);assert.equal(c.actions.at(-1)[1],"ascend.js");
 // Simulate real victory UI with initial none selection, popup, exact option,
 // and controlled selection; verify no premature trade and no accidental sell.
 let time=0, selected="none", open=false, closed=false, traded=0,sold=0;

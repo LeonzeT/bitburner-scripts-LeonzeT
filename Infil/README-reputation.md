@@ -78,3 +78,22 @@ remains integration-tested with mocked game APIs, not yet live verified.
 The repository-wide module check links all 128 scripts; its unrelated
 corporation fixture still fails because its mocked `ns.args` is undefined
 (the same failure exists at the prior baseline).
+
+## NMI campaign coordination update
+The ordinary faction worker used to be paused for individual raids and could
+restart in the normal AP pass between raids, changing work, city, focus, and
+the reward target. NMI now has one renewable, bounded UI reservation across
+consecutive raids and market cooldowns. AP does not relaunch its tagged faction
+controller during that campaign, and daemon defers competing UI scripts.
+When safely taking over an auto-assigned activity, AP assigns background
+work to the chosen NMI faction with focus disabled (unless a company job or
+gang-rush crime should be preserved). Hacking, stocks, gangs and other
+unrelated background scripts remain running. A completed raid hands UI
+ownership back to AP before the next scheduling pass. Any failed/blocked raid,
+infeasible target, protected activity, or elapsed 20-minute campaign releases
+ownership; ordinary automation resumes and future attempts use a cooldown.
+After NMI, other raids remain opportunistic. Repeated-raid, cooldown,
+background alignment, failure, expiry and purchase handoff regressions are
+tested with mocked Singularity and the actual AP functions. The prior live
+worker smoke test still applies; full live SF4 campaign coordination awaits
+in-game confirmation.
