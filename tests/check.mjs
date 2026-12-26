@@ -9,8 +9,8 @@ const modules = new Map();
 for (const [file, hash] of Object.entries(index)) {
     assert.equal(createHash('sha256').update(read(file)).digest('hex'), hash, file);
     if (!file.endsWith('.js')) continue;
-    const hooks = {'daemon/daemon.js':'liveClaims','hacking/hwgw-batcher.js':'scheduleBatch,resolveScripts'};
-    modules.set(file, new vm.SourceTextModule(read(file) + (hooks[file] ? '\nexport {'+hooks[file]+'}' : ''), {identifier:file}));
+    const hooks = {'stocks/stockmaster.js':'marketSnapshot','daemon/daemon.js':'liveClaims','hacking/hwgw-batcher.js':'scheduleBatch,resolveScripts'};
+    modules.set(file, new vm.SourceTextModule(read(file) + (file === 'stocks/stockmaster.js' ? '\nexport function symbols(xs) { allStockSymbols = xs; }' : '') + (hooks[file] ? '\nexport {'+hooks[file]+'}' : ''), {identifier:file}));
 }
 for (const m of modules.values()) if (m.status === 'unlinked') await m.link((name, parent) => {
     const file = path.posix.resolve('/',path.dirname(parent.identifier),name).slice(1);
@@ -84,3 +84,72 @@ assert(!disk.has('Remote/share.js'));
 await sync.main(ns);
 assert(disk.has('Remote/share.js'));
 console.log('Alternate ref and failed download retry passed');
+
+// Reproduce a 32 GB home with 27.45 GB occupied. Prices from v3.0.2 RamCostGenerator.
+const costs = {baseCost:1.6,getPlayer:0.5,'singularity.getAugmentationsFromFaction':5,
+    'stock.getAskPrice':2,'stock.getBidPrice':2,'stock.getPosition':2,'stock.getVolatility':2.5,
+    'stock.getForecast':2.5,'stock.buyStock':2.5};
+let free=4.55;
+const messages=[];
+const home={...ns, args:[], flags:schema=>Object.fromEntries(schema),print:m=>messages.push(m),
+    getScriptName:()=> 'work-for-factions.js',getServerMaxRam:()=>32,getServerUsedRam:()=>32-free,
+    getFunctionRamCost:k=>{assert(k in costs,k);return costs[k]}};
+const helpers=await load('helpers.js');
+assert.equal(helpers.factionRam(home),6.6);
+assert.equal(helpers.fitsHome(10,4,helpers.factionRam(home)),false);
+assert.equal(helpers.fitsHome(10.6,4,helpers.factionRam(home)),true);
+await (await load('work-for-factions.js')).main(home);
+assert(messages.some(m=>m.includes('Deferred faction')));
+const stocks=await load('stocks/stockmaster.js');
+free=3.9;
+await stocks.main({...home,getScriptName:()=> 'stocks/stockmaster.js'});
+assert(messages.some(m=>m.includes('Deferred trading')));
+stocks.symbols(['ECP','MGCP']);
+const calls=[];
+let tick=false;
+const fakeRead=async (ctx,code,file,args)=>{
+    const api=[...code.matchAll(/ns\.((?:stock\.)?\w+)\(/g)].map(m=>m[1]);
+    const ram=helpers.helperRam(ctx,...api);
+    assert(ram<=free+1e-9,code);
+    calls.push(ram);
+    const stock={getAskPrice:()=>tick && calls.length>1?102:101,getBidPrice:()=>99,
+        getPosition:()=>[1,95,0,0],getVolatility:()=>0.03,getForecast:()=>0.6};
+    return vm.runInNewContext(code,{ns:{args,stock,getPlayer:()=>({money:123})}});
+};
+for(const fourS of [false,true]) {
+    free=4.55;
+    calls.length=0;
+    const slow=await stocks.marketSnapshot(home,fourS,fakeRead);
+    assert.equal(Math.max(...calls),fourS?4.1:3.6);
+    free=16;
+    calls.length=0;
+    const fast=await stocks.marketSnapshot(home,fourS,fakeRead);
+    assert.deepEqual(calls,[fourS?13.1:8.1]);
+    assert.deepEqual(JSON.parse(JSON.stringify(slow)),JSON.parse(JSON.stringify(fast)));
+}
+free=4.55;
+calls.length=0;
+tick=true;
+assert.equal(await stocks.marketSnapshot(home,false,fakeRead),null);
+console.log('32 GB home: faction deferral, split quotes, 4S, full batches and tick rejection passed');
+
+// Exercise the actual helper generator, including ns.run, rather than only the injected reader.
+const spawned=[];
+const runtime={...home,ui:{getGameInfo:()=>({versionNumber:44})},sleep:async()=>{},
+    stock:{getAskPrice:()=>101,getBidPrice:()=>99,getPosition:()=>[1,95,0,0],
+        getForecast:()=>0.6,getVolatility:()=>0.03},getPlayer:()=>({money:123})};
+runtime.run=(file,opts,...args)=>{
+    const code=runtime.read(file);
+    const api=[...code.matchAll(/ns\.((?:stock\.)?\w+)\(/g)].map(m=>m[1]).filter(k=>!['read','write'].includes(k));
+    const ram=helpers.helperRam(runtime,...api);
+    assert(ram<=free+1e-9,file);
+    spawned.push(ram);
+    const body=code.slice(code.indexOf('export async function main(ns) {')+'export async function main(ns) {'.length,-1);
+    vm.runInNewContext(body,{ns:{...runtime,args},jsonReplacer:helpers.jsonReplacer});
+    return spawned.length;
+};
+const actual=await stocks.marketSnapshot(runtime,false);
+assert.equal(actual[0].ECP.ask,101);
+assert.equal(actual[1],123);
+assert.deepEqual(spawned,[3.6,3.6,3.6,3.6,2.1]);
+console.log('Generated stock scripts executed within 4.55 GB');
