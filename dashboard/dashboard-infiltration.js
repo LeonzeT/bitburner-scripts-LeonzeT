@@ -26,7 +26,10 @@ export function safeManualWork(work,focused,hasNmi,tagged,currentCity,requestedC
     if(!hasNmi)return {ok:false,reason:'An existing player activity is active before NMI. Finish it or stop it manually first.'};
     if(focused!==false||!['FACTION','CRIME','COMPANY'].includes(work?.type))
         return {ok:false,reason:'Focused or protected player activity is active. Finish it or stop it manually first.'};
-    if(currentCity!==requestedCity&&(!tagged||work.type==='COMPANY'))
+    // v3.0.2 Person.travel only pays the fee and updates city. Unfocused
+    // faction/crime work is not location-bound with NMI; the user explicitly
+    // selected the other city. Keep company/class and focused work protected.
+    if(currentCity!==requestedCity&&work.type==='COMPANY')
         return {ok:false,reason:'Travel could interrupt existing work. Select a company in the current city or stop the activity first.'};
     return {ok:true};
 }

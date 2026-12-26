@@ -99,6 +99,10 @@ try{
     assert.equal(args[args.indexOf('--faction')+1],'CyberSec');
     assert.equal(args[args.indexOf('--company')+1],'Noodle Bar');
     assert.ok(args.includes('--min-rep'));assert.ok(!args.includes('--min-cash'));
+    f=makeFixture({request:rep,processes:[ap,daemon]});
+    await f.run();assert.equal(f.status().phase,'complete','NMI faction work without tagged controller permits selected cross-city raid');
+    assert.equal(f.travelCount(),1);assert.deepEqual(f.killed,[]);
+    assert.equal(safeManualWork({type:'COMPANY'},false,true,null,'Ishima','Sector-12').ok,false);
     f=makeFixture({request:rep,travelOk:false});
     await f.run();assert.equal(f.status().phase,'failed');assert.equal(f.launched.length,1);assert.equal(readLease(f.ns),null);
     f=makeFixture({apRaid:true,apRelease:1000});
