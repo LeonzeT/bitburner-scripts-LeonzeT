@@ -35,3 +35,6 @@ node tests/early-income.mjs
 node tests/direct-infil-model.test.mjs
 ```
 The adaptive integrated controller/lease cases are mocks executed using the actual control functions. The disposable browser save lacks SF4, so the complete adaptive scheduling path alongside a live SF4 daemon/faction manager is not yet verified. Keep this branch separate from the verified bootstrap branch and normal stable until that test can be completed.
+
+## Actual worker smoke test (2026-12-26 UTC)
+Downloaded the pilot worker from revision 7812283 into the disposable browser game (BN1, no SF4, HP 10/10). With a $1M minimum cash preview and 65% minimum demand, the worker navigated to NetLink Technologies from Terminal, solved all six floors and sold the reward. Its saved telemetry reported a $7.337M cash preview, 100% demand, six successful floors and 13.669 seconds from preview to completion. A second run with an intentionally impossible $1T minimum cash target returned to the city before starting, with zero completed floors and no HP loss. This verifies the worker's new preview and telemetry paths, not the live Singularity-based Autopilot/daemon coordination.
