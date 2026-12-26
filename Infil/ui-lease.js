@@ -1,0 +1,26 @@
+// Home-only, bounded cooperative reservation for the experimental idle scheduler.
+export const LEASE = "/Temp/infiltration-ui-lease.txt";
+export const TELEMETRY = "/Temp/infiltration-last.json";
+export function validLease(value,now,isAlive) {
+    return !!(value && Number.isInteger(value.pid) && value.pid>0 && Number.isFinite(value.until) &&
+        value.until>now && value.until<=now+120000 && isAlive(value.pid));
+}
+export function readLease(ns,now=Date.now()) {
+    try {const v=JSON.parse(ns.read(LEASE));return validLease(v,now,p=>ns.isRunning(p))?v:null;}
+    catch {return null;}
+}
+export function releaseLease(ns,pid) {
+    try {if(JSON.parse(ns.read(LEASE))?.pid===pid)ns.write(LEASE,"","w");}catch {}
+}
+export function sensitiveScript(filename) {
+    const name=String(filename||"").split("/").pop();
+    return /^(?:casino|work-for-factions|faction-manager|backdoor-all-servers|bladeburner|stanek|ascend|autoinfil|infiltrator|infil-nav|direct-infil|graft(?:ing)?)(?:\.js)?$/i.test(name);
+}
+export function incompatibleController(running,daemonMature) {
+    if(!Array.isArray(running))return true;
+    return running.some(p=>{
+        const file=String(p.filename||"").split("/").pop();
+        if(/^daemon(?:\.js)?$/i.test(file)) return !(daemonMature && (p.args||[]).includes("--infiltration-ui-lease"));
+        return sensitiveScript(file);
+    });
+}

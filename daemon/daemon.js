@@ -1,3 +1,4 @@
+import { readLease, sensitiveScript } from '../Infil/ui-lease.js';
 import { position } from '../hacking/hwgw-plan.js';
 import {
     fitsHome, factionRam, stockRam,
@@ -57,6 +58,7 @@ const argsSchema = [
 
     ['x', false], // Focus on a strategy that produces the most hack EXP rather than money
     ['xp-only', false], // Same as above
+    ['infiltration-ui-lease', false], // Respect an active experimental infiltration UI reservation
     ['initial-study-time', 10], // Seconds. Set to 0 to not do any studying at startup. By default, if early in an augmentation, will start with a little study to boost hack XP
     ['initial-hack-xp-time', 10], // Seconds. Set to 0 to not do any hack-xp grinding at startup. By default, if early in an augmentation, will start with a little study to boost hack XP
 
@@ -641,6 +643,7 @@ export async function main(ns) {
      * @param {NS} ns
      * @param {Tool} tool */
     async function tryRunTool(ns, tool) {
+        if (options['infiltration-ui-lease'] && sensitiveScript(tool.name) && readLease(ns)) return false;
         if (options['disable-script'].includes(tool.name)) { // Ensure the script hasn't been disabled
             if (verbose) log(ns, `Tool ${tool.name} was not launched as it was specified with --disable-script`);
             return false;
@@ -682,6 +685,7 @@ export async function main(ns) {
             args.push(JSON.stringify(snapshot));
             if (homeServer.ramAvailable(true) < tool.cost) return false;
         }
+        if (options['infiltration-ui-lease'] && sensitiveScript(tool.name) && readLease(ns)) return false;
         const lowHomeRam = homeServer.totalRam(true) < 32; // Special-case. In early BN1.1, when home RAM is <32 GB, allow certain scripts to be run on any host
         const runResult = lowHomeRam ?
             (await arbitraryExecution(ns, tool, 1, args, getServerByName(backupServerName).hasRoot() ? backupServerName : daemonHost)) :
@@ -725,6 +729,9 @@ export async function main(ns) {
         // Otherwise, run with auto-retry to handle e.g. temporary ram issues
         let p;
         const pid = await autoRetry(ns, async () => {
+            // Recheck after asynchronous retry delays, so a new lease cannot
+            // race a previously deferred UI-sensitive launch.
+            if (options['infiltration-ui-lease'] && sensitiveScript(script) && readLease(ns)) return -1;
             p = fnRunScript();
             return p;
         }, p => {
@@ -733,7 +740,7 @@ export async function main(ns) {
         }, () => new Error(`Failed to exec ${script} on ${hostname}. ` +
             `This is likely due to having insufficient RAM.\nArgs were: [${args}]`),
             undefined, undefined, undefined, verbose, verbose);
-        return pid; // Caller is responsible for handling errors if final pid returned is 0 (indicating failure)
+        return pid===-1?0:pid; // Caller is responsible for handling errors if final pid returned is 0 (indicating failure)
     }
 
     /** @param {NS} ns

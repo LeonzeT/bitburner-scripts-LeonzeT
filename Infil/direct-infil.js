@@ -137,6 +137,13 @@ export function previewCash(doc) {
     const value=Number(m[1].replace(/,/g,""))*scale;
     return Number.isFinite(value) ? value : null;
 }
+export function previewMarket(doc) {
+    const labels=[...doc.querySelectorAll("li")].map(e=>(e.textContent||"").trim());
+    const m=labels.find(t=>/^Market demand:/i.test(t))?.match(/^Market demand:\s*([0-9][0-9,.]*)\s*%/i);
+    if(!m)return null;
+    const demand=Number(m[1].replace(/,/g,""))/100;
+    return Number.isFinite(demand)&&demand>=0&&demand<=1?demand:null;
+}
 function getButtonHandler(button) {
     const prop = Object.keys(button).find(k => k.startsWith("__reactProps$"));
     return prop && typeof button[prop]?.onClick === "function" ? button[prop].onClick : null;
@@ -152,7 +159,7 @@ function executeClick(button) {
 }
 export async function runSession(doc, options) {
     const {sleep, log, waitMs = 180000, reward = "manual", company = "", autoStart = false,
-        delay = 15, runs = 1, now = Date.now, bootstrap = false, minCash = 0, onActive = () => {}} = options;
+        delay = 15, runs = 1, now = Date.now, bootstrap = false, minCash = 0, minDemand = 0, onActive = () => {}, onPreview = () => {}} = options;
     let active = null, resultLength = 0, successes = 0, completed = 0, actedAt = now(), findAt = now(),
         stageSeen = null, steps = 0, navigationAt = 0, claimed = false, justCompleted = false;
     while (now() - findAt <= waitMs) {
@@ -211,6 +218,10 @@ export async function runSession(doc, options) {
             if (autoStart) {
                 if (bootstrap) {
                     const cash = previewCash(doc);
+                    const demand = previewMarket(doc);
+                    onPreview({cash,demand,floors:state.maxLevel,start:now()});
+                    if (minDemand>0 && (demand===null || demand<minDemand))
+                        return {completed, successes, error: "Current market demand is too low"};
                     if (cash === null || cash < minCash)
                         return {completed, successes, error: "Current infiltration reward cannot cover the casino seed"};
                 }
@@ -242,14 +253,14 @@ export async function runSession(doc, options) {
     return {completed, successes, error: "Timed out waiting for infiltration"};
 }
 export async function main(ns) {
-    const f = ns.flags([["start", false], ["reward","manual"], ["company",""], ["runs",1], ["delay",15], ["wait",180], ["bootstrap",false], ["min-cash",0], ["help",false]]);
+    const f = ns.flags([["start", false], ["reward","manual"], ["company",""], ["runs",1], ["delay",15], ["wait",180], ["bootstrap",false], ["min-cash",0], ["min-demand",0], ["help",false]]);
     if (f.help || f._.length || !["manual","money"].includes(f.reward) ||
         !int(f.runs) || f.runs < 1 || f.runs > 100 || !Number.isFinite(f.delay) || f.delay < 10 || f.delay > 50 ||
         !Number.isFinite(f.wait) || f.wait < 10 || f.wait > 600 ||
         (f.runs > 1 && (!f.company || f.reward !== "money" || !f.start)) ||
         (f.bootstrap && (!f.company || f.reward !== "money" || !f.start || f.runs !== 1 ||
-            !Number.isFinite(f["min-cash"]) || f["min-cash"] <= 0))) {
-        ns.tprint("Usage: run Infil/direct-infil.js [--start] [--reward manual|money] [--company NAME --runs N] [--delay 15] [--wait 180] [--bootstrap --min-cash N]");
+            !Number.isFinite(f["min-cash"]) || f["min-cash"] <= 0 || !Number.isFinite(f["min-demand"]) || f["min-demand"]<0 || f["min-demand"]>1))) {
+        ns.tprint("Usage: run Infil/direct-infil.js [--start] [--reward manual|money] [--company NAME --runs N] [--delay 15] [--wait 180] [--bootstrap --min-cash N --min-demand FRACTION]");
         ns.tprint("Visit the company and click Infiltrate Company first, or specify an exact company in your current city.");
         ns.tprint("Multiple runs require --company, --start, and --reward money.");
         return;
@@ -259,7 +270,7 @@ export async function main(ns) {
     if (!doc) { ns.tprint("Game UI unavailable"); return; }
     if (win.__directInfilRunning || win._infTimer) { ns.tprint("Another infiltration solver is active; stop it first."); return; }
     const token = {};
-    let ownedState = null;
+    let ownedState = null, preview = null;
     const cancelManaged = () => {
         if (!f.bootstrap || !ownedState || visibleVictory(doc) || findState(doc) !== ownedState) return;
         try { ownedState.cancel(); } catch { /* game may already have cancelled */ }
@@ -275,7 +286,14 @@ export async function main(ns) {
             sleep: ms => ns.sleep(ms), log: msg => ns.print(msg), autoStart: f.start,
             reward: f.reward, company: f.company, runs: f.runs, delay: f.delay, waitMs: f.wait * 1000,
             bootstrap: f.bootstrap, minCash: f["min-cash"], onActive: s => { ownedState = s; },
+            minDemand:f["min-demand"], onPreview: p=>{preview=p;},
         });
+        if(f.bootstrap) {
+            ns.write("/Temp/infiltration-last.json",JSON.stringify({
+                ...(preview||{}),completed:outcome.completed,successes:outcome.successes,
+                ended:Date.now(),pid:ns.pid,error:outcome.error||null
+            }),"w");
+        }
         ns.tprint(`Direct infiltration: ${outcome.completed} complete, ${outcome.successes} successful levels.`);
         if (outcome.error) ns.tprint("Stopped: " + outcome.error);
     } catch (e) { ns.tprint("Stopped safely: " + String(e)); }
