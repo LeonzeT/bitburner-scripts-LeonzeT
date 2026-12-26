@@ -1,14 +1,11 @@
 /**
  * hwgw-weaken.js — Single-shot weaken worker for HWGW batching.
  *
- * Waits for its scheduled delay, fires one weaken() call, then exits.
- * Weaken is the slowest operation and serves as the timing reference —
- * W1 is the first to land (sets the baseline), W2 lands last to clean
- * up security raised by grow. Both use this same script.
+ * Uses additionalMsec for the H → W1 → G → W2 completion sequence.
  *
  * Args:
  *   ns.args[0]  {string}  target   — hostname of the server to weaken
- *   ns.args[1]  {number}  delay    — milliseconds to wait before firing
+ *   ns.args[1]  {number}  delay    — extra milliseconds before completion
  *   ns.args[2]  {number}  batchId  — batch identifier (for desync detection)
  *   ns.args[3]  {string}  role     — "W1" or "W2" for batch workers, "PREP" for prep workers
  *
@@ -30,16 +27,17 @@ export async function main(ns) {
         return;
     }
 
-    if (delay > 0) await ns.sleep(delay);
+    // Start now so later security fluctuations cannot change the run time.
+    const additionalMsec = Math.max(0, Math.round(delay || 0));
 
     // ns.weaken() returns the security decrease applied to the server.
-    const securityDecrease = await ns.weaken(target);
+    const securityDecrease = await ns.weaken(target, { additionalMsec });
 
     const port = ns.port.getHandle(1);
     // Don't signal the batcher port for prep workers — they use role='PREP'
     // and batchId=-1, which the batcher would count as anomalies.
     if (role !== 'PREP') {
-        const message = `${role}:${batchId}:${securityDecrease.toFixed(6)}:${target}`;
+        const message = `${role}:${batchId}:${securityDecrease.toFixed(6)}:${target}:${Date.now()}`;
         if (!port.tryWrite(message)) {
             const deadline = Date.now() + 2000;
             while (Date.now() < deadline) {

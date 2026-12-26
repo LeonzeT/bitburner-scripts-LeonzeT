@@ -1,8 +1,9 @@
+import { choices, best, position, usable } from './hwgw-plan.js';
 /**
  * hwgw-batcher.js — HWGW Batch Orchestrator
  *
  * This is the brain of the batching system. It continuously schedules
- * W1 → H → W2 → G operation sequences ("batches") against a single
+ * H → W1 → G → W2 operation sequences ("batches") against a single
  * target server, timed so each operation lands 50ms apart in the
  * correct order. Multiple batches run simultaneously, each offset by
  * a fixed period, forming a pipeline that keeps RAM fully utilised.
@@ -22,7 +23,7 @@
  *                   amounts for stockmaster, not GB of RAM.
  *   --period        ms between consecutive batch starts (default: 200, must be >= 4×delta)
  *   --delta         ms between operations within a batch (default: 50)
- *   --hack-percent  Fraction of max money to steal per batch (default: 0.25)
+ *   --hack-percent  Fraction of max money to steal per batch (default: auto)
  *   --quiet         Suppress terminal output, log to tail window only
  *
  * Port conventions (shared with workers):
@@ -34,7 +35,7 @@
  * See readBnMults() at the bottom of this file.
  */
 
-// No imports needed — self-contained by design.
+
 
 // ─────────────────────────────────────────────────────────────────────────────
 // CONSTANTS
@@ -95,37 +96,45 @@ function resolveScripts(ns) {
 
 // Module-level hackPct cache — populated once before the first calculateBatchParams call.
 // Eliminates the need for ns.hackAnalyze (1.0 GB) in the batcher's static RAM cost.
-let _hackPctCache = 0;
+let _hackPctCache = 0, expectedChance = 0;
 
 /**
  * Fetch hackAnalyze(target) at zero static RAM cost.
- * Priority: (1) manager's HACK_GATHER cache file, (2) fire-and-forget temp script.
- * The result is cached in _hackPctCache so the temp script only runs once per session.
+ * Sample after prep. Keep the last known value if a helper cannot fit.
  */
 async function fetchHackPct(ns, target) {
     const hackPctScript = targetTempFile(target, "hackpct-once");
     const hackPctFile = targetTempFile(target, "hackpct", "txt");
     // Try manager's hackdata cache first (written every 5 min, covers all targets)
-    try {
-        const raw = ns.read('/Temp/hackdata-cache.txt');
-        if (raw && raw !== '') {
-            const hd = JSON.parse(raw)[target];
-            if (hd && hd.hackPct > 0) { _hackPctCache = hd.hackPct; return _hackPctCache; }
-        }
-    } catch {}
     // Cache miss — write and exec a one-shot temp that calls ns.hackAnalyze
     // The temp script bears the 1.0 GB RAM cost only for its brief lifetime.
     ns.write(hackPctScript, [
         'export async function main(ns) {',
         '  const pct = ns.hackAnalyze(ns.args[0]);',
-        `  ns.write(${JSON.stringify(hackPctFile)}, String(pct), "w");`,
+        `  ns.write(${JSON.stringify(hackPctFile)}, JSON.stringify([pct, ns.hackAnalyzeChance(ns.args[0])]), "w");`, 
         '}',
     ].join('\n'), 'w');
+    if (ns.getScriptRam(hackPctScript, 'home') > ns.getServerMaxRam('home') - ns.getServerUsedRam('home')) {
+        try {
+            const cached = JSON.parse(ns.read('/Temp/hwgw-analysis.txt') || '{}');
+            const hd = cached.data?.[target];
+            if (hd?.hackPct > 0 && Date.now() - cached.timestamp < 330000) {
+                expectedChance = hd.hackChance;
+                return hd.hackPct;
+            }
+        } catch { /* wait for enough RAM */ }
+        return _hackPctCache;
+    }
+    ns.write(hackPctFile, '', 'w');
     const pid = ns.exec(hackPctScript, 'home', 1, target);
     if (pid) {
         const dl = Date.now() + 5000;
         while (ns.isRunning(pid) && Date.now() < dl) await ns.sleep(50);
-        try { _hackPctCache = parseFloat(ns.read(hackPctFile)) || 0; } catch {}
+        if (!ns.isRunning(pid)) {
+            const [pct, chance] = JSON.parse(ns.read(hackPctFile) || '[0,0]');
+            _hackPctCache = pct;
+            expectedChance = chance;
+        }
     }
     return _hackPctCache;
 }
@@ -165,20 +174,6 @@ const SERVER_STOCK_SYMBOLS = {
     "clarkinc": "CLRK", "ecorp": "ECP", "megacorp": "MGCP", "fulcrumassets": "FLCM",
 };
 
-/**
- * Read stockmaster's probability file and determine stock manipulation flags
- * for a given target server. Returns {manipulateHack, manipulateGrow}.
- *
- * Logic (mirrors daemon.js updateStockPositions):
- *   - Own long shares → grow should manipulate (push price up)
- *   - Own short shares → hack should manipulate (push price down)
- *   - No position, prob >= 0.5 → grow manipulates (reinforce bullish trend)
- *   - No position, prob < 0.5 → hack manipulates (reinforce bearish trend)
- *
- * @param {NS} ns
- * @param {string} target — server hostname
- * @returns {{ manipulateHack: boolean, manipulateGrow: boolean }}
- */
 function getStockManipulationFlags(ns, target) {
     const sym = SERVER_STOCK_SYMBOLS[target];
     if (!sym) return { manipulateHack: false, manipulateGrow: false };
@@ -190,10 +185,8 @@ function getStockManipulationFlags(ns, target) {
         const pos = positions[sym];
         if (!pos) return { manipulateHack: false, manipulateGrow: false };
 
-        return {
-            manipulateHack: pos.sharesShort > 0 || pos.prob < 0.5,
-            manipulateGrow: pos.sharesLong > 0 || pos.prob >= 0.5,
-        };
+        const value = position(pos);
+        return { manipulateHack: value < 0, manipulateGrow: value > 0 };
     } catch {
         return { manipulateHack: false, manipulateGrow: false };
     }
@@ -207,13 +200,14 @@ export async function main(ns) {
                                // Do NOT read reserve.txt — that stores DOLLAR amounts, not RAM GB.
         ["period",       200],   // ms between batch starts. Must be >= 4×delta.
         ["delta",        50],    // ms between operations within a batch
-        ["hack-percent", 0.25],  // fraction of max money to steal per batch
+        ["hack-percent", 0], // 0 selects a fraction for available RAM
         ["quiet",        false], // suppress terminal output
     ]);
 
     const target      = ns.args[0];
-    const period      = flags["period"];
-    const delta       = flags["delta"];
+    const minDelta = Math.max(10, flags.delta);
+    let delta = minDelta, period = Math.max(flags.period, 4 * delta);
+    _hackPctCache = expectedChance = 0;
     const hackPercent = flags["hack-percent"];
     const quiet       = flags["quiet"];
 
@@ -282,6 +276,10 @@ export async function main(ns) {
     // through helpers.js (which would cost 1.1 GB via ns.run + ns.isRunning).
     // getActiveSourceFiles was previously imported but never used — removed.
     const bnMults = readBnMults(ns);
+    try {
+        const rates = JSON.parse(ns.read('/Temp/hwgw-rates.txt') || '{}');
+        if (Date.now() - rates.timestamp < 600000) Object.assign(bnMults, rates);
+    } catch { /* standalone defaults */ }
 
     // Check whether hacking is viable at all in this BN.
     // ScriptHackMoney=0 means the server can't be hacked at all — exit.
@@ -301,7 +299,7 @@ export async function main(ns) {
     // Actual weaken per thread accounts for the BN's ServerWeakenRate multiplier.
     // In BN11, ServerWeakenRate = 2.0, so each thread removes 0.10 security
     // instead of the usual 0.05 — you need half as many weaken threads.
-    const actualWeakenPerThread = WEAKEN_SECURITY_PER_THREAD * bnMults.ServerWeakenRate;
+    const actualWeakenPerThread = WEAKEN_SECURITY_PER_THREAD * (bnMults.ServerWeakenRate ?? 1);
 
     // Check for Formulas.exe. With it, grow thread calculation is exact.
     // Without it we use a padded estimate. Since you earned SF5 from BN5,
@@ -344,10 +342,20 @@ export async function main(ns) {
         // loop iteration (i.e. after each prep cycle) because your hacking
         // level may have risen, changing weaken time and thread requirements.
         const hackPct = await fetchHackPct(ns, target);
-        const params = calculateBatchParams(ns, target, hackPercent, delta, period,
-                                            reserveRam, bnMults, hasFormulas, actualWeakenPerThread, execHosts, hackPct);
+        const params = calculateBatchParams(ns, target, hackIncomeViable ? hackPercent : .002, delta, period,
+            reserveRam, bnMults, hasFormulas, actualWeakenPerThread, execHosts, hackPct);
+        const pending = new Map();
+        let draining = false, late = 0, completed = 0, cleanWindows = 0;
+        const cycleStart = Date.now();
+        let cycleIncome = 0;
+        startTime = Date.now();
+        totalIncome = 0;
 
         if (!params) {
+            try {
+                const updated = JSON.parse(ns.read('/Temp/hwgw-exec-hosts-' + target + '.txt') || 'null');
+                if (Array.isArray(updated)) execHosts = new Set(updated);
+            } catch { /* retry */ }
             logAlways(`ERROR: Could not calculate batch parameters for "${target}". Skipping.`);
             await ns.sleep(5000);
             continue;
@@ -430,19 +438,31 @@ export async function main(ns) {
                     requeue.push(msg); // Not for us — put it back
                     continue;
                 }
-                processWorkerCompletion(ns, msg, params, logQuiet,
-                                        (income) => { totalIncome += income; },
-                                        () => { anomalyCount++; batchesInFlight--; },
-                                        () => { anomalyCount = 0; batchesInFlight--; });
+                const entry = pending.get(parts[1]);
+                if (!entry) continue;
+                if (parts[0] === 'H') totalIncome += Number(parts[2]) || 0;
+                if (parts[0] === 'W2' && --entry.remaining === 0) {
+                    pending.delete(parts[1]);
+                    batchesInFlight--;
+                    completed++;
+                    if (Math.abs(Number(parts[4]) - entry.due) > delta) late++;
+                }
             }
             // Re-queue messages for other batchers
             for (const msg of requeue) workerPort.tryWrite(msg);
 
-            if (anomalyCount >= DESYNC_THRESHOLD) break; // Exit to re-prep
+            const oldest = pending.values().next().value;
+            if (oldest && Date.now() > oldest.due + 10000) {
+                anomalyCount = DESYNC_THRESHOLD;
+                break;
+            }
+            if (draining && !pending.size) break;
 
             // Schedule new batches if we have room in RAM and haven't hit our
             // calculated maximum concurrent batches.
-            while (batchesInFlight < params.maxBatches) {
+            // Pace dispatch to avoid reserving an entire pipeline minutes ahead.
+            while (!draining && batchesInFlight < params.maxBatches &&
+                nextBatchBaseTime <= Date.now() + 2 * params.period) {
                 // Snap nextBatchBaseTime forward if the clock has overtaken it.
                 // This happens every weakenTime (~122s for the-hub) when all
                 // in-flight batches complete and replacement batches are scheduled.
@@ -450,8 +470,8 @@ export async function main(ns) {
                 // in the past, all delays clamp to 0, and H_{k+1} lands before
                 // G_k — draining the server each cycle.
                 const snapNow = Date.now();
-                if (nextBatchBaseTime + params.baseDelays.w1 < snapNow) {
-                    const lag       = snapNow - (nextBatchBaseTime + params.baseDelays.w1);
+                if (nextBatchBaseTime + params.baseDelays.w1 < snapNow + 100) {
+                    const lag = snapNow + 100 - (nextBatchBaseTime + params.baseDelays.w1);
                     const stepsAhead = Math.ceil(lag / params.period);
                     nextBatchBaseTime += stepsAhead * params.period;
                     loopBatchIndex    += stepsAhead; // keep in sync for logging
@@ -459,8 +479,12 @@ export async function main(ns) {
 
                 const scheduled = scheduleBatch(ns, target, batchId, loopBatchIndex,
                                                 nextBatchBaseTime, params, reserveRam, execHosts, loopStartTime, logQuiet);
-                if (!scheduled) break; // Not enough RAM right now — stop trying
-
+                if (!scheduled) {
+                    if (!pending.size && Date.now() - loopStartTime > 5000) draining = true;
+                    break;
+                }
+                pending.set(String(batchId), { remaining: scheduled,
+                    due: nextBatchBaseTime + params.baseDelays.w2 + params.weakenTime });
                 nextBatchBaseTime += params.period;
                 batchId = (batchId + 1) % 10000; // Wrap to keep IDs manageable
                 loopBatchIndex++;
@@ -469,7 +493,7 @@ export async function main(ns) {
 
             // Status update every 30 seconds
             if (Date.now() - startTime > 30000) {
-                const elapsed = (Date.now() - startTime) / 1000;
+
 
                 // Refresh maxBatches from current free RAM. The initial calculation
                 // at loop start may have been stale (prep workers running, other scripts
@@ -477,27 +501,43 @@ export async function main(ns) {
                 // Refresh the manager's per-target allocation after a purchase or rebalance.
                 try {
                     const hosts = JSON.parse(ns.read('/Temp/hwgw-exec-hosts-' + target + '.txt') || 'null');
-                    if (Array.isArray(hosts)) execHosts = new Set(hosts);
+                    if (Array.isArray(hosts)) {
+                        if (!execHosts || hosts.length !== execHosts.size || hosts.some(h => !execHosts.has(h))) draining = true;
+                        execHosts = new Set(hosts);
+                    }
                 } catch { /* retain the last complete allocation */ }
                 const workerHosts  = getWorkerHosts(ns, execHosts);
-                const currentFreeRam = getTotalFreeRam(ns, reserveRam, workerHosts);
+                const currentFreeRam = getTotalFreeRam(ns, reserveRam, workerHosts, true);
                 // Add back RAM from in-flight batches (they'll free up as they complete)
                 const inFlightRam = batchesInFlight * params.ramPerBatch;
                 const effectiveRam = currentFreeRam + inFlightRam;
-                const timingSlots  = Math.floor(params.weakenTime / period);
-                const newRamSlots  = Math.floor(effectiveRam / params.ramPerBatch);
-                const newMax       = Math.max(0, Math.min(timingSlots, newRamSlots, MAX_BATCHES_PER_TARGET));
-                if (newMax > params.maxBatches) {
-                    logQuiet(`[REFRESH] maxBatches: ${params.maxBatches} → ${newMax} ` +
-                             `(free RAM: ${(currentFreeRam/1000).toFixed(1)}TB + ${(inFlightRam/1000).toFixed(1)}TB in-flight)`);
-                    params.maxBatches = newMax;
+                const predicted = params.moneyPerBatch * expectedChance * params.maxBatches * 1000 /
+                    params.duration * (bnMults.ScriptHackMoneyGain ?? 1);
+                cycleIncome += totalIncome;
+                const observed = cycleIncome * 1000 / Math.max(1, Date.now() - cycleStart);
+                ns.write('/Temp/hwgw-performance-' + target + '.txt', JSON.stringify({
+                    target, timestamp: Date.now(), predicted, observed, completed, late,
+                    delta, period, fraction: params.actualHackPercent, batchesInFlight,
+                    ramPerBatch: params.ramPerBatch, capacity: effectiveRam
+                }), 'w');
+                logQuiet('[HWGW] ' + target + ' forecast ' + ns.format.number(predicted) +
+                    '/s, measured ' + ns.format.number(observed) + '/s, late ' + late + '/' + completed);
+                if (completed >= 4 && late / completed > .1 && delta < 250) {
+                    delta = Math.min(250, Math.ceil(delta * 1.5));
+                    draining = true;
+                } else if (completed && late === 0 && ++cleanWindows >= 3 && delta > minDelta) {
+                    delta = Math.max(minDelta, Math.floor(delta * .9));
+                    draining = true;
                 }
-
-                logQuiet(`[STATUS] Target: ${target} | In-flight: ${batchesInFlight}/${params.maxBatches} | ` +
-                         (hackIncomeViable
-                           ? `Income: ${ns.format.number(totalIncome)} | Rate: ${ns.format.number(totalIncome / elapsed)}/s | `
-                           : `[manipulation-only mode] | `) +
-                         `Anomalies: ${anomalyCount}/${DESYNC_THRESHOLD}`);
+                if (late) cleanWindows = 0;
+                period = Math.max(flags.period, 4 * delta);
+                const time = ns.getWeakenTime(target);
+                if (Math.abs(time - params.weakenTime) > params.weakenTime * .05 ||
+                    effectiveRam < params.ramPerBatch * params.maxBatches * .85 ||
+                    (params.maxBatches < 200 && effectiveRam > params.capacity * 1.15)) draining = true;
+                if (completed && (ns.getServerMoneyAvailable(target) < ns.getServerMaxMoney(target) * .4 ||
+                    ns.getServerSecurityLevel(target) > ns.getServerMinSecurityLevel(target) + 2)) draining = true;
+                late = completed = 0;
                 startTime = Date.now();
                 totalIncome = 0; // Reset for next reporting window
             }
@@ -506,11 +546,15 @@ export async function main(ns) {
             // loop responsive without burning CPU checking an empty port.
             // Waking up at half the period means we check roughly twice per
             // batch interval — fast enough to keep the pipeline topped up.
-            await ns.sleep(Math.max(50, period / 2));
+            await ns.sleep(Math.max(10, Math.min(100, period / 2)));
         }
 
         // If we broke out of the inner loop, we hit the desync threshold.
-        log(`Desync detected on "${target}" (${anomalyCount} anomalies). Re-prepping...`);
+        if (draining && !pending.size) {
+            if (!loopBatchIndex) await ns.sleep(1000);
+            continue;
+        }
+        log('Missing worker completions for ' + target + ', re-prepping.');
 
         // Kill all in-flight workers so they don't land on an unprepped server
         // and compound the problem. We target scripts by their filename and
@@ -543,138 +587,25 @@ export async function main(ns) {
  * @param {number} actualWeakenPerThread  weaken security reduction per thread (BN-adjusted)
  */
 function calculateBatchParams(ns, target, hackPercent, delta, period, reserveRam, bnMults, hasFormulas, actualWeakenPerThread, execHosts, hackPct = 0) {
-    const maxMoney  = ns.getServerMaxMoney(target);
-    const minSec    = ns.getServerMinSecurityLevel(target);
-
-    if (!maxMoney || maxMoney <= 0) return null;
-
-    // ── Operation timings ─────────────────────────────────────────────────────
-    // We use getWeakenTime() directly rather than formulas because it accounts
-    // for the player's current state and the server's current security.
-    // We call it against the target at MIN security (since the server is prepped)
-    // which is the most optimistic timing — batches will be this fast once prepped.
     const weakenTime = ns.getWeakenTime(target);
-    const hackTime   = weakenTime * HACK_TIME_RATIO;
-    const growTime   = weakenTime * GROW_TIME_RATIO;
-
-    // ── Hack thread count ─────────────────────────────────────────────────────
-    // ns.hackAnalyze() returns the fraction of the server's money stolen
-    // per hack thread. We want to steal hackPercent of maxMoney total, so:
-    // hackThreads = hackPercent / moneyPerThread
-    // Use the hackPct passed in (from manager's HACK_GATHER cache or fetchHackPct fallback).
-    // Avoids ns.hackAnalyze (1.0 GB) in the static RAM cost.
-    const hackPctVal = (hackPct > 0) ? hackPct : _hackPctCache;
-    if (!hackPctVal || hackPctVal <= 0) return null;
-    const moneyPerHackThread = maxMoney * hackPctVal;
-    if (moneyPerHackThread <= 0) return null;
-
-    const hackThreads = Math.max(1, Math.floor(hackPercent / (moneyPerHackThread / maxMoney)));
-
-    // The actual percentage we'll steal (may differ slightly from hackPercent
-    // due to rounding hackThreads to an integer)
-    const actualHackPercent = hackThreads * moneyPerHackThread / maxMoney;
-
-    // ── Grow thread count ─────────────────────────────────────────────────────
-    // After hacking actualHackPercent, the server has (1 - actualHackPercent)
-    // of its money left. We need to multiply that back up to maxMoney.
-    // The math: growFactor = 1 / (1 - actualHackPercent)
-    //
-    // With Formulas.exe, we simulate the exact post-hack server state and
-    // ask the game for the precise thread count. Without it, we estimate
-    // conservatively and add padding proportional to how uncertain we are
-    // in bitnodes with low ServerGrowthRate.
-    // Growth estimation (no Formulas.exe path — avoids ns.getServer 2GB + ns.getPlayer 0.5GB).
-    // The estimate is accurate enough for steady-state batching; 20% padding handles BN variance.
-    // Manager uses the same formula and has already validated this target is profitable.
-    const growFactor    = 1 / Math.max(0.01, 1 - actualHackPercent);
-    const serverGrowth  = ns.getServerGrowth(target);
-    const adjRate       = Math.min(1.0035, 1 + 0.03 / Math.max(minSec, 0.01));
-    const bnGrowRate    = bnMults.ServerGrowthRate ?? 1;
-    const rawGrow       = Math.log(growFactor) / (Math.log(adjRate) * (serverGrowth * bnGrowRate / 100)) * 1.2;
-    const growThreads   = Number.isFinite(rawGrow) ? Math.max(1, Math.ceil(rawGrow)) : 2000;
-
-    // ── Weaken thread counts ──────────────────────────────────────────────────
-    // Each batch needs TWO weaken operations:
-    //
-    // W1 (before hack): establishes minimum security going into the hack.
-    //     In normal steady-state batching, the server should already be at
-    //     min security. But W1 is there to absorb any drift that slipped
-    //     through. In the first few batches, it also does real work.
-    //
-    // W2 (after hack): counteracts the security raised by hack AND grow.
-    //     Security raised by hack = hackThreads * HACK_SECURITY_PER_THREAD
-    //     Security raised by grow = growThreads * GROW_SECURITY_PER_THREAD
-    //     Total security to reduce = hack_sec + grow_sec
-    //     Threads needed = total_sec / actualWeakenPerThread
-    //
-    // Note: We split weaken threads into W1 (small, for drift correction)
-    // and W2 (larger, for full hack+grow security recovery).
-    const secFromHack   = hackThreads * HACK_SECURITY_PER_THREAD;
-    const secFromGrow   = growThreads * GROW_SECURITY_PER_THREAD;
-    const w1Threads     = Math.ceil(secFromHack / actualWeakenPerThread);           // Absorbs hack security
-    const w2Threads     = Math.ceil((secFromHack + secFromGrow) / actualWeakenPerThread); // Absorbs both
-
-    // ── RAM per batch ─────────────────────────────────────────────────────────
-    // Each worker occupies RAM from launch until its operation completes.
-    // Total RAM per batch = sum of all four workers' RAM costs * their thread counts.
-    // Uses module-level SCRIPT_RAM cache (populated once in resolveScripts).
-    const hackRam   = SCRIPT_RAM.hack;
-    const growRam   = SCRIPT_RAM.grow;
-    const weakenRam = SCRIPT_RAM.weaken;
-
-    const ramPerBatch = (hackThreads   * hackRam)   +
-                        (growThreads   * growRam)   +
-                        (w1Threads     * weakenRam) +
-                        (w2Threads     * weakenRam);
-
-    // ── Maximum concurrent batches ────────────────────────────────────────────
-    // Each batch stays in RAM from launch until its last operation (G) completes.
-    // The time a batch occupies RAM ≈ weakenTime (since W1 is the first to finish
-    // and G finishes weakenTime + 3*delta after W1 starts, roughly weakenTime total).
-    // Number of batch-slots in the timing window = weakenTime / period.
-    // But we're also limited by available RAM, so we take the minimum.
-    const timingSlots  = Math.floor(weakenTime / period);
-    const workerHosts  = getWorkerHosts(ns, execHosts);
-    const totalFreeRam = getTotalFreeRam(ns, reserveRam, workerHosts);
-    const ramSlots     = Math.floor(totalFreeRam / ramPerBatch);
-    // Cap at MAX_BATCHES_PER_TARGET regardless of RAM/timing slots.
-    // See constant definition for why this matters at PB-scale RAM.
-    const maxBatches   = Math.max(0, Math.min(timingSlots, ramSlots, MAX_BATCHES_PER_TARGET));
-
-    // ── Delay calculations ────────────────────────────────────────────────────
-    // These are the core offsets that make the timing work. See the explanation
-    // in the design walkthrough for the full derivation. The key insight is:
-    // each delay is calculated so the operation FINISHES at the right moment,
-    // not so it STARTS at the right moment.
-    //
-    // We use a scheduling buffer of 1000ms to ensure all four scripts are
-    // launched and their delay timers are running before any of them fire.
-    // This is the "buffer" term from the design discussion.
-    const buffer = 1000; // ms
-
-    // Base delays (for batch index 0). Each subsequent batch adds `period` to all four.
-    const baseDelays = {
-        // W1 just sleeps for the buffer, then fires immediately.
-        // It's the reference point — everything else is timed relative to when W1 lands.
-        w1: buffer,
-        // H lands at W1 + delta. Since hack is 3/4 shorter than weaken, it needs
-        // a large head-start delay: (weaken - hack) + delta = (1 - 0.25)*W + delta
-        h:  buffer + (weakenTime - hackTime) + delta,
-        // W2 lands at W1 + 2*delta. Same duration as W1, so just offset by 2*delta.
-        w2: buffer + 2 * delta,
-        // G lands at W1 + 3*delta. Since grow is 1/5 shorter than weaken:
-        // (weaken - grow) + 3*delta = (1 - 0.80)*W + 3*delta = 0.20*W + 3*delta
-        g:  buffer + (weakenTime - growTime) + 3 * delta,
-    };
-
+    const capacity = getTotalFreeRam(ns, reserveRam, getWorkerHosts(ns, execHosts), true);
+    const selected = best(choices({ pct: hackPct, weakenTime, period, delta,
+        minSec: ns.getServerMinSecurityLevel(target), weaken: actualWeakenPerThread,
+        growth: ns.getServerGrowth(target) * (bnMults.playerGrowth ?? 1) * (bnMults.ServerGrowthRate ?? 1),
+        ram: SCRIPT_RAM, fixed: hackPercent }), capacity);
+    if (!selected) return null;
+    const buffer = 1000;
     return {
-        weakenTime, hackTime, growTime,
-        hackThreads, growThreads, w1Threads, w2Threads,
-        hackRam, growRam, weakenRam,
-        ramPerBatch, maxBatches,
-        baseDelays, period, buffer,
-        actualHackPercent,
-        moneyPerBatch: hackThreads * moneyPerHackThread,
+        capacity, weakenTime, period, buffer, duration: selected.duration,
+        hackThreads: selected.h, growThreads: selected.g, w1Threads: selected.w1, w2Threads: selected.w2,
+        maxBatches: selected.count, ramPerBatch: selected.cost, actualHackPercent: selected.fraction,
+        moneyPerBatch: ns.getServerMaxMoney(target) * selected.fraction,
+        baseDelays: {
+            h: buffer + weakenTime * (1 - HACK_TIME_RATIO),
+            w1: buffer + delta,
+            g: buffer + weakenTime * (1 - GROW_TIME_RATIO) + 2 * delta,
+            w2: buffer + 3 * delta
+        }
     };
 }
 
@@ -684,7 +615,7 @@ function calculateBatchParams(ns, target, hackPercent, delta, period, reserveRam
 
 /**
  * Schedule a single HWGW batch: launch all four workers with their
- * calculated delays so they land in W1 → H → W2 → G order.
+ * calculated delays so they land in H → W1 → G → W2 order.
  *
  * Returns true if all four workers were successfully launched,
  * false if there wasn't enough RAM (caller should stop trying for now).
@@ -702,11 +633,13 @@ function scheduleBatch(ns, target, batchId, loopIndex, batchBaseTime, params, re
     // already snapped forward so all four delays are positive.
     const baseTime = batchBaseTime;
     const now = Date.now();
+    const drift = ns.getWeakenTime(target) - params.weakenTime;
+    if (baseTime + params.baseDelays.w1 - now < drift) return false;
     const d = {
-        w1: Math.max(0, baseTime + params.baseDelays.w1 - now),
-        h:  Math.max(0, baseTime + params.baseDelays.h  - now),
-        w2: Math.max(0, baseTime + params.baseDelays.w2 - now),
-        g:  Math.max(0, baseTime + params.baseDelays.g  - now),
+        w1: Math.max(0, baseTime + params.baseDelays.w1 - now - drift),
+        h:  Math.max(0, baseTime + params.baseDelays.h  - now - drift * HACK_TIME_RATIO),
+        w2: Math.max(0, baseTime + params.baseDelays.w2 - now - drift),
+        g:  Math.max(0, baseTime + params.baseDelays.g  - now - drift * GROW_TIME_RATIO),
     };
 
     // Build the host list — restricted to exec hosts if the partition is active,
@@ -728,7 +661,9 @@ function scheduleBatch(ns, target, batchId, loopIndex, batchBaseTime, params, re
     const launched = [];
     const w1Launched = launchWorker(ns, launched, SCRIPTS.weaken, params.w1Threads, target, d.w1, batchId, "W1", hosts, reserveRam, false);
     const hLaunched  = w1Launched && launchWorker(ns, launched, SCRIPTS.hack,   params.hackThreads, target, d.h,  batchId, "H",  hosts, reserveRam, stockFlags.manipulateHack);
+    const beforeW2 = launched.length;
     const w2Launched = hLaunched && launchWorker(ns, launched, SCRIPTS.weaken, params.w2Threads, target, d.w2, batchId, "W2", hosts, reserveRam, false);
+    const completions = launched.length - beforeW2;
     const gLaunched  = w2Launched && launchWorker(ns, launched, SCRIPTS.grow,   params.growThreads, target, d.g,  batchId, "G",  hosts, reserveRam, stockFlags.manipulateGrow);
 
     if (!gLaunched) {
@@ -745,7 +680,7 @@ function scheduleBatch(ns, target, batchId, loopIndex, batchBaseTime, params, re
     }
 
     logFn(`Scheduled batch ${batchId}: W1+${d.w1}ms H+${d.h}ms W2+${d.w2}ms G+${d.g}ms`);
-    return true;
+    return completions;
 }
 
 /**
@@ -806,58 +741,6 @@ function launchWorker(ns, launched, script, threads, target, delay, batchId, rol
 // ─────────────────────────────────────────────────────────────────────────────
 // COMPLETION PROCESSING & DESYNC DETECTION
 // ─────────────────────────────────────────────────────────────────────────────
-
-/**
- * Process a single completion message from port 1.
- * Message format: "ROLE:batchId:result"
- *
- * For "G" (grow) completions, we check whether the batch was healthy:
- * a grow factor close to 1.0 means the server was already near max money
- * when grow landed — which means the preceding hack stole less than expected,
- * which is a desync symptom. We call the anomaly callback in that case.
- *
- * For "H" (hack) completions, we report the income to the tracker callback.
- *
- * @param {NS} ns
- * @param {string} msg            raw message from the port
- * @param {Object} params         batch parameters (for expected values)
- * @param {Function} logFn
- * @param {Function} onIncome     called with money stolen when H completes
- * @param {Function} onAnomaly    called when a suspicious completion is detected
- * @param {Function} onHealthy    called when a batch completes normally
- */
-function processWorkerCompletion(ns, msg, params, logFn, onIncome, onAnomaly, onHealthy) {
-    const parts = msg.split(":");
-    if (parts.length < 3) return;
-
-    const [role, , resultStr] = parts;
-    const result = parseFloat(resultStr);
-
-    if (role === "H") {
-        // Track income. Even $0 (failed hack) is fine to report — the grow
-        // that follows will still restore the server, and W2 will still fix security.
-        onIncome(result);
-
-    } else if (role === "G") {
-        // A grow factor of exactly 1.0 (or very close to it) means the server
-        // was already at maximum money when grow landed. This SHOULD be normal
-        // if hack stole very little — but in context, it signals that something
-        // is off. Either hack failed (server not fully prepped), or there's
-        // overlap between batches.
-        //
-        // We use 1.001 as the threshold: anything below that is suspicious.
-        // This value may need tuning — if you get too many false desync recoveries,
-        // raise it slightly; if desyncs cascade before detection, lower it.
-        if (result < 1.001) {
-            logFn(`Anomaly: G result ${result.toFixed(6)} suggests server was already at max money`);
-            onAnomaly();
-        } else {
-            onHealthy();
-        }
-    }
-    // W1 and W2 completions are not currently used for desync detection,
-    // but their messages are still read from the port to keep it clear.
-}
 
 // ─────────────────────────────────────────────────────────────────────────────
 // PREP MANAGEMENT
@@ -1075,11 +958,7 @@ function getWorkerHosts(ns, execHosts) {
     // Require execHosts from manager — removes the getAllRootedHosts fallback
     // (and thus ns.scan + ns.hasRootAccess from batcher's static RAM cost).
     // In standalone mode (no manager), pass a Set(['home']) for home-only operation.
-    const hosts = execHosts && execHosts.size > 0
-        ? [...execHosts].filter(h => ns.serverExists(h))
-        : ['home']; // safe fallback: home-only when no partition active
-    if (!hosts.includes('home') && ns.getServerMaxRam('home') > HOME_RAM_THRESHOLD)
-        hosts.push('home');
+    const hosts = execHosts ? [...execHosts].filter(h => ns.serverExists(h)) : ['home'];
     return hosts.sort((a, b) => (a === "home" ? 1 : 0) - (b === "home" ? 1 : 0));
 }
 
@@ -1088,11 +967,12 @@ function getWorkerHosts(ns, execHosts) {
  * Accepts a pre-built host list so callers control which servers are in scope —
  * this is what enforces the exec host partition.
  */
-function getTotalFreeRam(ns, reserveRam, hosts) {
+function getTotalFreeRam(ns, reserveRam, hosts, planning = false) {
     let total = 0;
     for (const host of hosts) {
         const reserve = host === "home" ? Math.max(reserveRam, HOME_RAM_RESERVE) : 0;
-        total += Math.max(0, ns.getServerMaxRam(host) - ns.getServerUsedRam(host) - reserve);
+        const free = Math.max(0, ns.getServerMaxRam(host) - ns.getServerUsedRam(host) - reserve);
+        total += planning ? usable(free, SCRIPT_RAM) : free;
     }
     return total;
 }

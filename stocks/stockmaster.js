@@ -86,6 +86,8 @@ export async function main(ns) {
         await runCommand(ns, `ns.ps().filter(proc => proc.filename == '${ns.getScriptName()}' && !proc.args.includes('-l') && !proc.args.includes('--liquidate'))` +
             `.forEach(proc => ns.kill(proc.pid))`, '/Temp/kill-stockmarket-scripts.js');
         log(ns, 'INFO: Checking for and liquidating any stocks...', false, 'info');
+        ns.write('/Temp/stock-probabilities.txt', '{}', 'w');
+        ns.write('/Temp/stock-has-positions.txt', 'false', 'w');
         await liquidate(ns); // Sell all stocks
         return;
     } // Otherwise, prevent multiple instances of this script from being started, even with different args.
@@ -443,7 +445,9 @@ async function updateForecast(ns, allStocks, has4s) {
     }
     // Write out a file of stock probabilities so that other scripts can make use of this (e.g. hack orchestrator can manipulate the stock market)
     await ns.write('/Temp/stock-probabilities.txt', JSON.stringify(Object.fromEntries(
-        allStocks.map(stk => [stk.sym, { prob: stk.prob, sharesLong: stk.sharesLong, sharesShort: stk.sharesShort }]))), "w");
+        allStocks.map(stk => [stk.sym, { prob: stk.prob, sharesLong: stk.sharesLong, sharesShort: stk.sharesShort,
+            price: stk.price, vol: stk.vol, asOf: Date.now(), mock,
+            liquidating: !!(options.l || options.liquidate) }]))), "w");
 	
 	// Write a lightweight flag so hwgw-batcher.js can skip stock manipulation
     // when we hold no open positions (avoids nudging forecasts for no benefit).

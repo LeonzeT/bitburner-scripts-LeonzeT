@@ -1,3 +1,4 @@
+import { position } from '../hacking/hwgw-plan.js';
 import {
     fitsHome, factionRam, stockRam,
     formatMoney, formatRam, formatDuration, formatDateTime, formatNumber, formatNumberShort,
@@ -2165,18 +2166,16 @@ export async function main(ns) {
             if (failedStockUpdates % 60 == 10) // Periodically warn if stockmaster is not running (or not generating the required file)
                 log(ns, `WARNING: The file "/Temp/stock-probabilities.txt" has been missing or empty the last ${failedStockUpdates} attempts.` +
                     `\nEnsure stockmaster.js is running, or turn off the --stock-manipulation flag when running.`, false, 'warning');
-            return
-        }
-        failedStockUpdates = 0;
-        updatedPositions = JSON.parse(updatedPositions); // Should be a dict of stock symbol -> prob left by the stockmaster.js script.
-        // Strengthen whatever trend a stock currently has, whether we own it or not
+            updatedPositions = '{}';
+        } else failedStockUpdates = 0;
+        try { updatedPositions = JSON.parse(updatedPositions) || {}; } catch { updatedPositions = {}; }
         const newShouldManipulateGrow = {}, newShouldManipulateHack = {}, newServersWithOwnedStock = [];
         Object.keys(serverStockSymbols).forEach(server => {
             const sym = serverStockSymbols[server];
-            const pos = updatedPositions[sym];
-            newShouldManipulateGrow[server] = pos.sharesLong > 0 ? true : pos.prob >= 0.5; // If bullish, grow should be made to influence stock
-            newShouldManipulateHack[server] = pos.sharesShort > 0 ? true : pos.prob < 0.5; // If bearish, hack should be made to influence stock
-            if (pos.sharesLong > 0 || pos.sharesShort > 0) newServersWithOwnedStock.push(server); // Keep track of servers we own stock in so we can prioritize hacking them in stockFocus mode
+            const exposure = position(updatedPositions[sym]);
+            newShouldManipulateGrow[server] = exposure > 0;
+            newShouldManipulateHack[server] = exposure < 0;
+            if (exposure) newServersWithOwnedStock.push(server);
         });
         if (stockFocus) { // Detect any positions that have reversed and kill all active hack/grow scripts against that server set to manipulate in the wrong direction
             const newLongPositions = Object.keys(serverStockSymbols).filter(server => newShouldManipulateGrow[server] && !shouldManipulateGrow[server]);

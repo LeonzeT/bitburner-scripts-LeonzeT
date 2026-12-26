@@ -1,3 +1,4 @@
+import { choices, best, allocate, position, usable } from './hwgw-plan.js';
 /**
  * hwgw-manager.js — HWGW Batcher Coordinator
  *
@@ -11,13 +12,7 @@
  *
  *   3. DAEMON.JS COORDINATION — claims purchased servers as exclusive execution
  *      hosts for worker scripts, writes that claim to a shared file so daemon.js
- *      knows to stay off those hosts. Reads the home RAM reserve from reserve.txt
- *      so both systems respect the same boundary.
- *
- * Partition strategy (agreed design):
- *   - hwgw workers run on purchased servers ("daemon-*") only
- *   - daemon.js runs on home + world servers
- *   - This prevents RAM contention between the two systems
+ *      knows to stay off those hosts. Surplus hosts remain available to the daemon.
  *
  * Usage:
  *   run hwgw-manager.js [--targets N] [--hack-percent 0-1] [--period ms]
@@ -26,9 +21,7 @@
  * Args:
  *   --targets         How many targets to batch simultaneously (0 = auto, default)
  *                     Auto mode picks as many targets as needed to saturate purchased server RAM.
- *                     Multi-target only worth it if top targets have very
- *                     different weaken times. Default of 1 is almost always optimal.
- *   --hack-percent    Fraction of max money to steal per batch (default: 0.25)
+ *   --hack-percent    Fixed fraction to steal per batch (default: automatic)
  *                     Higher = more money per batch but fewer concurrent batches.
  *                     With billions from blackjack, 10% is a reasonable default.
  *   --period          ms between batch starts (default: 200, must be >= 4×delta)
@@ -117,9 +110,7 @@ export async function main(ns) {
   const flags = ns.flags([
     ["targets", 0],  // 0 = auto-scale to fill available RAM
                      // set > 0 to cap the number of simultaneous targets
-    ["hack-percent", 0.25],   // 25% — more aggressive to fill large RAM pools (3 PB+)
-    // because with 5-10B starting cash, faster income matters more
-    // than maximising concurrent batch depth at low money levels
+    ["hack-percent", 0], // 0 optimizes integer threads for each target's slice
     ["period", 200],           // ms between batch starts. MUST be >= 4×delta to avoid batch overlap.
                                // With delta=50: min period=200. Lower values cause operations from
                                // consecutive batches to interleave, corrupting server state.
@@ -142,8 +133,8 @@ export async function main(ns) {
   const maxTargets = flags["targets"];  // 0 = auto-detect below; clamped in selectTargets
   let hackPercent = flags["hack-percent"];
   const worldMinRam = flags["world-server-min-ram"];
-  const period = flags["period"];
-  const delta = flags["delta"];
+  const delta = Math.max(10, flags.delta);
+  const period = Math.max(4 * delta, flags.period);
   const minHackChance = flags["min-hack-chance"];
   const rawMinMoney = flags["min-money"];
   const quiet = flags["quiet"];
@@ -217,8 +208,8 @@ export async function main(ns) {
   // estimateScore() contributes 0 and the manipulation bonus carries all the weight,
   // naturally ranking stock-linked servers highest. This removes every BN-specific
   // branch — the same code path handles BN1, BN8, BN9, BN12, and everything else.
-  const hackIncomeViable = bnMults.ScriptHackMoney * bnMults.ScriptHackMoneyGain > 0;
-  hackIncomeViableGlobal = hackIncomeViable; // expose to estimateScore()
+  const hackIncomeViable = (bnMults.ScriptHackMoney ?? 1) * (bnMults.ScriptHackMoneyGain ?? 1) > 0;
+  hackIncomeViableGlobal = hackIncomeViable;
   const stockPositionsFile = '/Temp/stock-probabilities.txt';
 
   if (!hackIncomeViable) {
@@ -234,7 +225,9 @@ export async function main(ns) {
     }
     logAlways(`INFO: Hack income disabled this BN — running in stock-manipulation-only mode.`);
   }
-  const actualWeakenPerThread = WEAKEN_SECURITY_PER_THREAD * bnMults.ServerWeakenRate;
+  const actualWeakenPerThread = WEAKEN_SECURITY_PER_THREAD * (bnMults.ServerWeakenRate ?? 1);
+  ns.write('/Temp/hwgw-rates.txt', JSON.stringify({ ...bnMults,
+    playerGrowth: ns.getPlayer().mults?.hacking_grow ?? 1, timestamp: Date.now() }), 'w');
   const hasFormulas = ns.fileExists("Formulas.exe", "home");
 
   // ── State ─────────────────────────────────────────────────────────────────
@@ -248,10 +241,9 @@ export async function main(ns) {
   let targetExecSlices = new Map(); // target → assigned server list
   let currentTargets = [];
   let lastPositionSnapshot = ''; // JSON of owned positions, for change detection
-  let prepPid = 0; // PID of the last prep launched (for kill-on-retarget)
   const prepPids = new Map(); // target → prep PID (for gate-before-batcher)
   let lastForceTarget = null; // Last value of the force-target file, to detect changes
-  let lastUtilCheck = 0; // Timestamp of last RAM utilization check
+  plannedSlices = new Map();
 
   logAlways(`hwgw-manager started. Targets: ${maxTargets}, hackPercent: ${(hackPercent * 100).toFixed(0)}%, minMoney: ${formatMoneyThreshold(minMoney)}${userSpecifiedMinMoney ? '' : ' (auto)'}`);
 
@@ -318,8 +310,6 @@ export async function main(ns) {
           const pCount = getPurchasedServers(ns).length;
           const wCount = execHosts.length - pCount;
           await copyWorkerScripts(ns, execHosts, logQuiet);
-          if (currentTargets.length) targetExecSlices = assignExecSlices(ns, currentTargets, execHosts,
-            hackPercent, period, bnMults, hasFormulas, actualWeakenPerThread, logQuiet);
           logAlways(`Exec hosts updated (${prevCount}→${execHosts.length}): ${pCount} purchased + ${wCount} world `);
         } else {
           logAlways(`Exec hosts cleared — purchased servers reset (aug install?). Waiting for new servers.`);
@@ -346,7 +336,7 @@ export async function main(ns) {
       const pos = readStockPositions(ns);
       const snapshot = pos ? JSON.stringify(
         Object.fromEntries(Object.entries(pos)
-          .filter(([, v]) => (v.sharesLong ?? 0) > 0 || (v.sharesShort ?? 0) > 0)
+          .filter(([, v]) => position(v))
           .map(([k, v]) => [k, { l: v.sharesLong, s: v.sharesShort }])
         )) : '';
       if (snapshot !== lastPositionSnapshot) {
@@ -368,21 +358,21 @@ export async function main(ns) {
         actualWeakenPerThread, execHosts, player, logQuiet,
         readStockPositions(ns));
 
-      // A 25% batch often cannot fit the first few servers. Try smaller batches
-      // before releasing the hosts, respecting explicit user thresholds.
-      if (!newTargets.length && !currentTargets.length && !lastForceTarget && execHosts.length) {
-        const floor = userSpecifiedMinMoney ? minMoney : 0;
-        const fractions = ns.args.includes('--hack-percent') ? [hackPercent] : [0.05, 0.01, 0.002];
-        for (const fraction of fractions) {
-          newTargets = await selectTargets(ns, maxTargets, minHackChance, floor, fraction, period,
-            bnMults, hasFormulas, actualWeakenPerThread, execHosts, player, logQuiet, readStockPositions(ns));
-          if (newTargets.length) { hackPercent = fraction; break; }
-        }
+      // Only relax an automatically derived money floor.
+      if (!newTargets.length && !currentTargets.length && !lastForceTarget &&
+          execHosts.length && minMoney && !userSpecifiedMinMoney) {
+        newTargets = await selectTargets(ns, maxTargets, minHackChance, 0, hackPercent, period,
+          bnMults, hasFormulas, actualWeakenPerThread, execHosts, player, logQuiet, readStockPositions(ns));
       }
       // Check if our target list has changed. If a better target emerged,
       // kill the batcher on the old target and let it restart on the new one.
+      if (lastForceTarget) plannedSlices = new Map([[lastForceTarget, execHosts]]);
       const targetsChanged = !arraysEqual(currentTargets, newTargets);
-      if (targetsChanged && newTargets.length > 0) {
+      const positionsClosed = !hackIncomeViableGlobal && !lastForceTarget &&
+        !Object.values(readStockPositions(ns) || {}).some(row => position(row));
+      if (!targetsChanged && newTargets.length)
+        targetExecSlices = publishSlices(ns, newTargets);
+      if (targetsChanged && (newTargets.length || positionsClosed || !execHosts.length)) {
         if (currentTargets.length > 0) {
           logAlways(`Target update: ${currentTargets.join(", ")} → ${newTargets.join(", ")}`);
           for (const oldTarget of currentTargets) {
@@ -395,33 +385,26 @@ export async function main(ns) {
 
         // Assign per-target server slices so batchers don't contend for RAM.
         // Must happen before prep launch so prep also uses the correct slice.
-        targetExecSlices = assignExecSlices(ns, currentTargets, execHosts,
-          hackPercent, period, bnMults, hasFormulas, actualWeakenPerThread, logQuiet);
+        targetExecSlices = publishSlices(ns, currentTargets);
 
-        // Kill old prep if running
-        if (prepPid > 0 && ns.isRunning(prepPid)) {
-          ns.kill(prepPid);
-          logQuiet(`Killed old prep PID ${prepPid}`);
-        }
         // Launch one prep per target, each constrained to its own server slice.
         // This prevents prep from one target eating into the RAM another
         // batcher needs, which would cause immediate desyncs on that batcher.
-        let lastPrepPid = 0;
         for (const t of currentTargets) {
+          if ((activeBatchers.has(t) && ns.isRunning(activeBatchers.get(t).pid)) || (prepPids.has(t) && ns.isRunning(prepPids.get(t)))) continue;
           ns.write(`/Temp/hwgw-prep-${t}.txt`, "", "w");
           const slice = targetExecSlices.get(t) ?? execHosts;
           // Prep reads its per-target slice from /Temp/hwgw-exec-hosts-{target}.txt.
+          if (ns.getScriptRam(PREP_SCRIPT, 'home') > ns.getServerMaxRam('home') - ns.getServerUsedRam('home')) continue;
           const pp = ns.exec(PREP_SCRIPT, "home", 1, t,
             "--reserve", reserveRam, "--quiet");
           if (pp > 0) {
             logQuiet(`Launched prep for "${t}" on ${slice.length} servers (PID ${pp})`);
-            lastPrepPid = pp;
             prepPids.set(t, pp); // track for batcher gate
           } else {
             logAlways(`WARNING: Could not launch prep for "${t}" (insufficient RAM?). Batcher will self-prep.`);
           }
         }
-        prepPid = lastPrepPid; // track last launched for watchdog checks
       }
       lastTargetEval = now;
 
@@ -494,67 +477,6 @@ export async function main(ns) {
         }
       }
     }
-
-    // ── Write status file ─────────────────────────────────────────────────
-    // A lightweight status snapshot that dashboard scripts (or tail windows)
-    // can read. Not critical — we don't block on it.
-    //
-    // ── Watchdog: RAM underutilization ────────────────────────────────────
-    // estimateRamPerBatch can overestimate by 2-5× (Formulas.exe grow thread
-    // count differs at scoring time vs batch time, server security state varies,
-    // etc.). This causes auto-scaling to pick too few targets, leaving most of
-    // the exec pool idle. After batchers stabilize (~60s), measure actual usage
-    // and add more targets if utilization is below 60%.
-    // Batchers are considered stable after 15 seconds (down from 60s).
-    // One full weaken cycle on the average target takes 5-30 seconds;
-    // after that, RAM usage is representative and underutilization is detectable.
-    const allBatchersStable = currentTargets.length > 0 &&
-      [...activeBatchers.values()].every(b => now - b.startTime > 15000 && ns.isRunning(b.pid));
-    if (allBatchersStable && now - (lastUtilCheck ?? 0) > 15000) {
-      lastUtilCheck = now;
-      const workerHosts = execHosts && execHosts.length > 0
-        ? execHosts.filter(h => ns.serverExists(h))
-        : getAllRootedHosts(ns).filter(h => h !== "home");
-      const totalMaxRam = workerHosts.reduce((s, h) => s + ns.getServerMaxRam(h), 0);
-      const totalUsedRam = workerHosts.reduce((s, h) => s + ns.getServerUsedRam(h), 0);
-      const utilization = totalMaxRam > 0 ? totalUsedRam / totalMaxRam : 1;
-
-      if (utilization < 0.60 && currentTargets.length < 20) {
-        const player = hasFormulas ? ns.getPlayer() : null;
-        // Pass a high maxTargets (not 0/auto) so selectTargets returns ALL viable
-        // targets ranked by score. Auto-scaling (maxTargets=0) would re-run the
-        // overestimating RAM loop and return too few candidates — the exact bug
-        // that brought us here.
-        const stockPosWatchdog = readStockPositions(ns);
-        const allScored = await selectTargets(ns, 20, minHackChance, minMoney, hackPercent,
-          period, bnMults, hasFormulas, actualWeakenPerThread, execHosts, player, logQuiet,
-          stockPosWatchdog);
-        const newCandidates = allScored.filter(t => !currentTargets.includes(t));
-        // Scale additions by how underutilized we are: 20% used → add 4, 50% used → add 2
-        const toAdd = newCandidates.slice(0, Math.max(1, Math.ceil((1 - utilization) * 5)));
-        if (toAdd.length > 0) {
-          logAlways(`RAM underutilized: ${(utilization * 100).toFixed(0)}% of ${ns.format.ram(totalMaxRam)}. ` +
-            `Adding ${toAdd.length} target(s): ${toAdd.join(", ")}`);
-          currentTargets.push(...toAdd);
-          // Prep and launch batchers for new targets
-          // Recompute slices for the expanded target list
-          targetExecSlices = assignExecSlices(ns, currentTargets, execHosts,
-            hackPercent, period, bnMults, hasFormulas, actualWeakenPerThread, logQuiet);
-          for (const t of toAdd) {
-            ns.write(`/Temp/hwgw-prep-${t}.txt`, "", "w");
-            const slice = targetExecSlices.get(t) ?? execHosts;
-            const prepP = ns.exec(PREP_SCRIPT, "home", 1, t,
-              "--reserve", reserveRam, "--quiet");
-            if (prepP > 0) {
-              logQuiet(`Launched prep for "${t}" on ${slice.length} servers (PID ${prepP})`);
-              prepPids.set(t, prepP);
-            }
-          }
-          // Force immediate batcher launch on next loop iteration
-          lastTargetEval = now;
-        }
-      }
-    }
     const status = {
       timestamp: now,
       targets: currentTargets,
@@ -586,105 +508,23 @@ export async function main(ns) {
 // TARGET SELECTION
 // ─────────────────────────────────────────────────────────────────────────────
 
-/**
- * Assign specific server slices to each target so batchers don't contend for RAM.
- *
- * Each target gets a dedicated subset of exec hosts whose combined free RAM covers
- * ramPerBatch × min(timingSlots, MAX_BATCHES_PER_TARGET). Servers are sorted largest
- * first so big servers fill quota quickly. A target that can't be fully covered still
- * gets as many servers as are available — the batcher's own RAM check will clamp it.
- *
- * The global hwgw-exec-hosts.txt (for daemon.js) is unchanged.
- * Per-target files: /Temp/hwgw-exec-hosts-{target}.txt
- *
- * @param {NS} ns
- * @param {string[]} targets        — ordered list of targets (best first)
- * @param {string[]} execHosts      — full list of available exec hosts
- * @param {number}   period
- * @param {Object}   bnMults
- * @param {boolean}  hasFormulas
- * @param {number}   actualWeakenPerThread
- * @param {Function} logFn
- * @returns {Map<string, string[]>}  target → assigned servers
- */
-function assignExecSlices(ns, targets, execHosts, hackPercent, period, bnMults, hasFormulas, actualWeakenPerThread, logFn) {
-  if (!execHosts || execHosts.length === 0 || targets.length === 0)
-    return new Map(targets.map(t => [t, execHosts ?? []]));
-
-  // Single target — give it everything
-  if (targets.length === 1) {
-    ns.write(`/Temp/hwgw-exec-hosts-${targets[0]}.txt`, JSON.stringify(execHosts), 'w');
-    return new Map([[targets[0], execHosts]]);
-  }
-
-  // Sort servers largest-first so quota is filled with fewest servers
-  const sorted = execHosts
-    .filter(h => ns.serverExists(h))
-    .sort((a, b) => ns.getServerMaxRam(b) - ns.getServerMaxRam(a));
-
-  // Compute needed RAM per target
-  const neededRam = new Map();
-  for (const target of targets) {
-    // Read rpb cache first (written by batcher after first run). Fall back to
-    // ns.hackAnalyze for the hackPct estimate — 0 GB via RAM-dodge isn't possible
-    // here, so we call it directly (this is inside a helper, not a hot loop).
-    // If neither is available yet, use 0.01 as a conservative placeholder.
-    let hackPctForSlice = 0.01;
-    try {
-      const cachedRpb = ns.read(`/Temp/hwgw-rpb-${target}.txt`);
-      if (cachedRpb && cachedRpb !== '') {
-        const c = JSON.parse(cachedRpb);
-        if (c?.ramPerBatch > 0 && (Date.now() - (c.timestamp ?? 0)) < 10*60*1000) {
-          neededRam.set(target, c.ramPerBatch * Math.min(MAX_BATCHES_PER_TARGET,
-            Math.floor(ns.getWeakenTime(target) / period)));
-          continue; // skip estimateRamPerBatch entirely — we have the real value
-        }
-      }
-      hackPctForSlice = ns.hackAnalyze(target) || 0.01;
-    } catch { /* keep 0.01 default */ }
-    const rpb = estimateRamPerBatch(ns, target,
-      hackPctForSlice, hackPercent, period, bnMults, hasFormulas, actualWeakenPerThread);
-    const weakenTime = ns.getWeakenTime(target);
-    const timingSlots = Math.max(1, Math.floor(weakenTime / period));
-    const batches = Math.min(timingSlots, MAX_BATCHES_PER_TARGET);
-    neededRam.set(target, rpb ? rpb * batches : 0);
-  }
-
-  // Greedily assign servers to targets
-  const assigned = new Map(targets.map(t => [t, []]));
-  const usedBy   = new Map();  // server → target
-
-  const totalSortedRam = sorted.reduce((s, h) => s + ns.getServerMaxRam(h), 0);
-  const perTargetFairShare = totalSortedRam / Math.max(1, targets.length);
-
-  for (const target of targets) {
-    let covered = 0;
-    const needed = neededRam.get(target) ?? 0;
-    // If RPB is unknown (needed=0), cap at a fair share so we don't starve others.
-    const cap = needed > 0 ? needed : perTargetFairShare;
-    for (const host of sorted) {
-        if (usedBy.has(host)) continue;
-        const ram = ns.getServerMaxRam(host);
-        assigned.get(target).push(host);
-        usedBy.set(host, target);
-        covered += ram;
-        if (covered >= cap) break;
-    }
+let plannedSlices = new Map();
+function publishSlices(ns, targets) {
+  // Leave whole hosts that cannot increase throughput available to daemon XP jobs.
+  ns.write(EXEC_HOSTS_FILE, JSON.stringify([...plannedSlices.values()].flat()), 'w');
+  for (const t of targets)
+    ns.write('/Temp/hwgw-exec-hosts-' + t + '.txt', JSON.stringify(plannedSlices.get(t) || []), 'w');
+  return plannedSlices;
 }
 
-  // Any unassigned servers (rare: more servers than needed) go to first target
-  for (const host of sorted) {
-    if (!usedBy.has(host)) assigned.get(targets[0]).push(host);
-  }
-
-  // Write per-target files
-  for (const [target, hosts] of assigned) {
-    ns.write(`/Temp/hwgw-exec-hosts-${target}.txt`, JSON.stringify(hosts), 'w');
-    logFn(`Exec slice for "${target}": ${hosts.length} servers, ` +
-      `${ns.format.ram(hosts.reduce((s,h) => s + ns.getServerMaxRam(h), 0))} total`);
-  }
-
-  return assigned;
+// Reclaim only our worker capacity in projections. Actual launches always
+// check free RAM again. Unrelated scripts remain charged against each host.
+function capacity(ns, name) {
+  const max = ns.getServerMaxRam(name);
+  const own = ns.ps(name).reduce((sum, p) => sum + (WORKER_SCRIPTS.includes(p.filename)
+    ? p.threads * ns.getScriptRam(p.filename, 'home') : 0), 0);
+  return { name, gb: usable(Math.min(max, Math.max(0, max - ns.getServerUsedRam(name) + own)),
+    { hack: HACK_RAM, grow: GROW_RAM, weaken: WEAKEN_RAM }) };
 }
 
 // Server → stock symbol map (mirrors hwgw-batcher.js and daemon.js).
@@ -722,70 +562,21 @@ function readStockPositions(ns) {
   }
 }
 
-// Weight applied to the stock manipulation bonus in the unified score.
-// Calibrated so that in BN8 (hackIncome=0) a server with a $1B short position
-// scores comparably to a good income target in BN1. Tune upward if you want
-// HWGW to prioritise manipulation more aggressively in income BNs.
-const STOCK_MANIP_WEIGHT = 0.15;
-
-// Set once at startup by main() so estimateScore() can read it without
-// needing to be passed an extra argument through every call chain.
 let hackIncomeViableGlobal = true;
 
-/**
- * Scan all rooted servers, score them, and return the top N targets.
- *
- * The scoring formula is:
- *   score = (maxMoney × hackChance × hackPercent) / (weakenTime × ramPerBatch)
- *
- * This is money/sec/GB — the quantity we want to maximise. Breaking it down:
- *   - maxMoney × hackPercent = money stolen per successful batch
- *   - hackChance = probability that hack actually succeeds (failed hacks waste
- *     an entire batch's timing window with no income)
- *   - weakenTime = how long one batch occupies RAM (approximately)
- *   - ramPerBatch = how much RAM one batch costs
- *
- * Dividing by both time and RAM gives us a true efficiency score. A server
- * with $50B max money but a 5-minute weaken time and 20 GB/batch will score
- * lower than a server with $10B, 30-second weaken time, and 7 GB/batch.
- *
- * @param {NS} ns
- * @param {number} maxTargets  0 = return as many targets as needed to fill available RAM
- * @param {number} minHackChance
- * @param {number} hackPercent
- * @param {number} period
- * @param {Object} bnMults
- * @param {boolean} hasFormulas
- * @param {number} actualWeakenPerThread
- * @param {string[]} execHosts        — purchased servers (used for RAM estimate)
- * @param {Function} logFn
- * @returns {string[]} sorted list of target hostnames, best first
- */
 async function selectTargets(ns, maxTargets, minHackChance, minMoney, hackPercent, period,
   bnMults, hasFormulas, actualWeakenPerThread, execHosts, player, logFn, stockPositions = null) {
   const myHackLevel = ns.getHackingLevel();
   const scored = [];
+  const playerGrowth = ns.getPlayer().mults?.hacking_grow ?? 1;
   const usesPreparedChance = hasFormulas && !!player;
-
-  // Compute total available exec-host RAM once, before scoring.
-  // Passed to estimateScore so ranking blends efficiency vs absolute $/s:
-  // RAM-scarce  → score ∝ $/s/GB  (don't waste RAM on low-yield targets)
-  // RAM-abundant → score ∝ $/s    (maximise raw income; RAM isn't the constraint)
-  // The crossover is ~5 TB for typical top targets at period=220ms.
-  //
-  // Game limits (ServerPurchases.ts / Constants.ts):
-  //   CloudServerMaxRam = 2^20 GB = 1 PB per server (BN10: ×0.5 = 512 TB)
-  //   CloudServerLimit  = 25 servers               (BN9: ×0, BN10: ×0.6 = 15)
-  const workerHosts = execHosts && execHosts.length > 0
-    ? execHosts.filter(h => ns.serverExists(h))
-    : getAllRootedHosts(ns).filter(h => h !== "home");
-  const totalRam = workerHosts.reduce(
-    (sum, h) => sum + Math.max(0, ns.getServerMaxRam(h) - ns.getServerUsedRam(h)), 0
-  );
+  const hosts = (execHosts || []).filter(h => ns.serverExists(h)).map(h => capacity(ns, h));
+  const totalRam = hosts.reduce((sum,h) => sum + h.gb, 0);
+  const delta = ns.args.includes("--delta") ? Math.max(10, Number(ns.args[ns.args.indexOf("--delta") + 1]) || 50) : 50;
 
   if (totalRam <= 0) {
     logFn(`No viable targets: exec RAM is 0. No purchased servers? All servers full? ` +
-      `Exec hosts: ${execHosts?.length ?? 0} (${workerHosts.length} exist).`);
+      `Exec hosts: ${hosts.length}.`);
     return [];
   }
 
@@ -803,6 +594,7 @@ async function selectTargets(ns, maxTargets, minHackChance, minMoney, hackPercen
   const allRooted = getAllRootedHosts(ns);
   const hackData = await precomputeHackData(ns, allRooted, hasFormulas, player);
 
+  ns.write('/Temp/hwgw-analysis.txt', JSON.stringify({timestamp: Date.now(), data: hackData}), 'w');
   for (const host of allRooted) {
     const maxMoney = ns.getServerMaxMoney(host);
     const reqLevel = ns.getServerRequiredHackingLevel(host);
@@ -814,317 +606,47 @@ async function selectTargets(ns, maxTargets, minHackChance, minMoney, hackPercen
     if (usesPreparedChance && hd.hackChance < minHackChance) { skipChance++; continue; }
 
     const weakenTime = ns.getWeakenTime(host);
-    const score = estimateScore(ns, host, maxMoney, hd.hackChance, hd.hackPct, hackPercent,
-      weakenTime, period, bnMults, hasFormulas,
-      actualWeakenPerThread, player, totalRam, stockPos);
-    if (score > 0) {
-      scored.push({ host, score, weakenTime, maxMoney, hackChance: hd.hackChance, hackPct: hd.hackPct });
-    } else {
-      skipRam++;
+    const exposure = Math.abs(position(stockPos?.[SERVER_STOCK_SYMBOLS[host]]));
+    if (!hackIncomeViableGlobal && !exposure) continue;
+    let timing;
+    try {
+      const report = JSON.parse(ns.read('/Temp/hwgw-performance-' + host + '.txt') || '{}');
+      if (Date.now() - report.timestamp < 90000) timing = report;
+    } catch { /* use requested spacing */ }
+    const rows = choices({ pct: hd.hackPct, weakenTime,
+      period: Math.max(period, timing?.period || 0), delta: Math.max(delta, timing?.delta || 0),
+      growth: ns.getServerGrowth(host) * playerGrowth * (bnMults.ServerGrowthRate ?? 1),
+      minSec: ns.getServerMinSecurityLevel(host), weaken: actualWeakenPerThread,
+      ram: { hack: HACK_RAM, grow: GROW_RAM, weaken: WEAKEN_RAM },
+      fixed: hackIncomeViableGlobal ? hackPercent : .002 });
+    if (!rows.length) continue;
+    const cash = maxMoney * hd.hackChance * (bnMults.ScriptHackMoneyGain ?? 1);
+    // Bounded ranking preference only. Never count stock influence as earned cash.
+    const value = hackIncomeViableGlobal ? cash * (1 + .1 * exposure / (maxMoney + exposure)) : exposure;
+    if (value > 0) scored.push({ host, rows, value, cash });
+  }
+  const controllerRam = ns.getScriptRam(BATCHER_SCRIPT, 'home');
+  if (!(controllerRam > 0)) return [];
+  const existing = ns.ps('home').filter(p => p.filename === BATCHER_SCRIPT).length;
+  const room = ns.getServerMaxRam('home') - ns.getServerUsedRam('home');
+  const cap = Math.min(maxTargets > 0 ? maxTargets : 20,
+    existing + Math.max(0, Math.floor(room / controllerRam)));
+  plannedSlices = allocate(scored, hosts, cap);
+  // Estimate marginal cash from one extra host. Exclude speculative stock returns.
+  const capacities = new Map(hosts.map(h => [h.name, h.gb]));
+  const gains = {};
+  for (let gb = 2; gb <= 2 ** 20; gb *= 2) {
+    let extra = 0;
+    for (const c of scored) {
+      if (!plannedSlices.has(c.host) && plannedSlices.size >= cap) continue;
+      const used = (plannedSlices.get(c.host) || []).reduce((s,h) => s + capacities.get(h), 0);
+      extra = Math.max(extra, c.cash * ((best(c.rows, used + gb)?.rate || 0) - (best(c.rows, used)?.rate || 0)));
     }
+    gains[gb] = extra;
   }
-
-  scored.sort((a, b) => b.score - a.score);
-
-  if (scored.length === 0) {
-    logFn(`No viable targets. Filtered: ${skipNoMoney} no-money, ${skipLevel} level (need <=${myHackLevel}),`
-      + ` ${skipMinMoney} below min-money ($${(minMoney/1e6).toFixed(0)}M),`
-      + ` ${skipChance} low-${usesPreparedChance ? 'prep-' : ''}chance (<${(minHackChance*100).toFixed(0)}%),`
-      + ` ${skipRam} zero-score (exec RAM=${ns.format.ram(totalRam)}).`);
-    return [];
-  }
-
-  // Log the top few candidates so the player can see what the scorer found
-  const topN = scored.slice(0, Math.min(5, scored.length));
-  logFn(`Target scores (top ${topN.length}) [exec RAM: ${ns.format.ram(totalRam)}]:`);
-  for (const { host, score, weakenTime, maxMoney, hackChance } of topN) {
-    logFn(`  ${host.padEnd(20)} score=${ns.format.number(score)} ` +
-      `money=${ns.format.number(maxMoney)} ` +
-      `W=${(weakenTime / 1000).toFixed(1)}s ` +
-      `chance=${(hackChance * 100).toFixed(0)}%${usesPreparedChance ? ' (prepped)' : ''}`);
-  }
-
-  // Auto-detect: pick as many targets as needed to fill purchased server RAM.
-  // totalRam already computed above — reuse it here.
-  let effectiveMax = Math.max(1, maxTargets);
-  if (maxTargets <= 0 && scored.length > 0) {
-    // Walk down the ranked list and add targets until we run out of RAM.
-    // Each target's RAM cost is estimated individually.
-    //
-    // Per-target cap: no single target can claim more than 40% of total exec RAM.
-    // Without this cap, the top target (short weakenTime, many timing slots) can
-    // consume the entire estimate, leaving 0 for other targets. In practice the
-    // batcher often uses far less than estimated (Formulas.exe produces different
-    // grow thread counts at scoring time vs batch time, free RAM differs at launch,
-    // etc.). The cap guarantees at least 3 targets when RAM is abundant, and the
-    // excess RAM gets filled by lower-ranked targets instead of sitting idle.
-    const maxRamPerTarget = totalRam * 0.40;
-    let ramRemaining = totalRam;
-    let count = 0;
-    for (const candidate of scored) {
-      const ramPerBatch = estimateRamPerBatch(ns, candidate.host, candidate.hackPct, hackPercent, period,
-        bnMults, hasFormulas, actualWeakenPerThread);
-      if (!ramPerBatch) {
-        logFn(`  [auto] ${candidate.host}: estimateRamPerBatch returned null — skipped`);
-        continue;
-      }
-      const timingSlots = Math.max(1, Math.floor(candidate.weakenTime / period));
-      const batchesFit = Math.min(timingSlots, MAX_BATCHES_PER_TARGET,
-        Math.floor(Math.min(ramRemaining, maxRamPerTarget) / ramPerBatch));
-      const ramNeeded = batchesFit * ramPerBatch;
-      logFn(`  [auto] ${candidate.host}: rpb=${ramPerBatch.toFixed(1)}GB ts=${timingSlots} batches=${batchesFit} ` +
-        `ram=${(ramNeeded/1000).toFixed(1)}TB remaining=${(ramRemaining/1000).toFixed(1)}TB` +
-        `${ramNeeded >= maxRamPerTarget * 0.99 ? ' (capped at 40%)' : ''}`);
-      if (ramNeeded <= 0) break;
-      ramRemaining -= ramNeeded;
-      count++;
-    }
-    effectiveMax = Math.max(1, count);
-
-    // Safety net: if the auto-scaler picks few targets but significant RAM is
-    // unused, force more. With the 40% cap above this fires less often, but still
-    // catches edge cases where estimates were wrong for the top targets.
-    const usedPct = (totalRam - ramRemaining) / totalRam;
-    if (effectiveMax < scored.length && usedPct < 0.85) {
-      const oldMax = effectiveMax;
-      while (effectiveMax < scored.length && ramRemaining > 0) {
-        const next = scored[effectiveMax];
-        const rpb = estimateRamPerBatch(ns, next.host, next.hackPct, hackPercent, period,
-          bnMults, hasFormulas, actualWeakenPerThread);
-        if (!rpb) { effectiveMax++; continue; }
-        const ts = Math.max(1, Math.floor(next.weakenTime / period));
-        const fit = Math.min(ts, MAX_BATCHES_PER_TARGET,
-          Math.floor(Math.min(ramRemaining, maxRamPerTarget) / rpb));
-        if (fit <= 0) break;
-        ramRemaining -= fit * rpb;
-        effectiveMax++;
-      }
-      if (effectiveMax > oldMax)
-        logFn(`  [auto] Safety net: bumped from ${oldMax} to ${effectiveMax} targets ` +
-          `(${((totalRam - ramRemaining) / totalRam * 100).toFixed(0)}% allocated)`);
-    }
-
-    if (effectiveMax > 1)
-      logFn(`Auto-scaling to ${effectiveMax} targets (${((totalRam - ramRemaining)/1000).toFixed(1)}TB / ${(totalRam/1000).toFixed(1)}TB allocated)`);
-    else if (count === 0)
-      effectiveMax = 3; // Sensible fallback if estimation failed entirely
-  }
-
-  return scored.slice(0, Math.min(effectiveMax, scored.length)).map(s => s.host);
-}
-
-/**
- * Score a target for ranking.
- *
- * The formula accounts for available RAM so scoring naturally transitions
- * between two regimes:
- *
- *   RAM-scarce  (ramSlots < timingSlots):
- *     score ∝ moneyPerBatch × ramSlots / weakenTime
- *           = $/s/GB × totalRam   (constant factor, ranking preserves $/s/GB order)
- *     → favours RAM-efficient targets (short weakenTime, low ramPerBatch)
- *
- *   RAM-abundant (ramSlots ≥ timingSlots):
- *     score ∝ moneyPerBatch × timingSlots / weakenTime
- *           ∝ moneyPerBatch / period          (timingSlots = weakenTime/period)
- *     → favours high-maxMoney targets regardless of RAM cost
- *
- * The crossover is ~5 TB for typical top targets at period=220ms. No hard
- * threshold is needed — the formula handles it continuously.
- *
- * @param {number} totalRam  total free exec-host RAM (GB), used to compute ramSlots
- * @returns {number} score (higher = better), or 0 if target isn't viable
- */
-function estimateScore(ns, host, maxMoney, hackChance, hackPct, hackPercent,
-  weakenTime, period, bnMults, hasFormulas, actualWeakenPerThread,
-  player, totalRam, stockPositions = null) {
-  const moneyPerThread = maxMoney * hackPct;
-  if (moneyPerThread <= 0) return 0;
-
-  // In manipulation-only BNs (BN8), ScriptHackMoney=0.3 makes hackPct tiny,
-  // so hackPercent=0.25 requires thousands of threads and TBs of RAM per batch —
-  // more than the entire exec pool. Use a tiny effective hackPercent instead:
-  // we only need each batch to drain a small fraction to get manipulation probability.
-  // hackPercent=0.002 → ~14 hack threads on megacorp → ~31 GB/batch → fits in RAM.
-  const effectiveHackPct = hackIncomeViableGlobal
-    ? hackPercent
-    : Math.min(hackPercent, 0.002);
-
-  const hackThreads = Math.max(1, Math.floor(effectiveHackPct / (moneyPerThread / maxMoney)));
-  const actualHack = hackThreads * moneyPerThread / maxMoney;
-
-  let growThreads;
-  if (hasFormulas && player) {
-    const server = ns.getServer(host);
-    const minSec = ns.getServerMinSecurityLevel(host);
-    server.moneyAvailable = Math.max(0, maxMoney * (1 - actualHack));
-    server.hackDifficulty = minSec + hackThreads * HACK_SECURITY_PER_THREAD;
-    growThreads = Math.ceil(ns.formulas.hacking.growThreads(server, player, maxMoney));
-  } else {
-    // Correct Bitburner grow formula (see hwgw-notes.txt §1).
-    // The game's grow mechanic uses adjustedGrowthRate = min(1.0035, 1 + 0.03/minSec)
-    // as the per-thread multiplier base, NOT (1 + serverGrowth*bnRate/100).
-    // Using the wrong formula underestimates grow threads by 10-100×, which makes
-    // RAM-per-batch look far cheaper than it is and corrupts target scoring.
-    const minSec       = ns.getServerMinSecurityLevel(host);
-    const serverGrowth = ns.getServerGrowth(host);
-    const growRate     = bnMults.ServerGrowthRate ?? 1;
-    const growFactor   = 1 / Math.max(0.01, 1 - actualHack);
-    const adjGrowthRate = Math.min(1.0035, 1 + 0.03 / Math.max(1, minSec));
-    growThreads = Math.ceil(
-      (Math.log(growFactor) / (Math.log(adjGrowthRate) * serverGrowth / 100 * growRate)) * 1.2
-    );
-  }
-
-  const secFromHack = hackThreads * HACK_SECURITY_PER_THREAD;
-  const secFromGrow = growThreads * GROW_SECURITY_PER_THREAD;
-  const w1Threads = Math.ceil(secFromHack / actualWeakenPerThread);
-  const w2Threads = Math.ceil((secFromHack + secFromGrow) / actualWeakenPerThread);
-
-  // Use module-level cached RAM values (populated once in resolveScripts)
-  // instead of calling getScriptRam() on every target in every scoring pass.
-  if (!HACK_RAM || !GROW_RAM || !WEAKEN_RAM) return 0;
-
-  const ramPerBatch = hackThreads * HACK_RAM
-    + growThreads * GROW_RAM
-    + w1Threads * WEAKEN_RAM
-    + w2Threads * WEAKEN_RAM;
-  if (ramPerBatch <= 0) return 0;
-
-  // How many batches can simultaneously run?
-  //   timingSlots = how many fit in the weaken-time window
-  //   ramSlots    = how many fit in available RAM
-  // When RAM is abundant, ramSlots ≥ timingSlots and timing is the limit.
-  // When RAM is scarce,   ramSlots < timingSlots and RAM is the limit.
-  // When totalRam is 0 (no purchased servers yet, e.g. right after aug install),
-  // return 0 so this target is excluded from selection entirely. Falling back to
-  // timingSlots would pretend we have unlimited RAM, giving a misleadingly high
-  // score and causing the manager to launch batchers that immediately fail.
-  if (totalRam <= 0) return 0;
-  const timingSlots = Math.max(1, Math.floor(weakenTime / period));
-  const ramSlots = Math.floor(totalRam / ramPerBatch);
-  if (ramSlots <= 0) return 0; // This target's batch is too large for available RAM
-  const maxBatches = Math.min(timingSlots, ramSlots);
-
-  // ── Hack-income score ────────────────────────────────────────────────────
-  // Total achievable $/s from this target given current RAM budget.
-  // One batch completes every `period` ms in steady state; scale by hackChance.
-  // In BNs where ScriptHackMoney * ScriptHackMoneyGain = 0, this term is 0.
-  const moneyPerBatch = hackThreads * moneyPerThread * hackChance
-    * (bnMults.ScriptHackMoney ?? 1) * (bnMults.ScriptHackMoneyGain ?? 1);
-  const hackIncomeScore = (moneyPerBatch * maxBatches) / (weakenTime / 1000);
-
-  // ── Stock manipulation bonus ─────────────────────────────────────────────
-  // Each hack call probabilistically decreases a stock's second-order forecast
-  // by 0.1 (on the 0–100 scale) with probability = moneyHacked/maxMoney.
-  // Each grow call does the reverse. Manipulation amplifies open positions.
-  //
-  // manipScore = position_value × hack_fraction × change_per_hack × batches/s
-  //            = position_value × hackPercent × 0.1 × (maxBatches / (weakenTime/1000))
-  //
-  // This is intentionally in $/s units so it's directly comparable to hackIncomeScore.
-  // STOCK_MANIP_WEIGHT scales the relative priority between the two terms.
-  let manipScore = 0;
-  {
-    const sym = SERVER_STOCK_SYMBOLS[host];
-    if (sym) {
-      // pos may be null if stockmaster hasn't written the file yet — that's fine;
-      // in BN8 we still want to score stock-linked servers (positionMagnitude=0
-      // falls through to the !hackIncomeViableGlobal branch which scores by maxMoney).
-      const pos = stockPositions ? (stockPositions[sym] ?? null) : null;
-      if (pos || !hackIncomeViableGlobal) {
-        // positionValue: current market value of open position (long or short)
-        // We use sharesLong + sharesShort as a proxy — price is unavailable here
-        // but all that matters for ranking is relative magnitude.
-        const hasLong  = ((pos?.sharesLong)  ?? 0) > 0;
-        const hasShort = ((pos?.sharesShort) ?? 0) > 0;
-        const hasPosition = hasLong || hasShort;
-        const batchesPerSec = maxBatches / (weakenTime / 1000);
-
-        // Score formula: maxMoney × hackPercent × 0.1 × batchesPerSec × weight
-        //
-        // Why maxMoney (not share count):
-        //   The manipulation mechanic fires with probability = moneyHacked/maxMoney.
-        //   moneyHacked = hackPercent × maxMoney, so probability = hackPercent (constant).
-        //   maxMoney then sets the *scale* — higher maxMoney means more money moved
-        //   per manipulation event, which is what drives price movement.
-        //   Using share count instead mixes units (shares ~1e7 vs dollars ~1e12)
-        //   and causes unowned megacorp to score 100,000× higher than owned 4sigma.
-        //
-        // Weights:
-        //   hasPosition = 1.0 : we own this stock — manipulation directly amplifies P&L
-        //   !hasPosition, BN8 = 0.3 : no position yet, but we want to push the forecast
-        //                             so stockmaster can open one. Lower weight means we
-        //                             prioritise maintaining existing positions first.
-        //   income BN, no position = 0 : don't sacrifice income targets for speculation
-        const manipWeight = hasPosition ? 1.0
-          : (!hackIncomeViableGlobal ? 0.3 : 0);
-        if (manipWeight > 0) {
-          manipScore = maxMoney * hackPercent * 0.1 * batchesPerSec
-            * STOCK_MANIP_WEIGHT * manipWeight;
-        }
-      }
-    }
-  }
-
-  return hackIncomeScore + manipScore;
-}
-/**
- * Estimate raw RAM consumed per batch for a given target.
- * Used by auto-scaling to determine how many targets are needed to fill RAM.
- * Returns null if the target is not viable or scripts are missing.
- * @returns {number|null}
- */
-function estimateRamPerBatch(ns, host, hackPct, hackPercent, period, bnMults, hasFormulas, actualWeakenPerThread) {
-  // If the batcher has previously run against this host, use its measured ramPerBatch
-  // instead of re-estimating. Estimates can overstate by 2-5x, causing the manager to
-  // select too few targets on launch and leave RAM idle until the watchdog corrects it.
-  // Files expire after 10 minutes so stale values (e.g. from a much-lower hack level) are
-  // ignored and we fall through to re-estimation.
-  try {
-    const raw = ns.read(`/Temp/hwgw-rpb-${host}.txt`);
-    if (raw && raw !== '') {
-      const cached = JSON.parse(raw);
-      if (cached?.ramPerBatch > 0 && (Date.now() - (cached.timestamp ?? 0)) < 10 * 60 * 1000)
-        return cached.ramPerBatch;
-    }
-  } catch { /* fall through to estimation */ }
-
-  const maxMoney = ns.getServerMaxMoney(host);
-  if (!maxMoney || maxMoney <= 0) return null;
-  const moneyPerThread = maxMoney * hackPct;
-  if (moneyPerThread <= 0) return null;
-  const effectiveHackPct = hackIncomeViableGlobal
-    ? hackPercent
-    : Math.min(hackPercent, 0.002);
-  const hackThreads = Math.max(1, Math.floor(effectiveHackPct / (moneyPerThread / maxMoney)));
-  const actualHack = hackThreads * moneyPerThread / maxMoney;
-  let growThreads;
-  if (hasFormulas) {
-    const server = ns.getServer(host);
-    const player = ns.getPlayer();
-    server.moneyAvailable = Math.max(0, maxMoney * (1 - actualHack));
-    server.hackDifficulty = ns.getServerMinSecurityLevel(host) + hackThreads * HACK_SECURITY_PER_THREAD;
-    growThreads = Math.ceil(ns.formulas.hacking.growThreads(server, player, maxMoney));
-  } else {
-    // Same correct formula as estimateScore — see hwgw-notes.txt §1
-    const minSec        = ns.getServerMinSecurityLevel(host);
-    const serverGrowth  = ns.getServerGrowth(host);
-    const growRate      = bnMults.ServerGrowthRate ?? 1;
-    const growFactor    = 1 / Math.max(0.01, 1 - actualHack);
-    const adjGrowthRate = Math.min(1.0035, 1 + 0.03 / Math.max(1, minSec));
-    growThreads = Math.ceil(
-      (Math.log(growFactor) / (Math.log(adjGrowthRate) * serverGrowth / 100 * growRate)) * 1.2
-    );
-  }
-  const secFromHack = hackThreads * HACK_SECURITY_PER_THREAD;
-  const secFromGrow = growThreads * GROW_SECURITY_PER_THREAD;
-  const w1Threads = Math.ceil(secFromHack / actualWeakenPerThread);
-  const w2Threads = Math.ceil((secFromHack + secFromGrow) / actualWeakenPerThread);
-  // Use cached RAM values — same reasoning as estimateScore
-  if (!HACK_RAM || !GROW_RAM || !WEAKEN_RAM) return null;
-  return (hackThreads * HACK_RAM) + (growThreads * GROW_RAM) +
-    (w1Threads * WEAKEN_RAM) + (w2Threads * WEAKEN_RAM);
+  ns.write('/Temp/hwgw-marginal.txt', JSON.stringify({ timestamp: Date.now(), gains }), 'w');
+  logFn('Allocated ' + hosts.length + ' execution hosts across ' + plannedSlices.size + ' targets');
+  return [...plannedSlices.keys()];
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1152,7 +674,7 @@ function launchBatcher(ns, target, hackPercent, period, delta, reserveRam,
   // so all that matters is manipulation throughput (batches/s × hack probability).
   const effectiveBatcherHackPct = hackIncomeViableGlobal
     ? hackPercent
-    : Math.min(hackPercent, 0.002);
+    : 0.002;
   const args = [
     target,
     "--reserve", reserveRam,
@@ -1168,6 +690,7 @@ function launchBatcher(ns, target, hackPercent, period, delta, reserveRam,
     return 0;
   }
 
+  if (ns.getScriptRam(BATCHER_SCRIPT, 'home') > ns.getServerMaxRam('home') - ns.getServerUsedRam('home')) return 0;
   return ns.exec(BATCHER_SCRIPT, "home", 1, ...args);
 }
 
@@ -1242,6 +765,7 @@ function writeTempScripts(ns) {
 }
 
 async function runTempAndWait(ns, script, args = [], timeout = 10000) {
+  if (ns.getScriptRam(script, "home") > ns.getServerMaxRam("home") - ns.getServerUsedRam("home")) return false;
   const pid = ns.exec(script, 'home', 1, ...args);
   if (!pid) return false;
   const dl = Date.now() + timeout;
@@ -1282,7 +806,7 @@ async function precomputeHackData(ns, hosts, hasFormulas, player) {
     return data;
   }
   // No Formulas.exe: temp script computes hackAnalyze + hackAnalyzeChance
-  await runTempAndWait(ns, HACK_GATHER, [JSON.stringify(hosts)], 10000);
+  if (!await runTempAndWait(ns, HACK_GATHER, [JSON.stringify(hosts)], 10000)) return {};
   try { return JSON.parse(ns.read(HACK_DATA_FILE) || '{}'); } catch { return {}; }
 }
 
