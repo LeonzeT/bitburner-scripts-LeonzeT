@@ -172,6 +172,14 @@ export async function runSession(doc, options) {
     let active = null, resultLength = 0, successes = 0, completed = 0, actedAt = now(), findAt = now(),
         stageSeen = null, steps = 0, navigationAt = 0, claimed = false, justCompleted = false;
     while (now() - findAt <= waitMs) {
+        // Fresh nodes receive faction invitations during travel and startup.
+        // Defer this specific prompt; never join or reject a faction from the
+        // raid worker, and never dismiss unrelated error or approval dialogs.
+        if(bootstrap&&[...doc.querySelectorAll("h1,h2,h3,h4,h5,h6")].some(h=>
+            (h.textContent||"").trim()==="You received a faction invitation.")){
+            const later=findUniqueButton(doc,t=>t==="Decide later");
+            if(later&&executeClick(later)){await sleep(100);continue;}
+        }
         const state = findState(doc);
         if (!state) {
             if (active && !justCompleted) return {completed, successes, error: "Infiltration closed before victory; stopped"};

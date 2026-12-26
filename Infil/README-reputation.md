@@ -124,3 +124,31 @@ or reason. The regression fixture reproduces the anonymized saved values
 daemon still warming up), verifies it cancels the normal batch and launches
 a raid once the daemon is ready, and tests periodic-worker draining. The
 full live SF4 installation sequence remains unverified.
+
+## Fresh BitNode startup headroom
+In the opt-in managed mode, after the casino milestone and before launching
+resident controllers, a bounded home-RAM prewarm may spend up to 10% of current
+cash for at most 512GB home RAM, preserving the NMI/current cash reserve.
+This avoids a 32→128GB startup deadlock observed in a fresh BN2.3 live test,
+where optional controllers occupied 99% of home and even the RAM manager
+could not launch. The managed AP and daemon also leave explicit helper
+scratch RAM, including room for faction automation. This is opt-in only,
+with no change to off/bootstrap behavior or stock-only BN8. The RAM-manager
+cap is optional (normal default unchanged).
+Managed infiltration defers the exact faction-invitation popup using
+"Decide later" (does not join, reject, or dismiss other prompts). The first
+unmodified fresh live test recovered after the RAM starvation and earned
+14.8k Tian Di Hui rep while maintaining background work, but demonstrated
+that stale invitation prompts can obstruct subsequent raids. A successful
+redeemed NMI raid renews the reset hold (up to a 60-minute absolute cap);
+a slow fresh BN should not lose tens of thousands of rep to an ordinary reset
+solely because the initial 20-minute timer ended. The separate UI campaign
+still yields after its bounded lease window.
+
+Second live fresh-BN2.3 run: a real `b1t_flum3.exe` transition starting from
+$1,262 and level-one skills, using an independently created disposable test
+save with representative SF levels. Autopilot completed the casino and
+prewarmed home from 32 to 512 GB before daemon startup, spending $460.79M;
+the normal RAM manager then reached 1 TB, and AP launched the tagged
+Tian Di Hui-first faction worker without the prior helper-RAM deadlock.
+The full NMI acquisition/post-install phase is still under observation.

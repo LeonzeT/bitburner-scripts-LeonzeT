@@ -671,8 +671,11 @@ export async function main(ns) {
             }
         }
         // Reserve room for the child process, not just its persistent controller.
-        const scratch = tool.name === resolveScript('work-for-factions') ? factionRam(ns)
+        let scratch = tool.name === resolveScript('work-for-factions') ? factionRam(ns)
             : tool.name === resolveScript('stockmaster') ? stockRam(ns) : 0;
+        if(options['infiltration-ui-lease'] && homeServer.totalRam(true)>=64 &&
+            !tool.name.endsWith('Tasks/ram-manager.js')) scratch+=16;
+
         if (tool.name.endsWith('fleet.js') && homeServer.ramAvailable(true) < tool.cost) return false;
         if (scratch && !fitsHome(homeServer.ramAvailable(true), tool.cost, scratch)) return false;
         // If all criteria pass, launch the script on home, or wherever we have space for it.

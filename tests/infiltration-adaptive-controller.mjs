@@ -38,7 +38,7 @@ function fixture({work=null,afterLeaseWork=work,free=32,homeRam=64,sf=true,runni
     const ns={pid:4,getServerMaxRam:()=>homeRam,read:f=>disk.get(f)||"",
         write:(f,v)=>disk.set(f,v),sleep:async n=>{now+=n;},isRunning:p=>p===4||p===8&&alive};
     const player={city:"Sector-12",money:1e9,skills:{strength:1,defense:1,dexterity:1,agility:1,charisma:1,intelligence:0}};
-    const ctx={ns,player,Date:fakeDate,NMI,managedMode,isManagedFactionWorker,inactiveBladeburner,safeBackgroundWork,installedAugmentations:nmi?[NMI]:[],tryPriorityInfiltration:()=>false,killScript:()=>false,options:{"infiltration-mode":mode,"disable-casino":false},
+    const ctx={ns,player,Date:fakeDate,NMI,managedMode,isManagedFactionWorker,inactiveBladeburner,safeBackgroundWork,installedAugmentations:nmi?[NMI]:[],tryPriorityInfiltration:()=>false,ensureInfiltrationHeadroom:()=>false,killScript:()=>false,options:{"infiltration-mode":mode,"disable-casino":false},
         resetInfo:{currentNode:node,lastAugReset:0},bitNodeMults:{InfiltrationMoney:moneyMult},unlockedSFs:sf?{4:3}:{},
         reservedPurchase,reservingMoneyForDaedalus:false,installCountdown,prioritizeHackForWd,prioritizeHackForDaedalus:false,
         getTimeInAug:()=>now,getScriptRamSafe:()=>1.6,getFreeHomeRam:()=>free,helperRam:()=>2.1,

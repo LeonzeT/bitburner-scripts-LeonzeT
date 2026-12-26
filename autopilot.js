@@ -1,4 +1,4 @@
-import { NMI, PRIORITY_AUGS, AUG_RESERVE, managedMode, chooseAugGoal, extraAugTargets, chooseRaid, isManagedFactionWorker, inactiveBladeburner, safeBackgroundWork, readAugReserve, selectFactionWorkType } from "./Infil/reputation-policy.js";
+import { NMI, PRIORITY_AUGS, AUG_RESERVE, managedMode, chooseAugGoal, extraAugTargets, chooseRaid, isManagedFactionWorker, inactiveBladeburner, safeBackgroundWork, readAugReserve, selectFactionWorkType, extendNmiPriority } from "./Infil/reputation-policy.js";
 import { candidates as adaptiveCandidates, chooseAdaptivePlan, estimateMarket, sampleIncome } from './Infil/adaptive-policy.js';
 import { LEASE, TELEMETRY, readLease, releaseLease, incompatibleController, classifyRaidBlockers } from './Infil/ui-lease.js';
 import { chooseBootstrapTarget, bootstrapAllowed, uiConflict } from './Infil/bootstrap-policy.js';
@@ -106,7 +106,8 @@ export async function main(ns) {
     let adaptiveNextCheck = 0, adaptiveSample = null;
     let repNextCheck = 0, priorityHoldUntil = 0, priorityGoal = null, managedWorkKey = null;
     let nmiCampaignUntil=0, nmiCampaignRetry=0, nmiRaidPid=0, nmiDrainUntil=0;
-    let nmiPriorityUntil=0, nmiPriorityRetry=0;
+    let nmiPriorityUntil=0, nmiPriorityRetry=0, nmiPriorityMaxUntil=0;
+    let nextInfilRamCheck=0;
     let ranCasino = false; // Flag to indicate whether we've stolen 10b from the casino yet
     let reservedPurchase = 0; // The amount of player money that has been reserved to purchase augmentations
     let alreadyJoinedDaedalus = false, autoJoinDaedalusUnavailable = false, reservingMoneyForDaedalus = false, disableStockmasterForDaedalus = false; // Flags to indicate that we should be keeping 100b cash on hand to earn an invite to Daedalus
@@ -308,11 +309,15 @@ export async function main(ns) {
                     adaptiveNextCheck=Math.max(adaptiveNextCheck,Date.now()+120000);
                     repNextCheck=Math.max(repNextCheck,Date.now()+120000);
                     endNmiCampaign(ns,120000);
-                } else if(nmiRaidPid===seedInfilPid && nmiCampaignUntil>Date.now()) {
-                    // Atomic return of ownership: no gap where daemon or faction
-                    // worker may steal the screen between successful NMI raids.
-                    ns.write(LEASE,JSON.stringify({pid:ns.pid,until:Date.now()+120000}),"w");
-                } else if(nmiRaidPid===seedInfilPid) endNmiCampaign(ns,60000);
+                } else if(nmiRaidPid===seedInfilPid) {
+                    const now=Date.now();
+                    nmiPriorityUntil=extendNmiPriority(nmiPriorityUntil,nmiPriorityMaxUntil,now,priorityGoal,ended);
+                    priorityHoldUntil=nmiPriorityUntil;
+                    if(nmiCampaignUntil>now) {
+                        // Atomic return of ownership before the next raid.
+                        ns.write(LEASE,JSON.stringify({pid:ns.pid,until:now+120000}),"w");
+                    } else endNmiCampaign(ns,60000);
+                }
                 nmiRaidPid=0;
             }
             seedInfilPid = 0;
@@ -332,6 +337,9 @@ export async function main(ns) {
             log_once(ns, 'WARNING: Casino startup deferred. ' + String(error).split('\n')[0]);
         }
         if (managedMode(options['infiltration-mode'])) {
+            // Reserve enough home RAM for the scheduler and its helpers
+            // before daemon/optional controllers fill a new node's home.
+            if(await ensureInfiltrationHeadroom(ns,player))return true;
             try { if (await tryPriorityInfiltration(ns,player)) return true; }
             catch(err) { endNmiCampaign(ns,60000); 
                 ns.write("/Temp/infiltration-status.txt",JSON.stringify({time:Date.now(),mode:options['infiltration-mode'],
@@ -350,6 +358,32 @@ export async function main(ns) {
         if (!managedMode(options["infiltration-mode"]) || Date.now() >= priorityHoldUntil) await maybeInstallAugmentations(ns, player);
         return shouldWeKeepRunning(ns); // Return false to shut down autopilot.js if we installed augs, or don't have enough home RAM
     }
+    // A fresh BN with SF1 begins at 32GB. Post-casino, a modest permanent
+    // upgrade prevents controllers from consuming all helper RAM at 128GB.
+    // Opt-in only; do not touch the tested 8GB no-SF4 bootstrap or BN8 cash.
+    async function ensureInfiltrationHeadroom(ns,player) {
+        const now=Date.now(),before=ns.getServerMaxRam("home");
+        if(now<nextInfilRamCheck || !(4 in unlockedSFs) || !(ranCasino||options['disable-casino']) ||
+            resetInfo.currentNode===8 || before>=512 || player.money<1e9 ||
+            reservedPurchase || reservingMoneyForDaedalus)return false;
+        nextInfilRamCheck=now+60000;
+        const script="Tasks/ram-manager.js",ram=getScriptRamSafe(script);
+        if(!ram||getFreeHomeRam()<ram)return false;
+        // Don't touch NMI's reserved money or the actual cash floor; cap a
+        // single startup purchase to 10% and 512GB (normally under $500M).
+        const reserve=Math.max(550e6,readAugReserve(ns),Number(ns.read("reserve.txt"))||0);
+        if(player.money<=reserve)return false;
+        const pid=launchScriptHelper(ns,script,["--budget",.1,"--reserve",reserve,"--max-ram",512],false);
+        if(!pid)return false;
+        await waitForProcessToComplete(ns,pid,true);
+        const after=ns.getServerMaxRam("home");
+        if(after>before){
+            log(ns,"INFO: Prewarmed home RAM for infiltration from "+before+" to "+after+" GB.",true);
+            return true;
+        }
+        return false;
+    }
+
     /** Ram-dodge getting player info.
      * @param {NS} ns
      * @returns {Promise<Player>} */
@@ -882,10 +916,13 @@ export async function main(ns) {
         let trading = !!findScript(resolveScript('stockmaster'));
         let working = !!findScript(resolveScript('work-for-factions'));
         const stockFirst = (bitNodeMults.ScriptHackMoneyGain ?? 1) === 0;
+        const preparingNmi=managedMode(options['infiltration-mode'])&&!installedAugmentations.includes(NMI)&&
+            4 in unlockedSFs&&!stockFirst;
         const factionBudget = () => working ? factionRam(ns)
-            : 4 in unlockedSFs && !stockFirst && effectiveHomeRam < 64 &&
+            : 4 in unlockedSFs && !stockFirst && (effectiveHomeRam < 64||preparingNmi) &&
                 factionRam(ns) + getScriptRamSafe('work-for-factions') <= homeRam
                 ? getScriptRamSafe('work-for-factions') + factionRam(ns) : 0;
+        const priorityScratch=preparingNmi?16:0;
         // Give HWGW first access to spare RAM after daemon startup. Prep and batcher
         // run sequentially for the initial target. Preserve room for the larger child.
         const hwgwScript = resolveScript('hwgw-manager');
@@ -897,7 +934,7 @@ export async function main(ns) {
             !findScript(resolveScript('xp-grind')) && ns.fileExists(hwgwScript, 'home') &&
             ((bitNodeMults.ScriptHackMoney ?? 1) * (bitNodeMults.ScriptHackMoneyGain ?? 1) > 0 || trading)) {
             const required = getScriptRamSafe('hwgw-manager') + hwgwChild + (trading ? stockRam(ns) : 0)
-                + (working ? factionRam(ns) : 0);
+                + (preparingNmi?factionBudget()+priorityScratch:(working ? factionRam(ns) : 0));
             const free = getFreeHomeRam();
             if (free >= required && hwgwChild > 0 && getAllRootedHosts_autopilot(ns).some(h =>
                 h !== 'home' && !h.startsWith('hacknet') && ns.getServerMaxRam(h) >= 8)) {
@@ -909,13 +946,13 @@ export async function main(ns) {
         // A new launch is missing from this pass's process snapshot. Track successes locally.
         const launchOptional = (ns, name, args = [], convert = true) => {
             const file = convert ? resolveScript(name) : name;
-            const scratch = hwgwReserve + factionBudget() + (trading ? stockRam(ns) : 0);
+            const scratch = hwgwReserve + factionBudget() + (trading ? stockRam(ns) : 0) + priorityScratch;
             if (!fitsHome(getFreeHomeRam(), ns.getScriptRam(file, 'home'), scratch)) return 0;
             return launchScriptHelper(ns, name, args, convert);
         };
         if (!seedActive && !trading && !disableStockmasterForDaedalus && effectiveHomeRam >= 32
                 && (stockFirst || effectiveHomeRam >= 64 || findScript(resolveScript('daemon')))
-                && fitsHome(getFreeHomeRam(), getScriptRamSafe('stockmaster'), hwgwReserve + factionBudget() + stockRam(ns)))
+                && fitsHome(getFreeHomeRam(), getScriptRamSafe('stockmaster'), hwgwReserve + factionBudget() + stockRam(ns) + priorityScratch))
             trading = !!launchScriptHelper(ns, resolveScript('stockmaster'), [
                 // When hack earns $0 (ScriptHackMoneyGain=0), keep nearly everything invested.
                 // fracH/fracB of 0.001 means 99.9% invested — cash is useless in these BNs.
@@ -1164,7 +1201,7 @@ export async function main(ns) {
         // Note: We delay launching our own resolveScript('work-for-factions') until daemon has warmed up, so we don't steal it's "kickstartHackXp" study focus
         if (!seedActive && !nmiCampaignActive(ns) && (4 in unlockedSFs) && !findScript(resolveScript('work-for-factions')) && Date.now() - daemonStartTime > 30000
                 && fitsHome(getFreeHomeRam(), getScriptRamSafe('work-for-factions'),
-                    hwgwReserve + factionRam(ns) + (trading ? stockRam(ns) : 0))) {
+                    hwgwReserve + factionRam(ns) + (trading ? stockRam(ns) : 0) + priorityScratch)) {
             // If we're trying to rush gangs, run in such a way that we will spend most of our time doing crime, reducing Karma (also okay early income)
             // NOTE: Default work-for-factions behaviour is to spend hashes on coding contracts, which suits us fine
             working = !!launchScriptHelper(ns, resolveScript('work-for-factions'), rushGang ? rushGangsArgs : workForFactionsArgs);
@@ -1567,7 +1604,7 @@ export async function main(ns) {
         let goal=null, plan=null, work=null;
         const status=(reason,detail={})=>{
             ns.write("/Temp/infiltration-status.txt",JSON.stringify({time:Date.now(),mode:options['infiltration-mode'],
-                reason,goal,plan,work,repNextCheck,campaignUntil:nmiCampaignUntil,...detail}),"w");
+                reason,goal,plan,work,repNextCheck,campaignUntil:nmiCampaignUntil,priorityUntil:nmiPriorityUntil,...detail}),"w");
             log_once(ns,'INFO: Infiltration scheduler: '+reason);
             return false;
         };
@@ -1581,7 +1618,7 @@ export async function main(ns) {
             endNmiCampaign(ns,60000);
             // Another worker's lease is temporary; don't cancel a valid NMI
             // priority window solely because it is currently using the UI.
-            if(gate!=="other UI lease active"){priorityHoldUntil=0;nmiPriorityUntil=0;}
+            if(gate!=="other UI lease active"){priorityHoldUntil=0;nmiPriorityUntil=0;nmiPriorityMaxUntil=0;}
             return status(gate,{lease});
         }
         if(now<repNextCheck)return false;
@@ -1622,7 +1659,7 @@ export async function main(ns) {
             if(Number(ns.read("reserve.txt")||0)<goal.price)ns.write("reserve.txt",goal.price,"w");
         } else ns.write(AUG_RESERVE,"","w");
         if(!goal){
-            priorityHoldUntil=0;nmiPriorityUntil=0;
+            priorityHoldUntil=0;nmiPriorityUntil=0;nmiPriorityMaxUntil=0;
             return status("no reachable augmentation goal",{joined:player.factions,providers:Object.keys(providers),ownedNMI:owned.includes(NMI)});
         }
         // NMI owns the reset decision as soon as we have a live provider.
@@ -1631,13 +1668,13 @@ export async function main(ns) {
         // and permanently deny the reputation scheduler.
         if(goal.aug===NMI) {
             if(nmiPriorityUntil && now>=nmiPriorityUntil) {
-                nmiPriorityUntil=0;priorityHoldUntil=0;
+                nmiPriorityUntil=0;nmiPriorityMaxUntil=0;priorityHoldUntil=0;
                 nmiPriorityRetry=now+Math.max(300000,Number(options['install-countdown']||0)+30000);
                 endNmiCampaign(ns,60000);
             }
             const urgent=goal.action==="buy"||goal.action==="install";
             if(urgent||now>=nmiPriorityRetry){
-                if(!nmiPriorityUntil)nmiPriorityUntil=now+20*60000;
+                if(!nmiPriorityUntil){nmiPriorityUntil=now+20*60000;nmiPriorityMaxUntil=now+60*60000;}
                 priorityHoldUntil=nmiPriorityUntil;
                 if(reservedPurchase || installCountdown>Date.now()){
                     log(ns,'INFO: Deferring ordinary augmentation batch in favor of NMI.',true);
@@ -1646,7 +1683,7 @@ export async function main(ns) {
                 }
             } else return status("NMI priority window expired; ordinary reset opportunity",{retry:nmiPriorityRetry});
         } else {
-            priorityHoldUntil=0;nmiPriorityUntil=0;
+            priorityHoldUntil=0;nmiPriorityUntil=0;nmiPriorityMaxUntil=0;
             if(nmiCampaignUntil)endNmiCampaign(ns);
         }
         if(goal.action==="install") {

@@ -2,6 +2,7 @@ import { formatMoney, formatRam, getConfiguration, log } from '../helpers.js'
 
 const max_ram = 2 ** 30;
 const argsSchema = [
+    ['max-ram', max_ram], // Optional cap for bounded startup prewarming
     ['budget', 0.2], // Spend up to this much of current cash on ram upgrades per tick (Default is high, because these are permanent for the rest of the BN)
     ['reserve', null], // Reserve this much cash before determining spending budgets (defaults to contents of reserve.txt if not specified)
 ];
@@ -25,9 +26,10 @@ export async function main(ns) {
     do {
         const cost = ns.singularity.getUpgradeHomeRamCost();
         const currentRam = ns.getServerMaxRam('home');
-        if (cost >= Number.MAX_VALUE || currentRam == max_ram)
+        if (cost >= Number.MAX_VALUE || currentRam >= Math.min(max_ram,options["max-ram"]))
             return log(ns, `INFO: We're at max home RAM (${formatRam(currentRam)})`);
         const nextRam = currentRam * 2;
+        if(nextRam>Math.min(max_ram,options["max-ram"]))return;
         const upgradeDesc = `home RAM from ${formatRam(currentRam)} to ${formatRam(nextRam)} (cost: ${formatMoney(cost)})`;
         // Another script may have spent cash while we slept after an upgrade.
         spendable = Math.min(spendable, ns.getServerMoneyAvailable('home') - reserve);

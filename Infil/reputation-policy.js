@@ -91,3 +91,14 @@ export function selectFactionWorkType(types,skills={}){
     const order=hack>=combat?["hacking","field","security"]:["security","field","hacking"];
     return order.find(x=>choices.includes(x))||null;
 }
+
+// Successful verified raids renew the ordinary-reset hold, but never beyond
+// a finite window. Slow fresh nodes shouldn't discard tens of thousands of
+// useful reputation just because the original 20-minute timer expired.
+export function extendNmiPriority(until,hardLimit,now,goal,telemetry){
+    if(!goal||goal.aug!==NMI||telemetry?.completed!==1||telemetry.error||
+        telemetry.reward!==(goal.action==="rep"?"rep":"money")||
+        (goal.action==="rep"&&(telemetry.faction!==goal.faction||!(telemetry.rep>0)))||
+        (goal.action==="money"&&!(telemetry.cash>0)))return until;
+    return Math.max(until,Math.min(hardLimit,now+5*60000));
+}

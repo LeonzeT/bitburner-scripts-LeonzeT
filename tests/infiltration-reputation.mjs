@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { NMI,PRIORITY_AUGS,AUG_RESERVE,managedMode,readAugReserve,chooseAugGoal,extraAugTargets,chooseRaid,isManagedFactionWorker,inactiveBladeburner,safeBackgroundWork,selectFactionWorkType } from "../Infil/reputation-policy.js";
+import { NMI,PRIORITY_AUGS,AUG_RESERVE,managedMode,readAugReserve,chooseAugGoal,extraAugTargets,chooseRaid,isManagedFactionWorker,inactiveBladeburner,safeBackgroundWork,selectFactionWorkType,extendNmiPriority } from "../Infil/reputation-policy.js";
 import { estimateMarket } from "../Infil/adaptive-policy.js";
 import { LEASE,TELEMETRY,readLease,releaseLease,incompatibleController,classifyRaidBlockers } from "../Infil/ui-lease.js";
 import { previewRep,runSession } from "../Infil/direct-infil.js";
@@ -11,7 +11,11 @@ const base={owned:[],installed:[],providers:{"Slum Snakes":[NMI],"Tian Di Hui":[
     prereqs:{[NMI]:[],BitWire:[]},reps:{"Slum Snakes":4.14,"Tian Di Hui":1874,"CyberSec":100},
     workTypes:{"Slum Snakes":[],"Tian Di Hui":["Hacking"],"CyberSec":["Hacking"]},money:player.money};
 let goal=chooseAugGoal(base);
-assert.equal(goal.faction,"Tian Di Hui");assert.equal(goal.need,73126);assert.equal(goal.action,"rep");
+assert.equal(goal.faction,"Tian Di Hui");
+const success={completed:1,error:null,reward:"rep",faction:"Tian Di Hui",rep:1200};
+assert.equal(extendNmiPriority(1200000,3600000,1140000,goal,success),1440000);
+assert.equal(extendNmiPriority(3500000,3600000,3490000,goal,success),3600000);
+assert.equal(extendNmiPriority(1200000,3600000,1140000,goal,{...success,faction:"CyberSec"}),1200000);assert.equal(goal.need,73126);assert.equal(goal.action,"rep");
 const raid=chooseRaid({player,goal,marketFloors:0,repMultiplier:1,moneyMultiplier:1});
 assert.ok(raid.target.difficulty<=3.35);assert.equal(raid.city,"Volhaven");assert.equal(raid.target.name,"LexoCorp");
 assert.equal(chooseRaid({player,goal,marketFloors:0,repMultiplier:1,moneyMultiplier:1,stayInCity:true}).city,"New Tokyo");
@@ -50,7 +54,7 @@ function fixture({work={type:"CRIME",crimeType:"Homicide"},factionRep=1874,owned
             actions.push(["purchase",f,a]);if(factionRep>=75000&&money>=price){owned.push(a);return true;}return false;},
         travelToCity:city=>{actions.push(["travel",city]);if(travel)p.city=city;return travel}};
     const ctx={ns,player:p,NMI,chooseAugGoal,extraAugTargets,chooseRaid,estimateMarket,safeBackgroundWork,isManagedFactionWorker,inactiveBladeburner,
-        AUG_RESERVE,LEASE,TELEMETRY,readLease,releaseLease,incompatibleController,classifyRaidBlockers,Date:{now:()=>now},managedMode,selectFactionWorkType,
+        AUG_RESERVE,LEASE,TELEMETRY,readLease,releaseLease,incompatibleController,classifyRaidBlockers,Date:{now:()=>now},managedMode,selectFactionWorkType,extendNmiPriority,
         options:{"infiltration-mode":mode,"infiltration-priority-augs":PRIORITY_AUGS,"skip-factions":[]},
         ranCasino:true,resetInfo:{currentNode:node,lastAugReset:0},unlockedSFs:{4:3,7:1},reservingMoneyForDaedalus:false,
         prioritizeHackForWd:false,prioritizeHackForDaedalus:false,installedAugmentations:installed,daemonStartTime:1e6-daemonAge,
@@ -60,10 +64,10 @@ function fixture({work={type:"CRIME",crimeType:"Homicide"},factionRep=1874,owned
         killScript:async(ns,file,all,proc)=>{actions.push(["pause",proc.pid]);processes=processes.filter(p=>p.pid!==proc.pid);return true;},
         getScriptRamSafe:()=>1.6,getFreeHomeRam:()=>100,helperRam:()=>3,
         launchScriptHelper:(ns,file,args)=>{actions.push(["launch",file,args]);alive=launch;return launch?8:0;},log:()=>{},log_once:()=>{},
-        getPlayerInfo:()=>p,updateCachedData:()=>{},getStocksValue:()=>0,maybeDoCasino:()=>false,tryAdaptiveInfiltration:()=>false,
+        ensureInfiltrationHeadroom:()=>false,getPlayerInfo:()=>p,updateCachedData:()=>{},getStocksValue:()=>0,maybeDoCasino:()=>false,tryAdaptiveInfiltration:()=>false,
         manageReservedMoney:()=>{},checkOnDaedalusStatus:()=>{},checkIfBnIsComplete:()=>{},maybeAcceptStaneksGift:()=>{},maybeInstallAugmentations:()=>actions.push(["ordinary-reset"]),
         shouldWeKeepRunning:()=>true};
-    const code='let repNextCheck=0,priorityHoldUntil=0,priorityGoal=null,priorityHoldStarted=false,managedWorkKey=null,seedInfilPid=0,lastScriptsCheck=0,nmiCampaignUntil=0,nmiCampaignRetry=0,nmiRaidPid=0,nmiDrainUntil=0,nmiPriorityUntil=0,nmiPriorityRetry=0,adaptiveNextCheck=0,seedRetry=0;'+
+    const code='let repNextCheck=0,priorityHoldUntil=0,priorityGoal=null,priorityHoldStarted=false,managedWorkKey=null,seedInfilPid=0,lastScriptsCheck=0,nmiCampaignUntil=0,nmiCampaignRetry=0,nmiRaidPid=0,nmiDrainUntil=0,nmiPriorityUntil=0,nmiPriorityRetry=0,nmiPriorityMaxUntil=0,adaptiveNextCheck=0,seedRetry=0;'+
         fn("nmiCampaignActive")+fn("endNmiCampaign")+fn("tryPriorityInfiltration")+fn("mainLoop")+
         ';return {api:()=>tryPriorityInfiltration(ns,player),loop:()=>mainLoop(ns),active:()=>nmiCampaignActive(ns),reserve:()=>reservedPurchase,priorityHold:()=>priorityHoldUntil};';
     // Represent the actual normal AP launch gate: no worker relaunch while AP
@@ -82,7 +86,7 @@ function fixture({work={type:"CRIME",crimeType:"Homicide"},factionRep=1874,owned
         finish:({success=true,elapsed=45000,demand=1,floors=15,repGain=4491}={})=>{
             now+=elapsed;alive=false;
             if(success)factionRep+=repGain;
-            disk.set(TELEMETRY,JSON.stringify({pid:8,completed:success?1:0,error:success?null:"failure",demand,floors,start:now-elapsed,ended:now}));
+            disk.set(TELEMETRY,JSON.stringify({pid:8,completed:success?1:0,error:success?null:"failure",reward:"rep",faction:"Tian Di Hui",rep:repGain,demand,floors,start:now-elapsed,ended:now}));
         },
         tick:(n)=>now+=n, setWork:w=>work=w,finishTransient:()=>{processes=processes.filter(p=>p.pid!==7)},get worker(){return processes}};
 }
