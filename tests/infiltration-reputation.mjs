@@ -1,4 +1,4 @@
-import { BACKGROUND,backgroundFaction,backgroundRecord,beginRaidBackground,bindRaidBackground,clearRaidBackground } from "../Infil/background-work.js";
+import { BACKGROUND,backgroundFaction,backgroundOptions,backgroundRecord,beginRaidBackground,bindRaidBackground,clearRaidBackground,retainRaidBackground,backgroundHolding,sameBackgroundWork,forgetChangedBackground,backgroundNeedsChange } from "../Infil/background-work.js";
 import { raidSafety,sampleRaidTraining } from "../Infil/bootstrap-policy.js";
 import { installThresholds,readyToInstall,validInstallSnapshot,measureInstallIncome,raidChoices,planNextInstall,raidCompanyKey,markRejectedCompany,companyRejected,companySpecificRaidFailure,gameplayRaidFailure,forecastTraining } from "../Infil/install-eta-policy.js";
 import assert from "node:assert/strict";
@@ -54,15 +54,15 @@ function fixture({work={type:"CRIME",crimeType:"Homicide"},factionRep=1874,owned
         infiltration_eta:{version:1,time:now,reset:0,priceMultiplier:1.9,augs:[{name:"BitWire",providers:["CyberSec"]}],
             priorities:[],factions:{CyberSec:{donationRate:0}},nf:[],...etaSnapshot}
     }));
-    const ns={pid:1,fileExists:()=>false,read:k=>disk.get(k)||"",write:(k,v)=>disk.set(k,v),sleep:async n=>{now+=n;},getServerMaxRam:()=>1024,isRunning:n=>n===1||n===8&&alive||processes.some(p=>p.pid===n),getScriptName:()=>"autopilot.js"};
+    const ns={pid:1,fileExists:()=>false,read:k=>disk.get(k)||"",write:(k,v)=>{if(k===BACKGROUND&&v){let r=JSON.parse(v);if(r.start>now+86400000){r.start=now;r.hardUntil=now+180000;r.keepUntil=now+90000;}v=JSON.stringify(r);}disk.set(k,v);},sleep:async n=>{now+=n;},getServerMaxRam:()=>1024,isRunning:n=>n===1||n===8&&alive||processes.some(p=>p.pid===n),getScriptName:()=>"autopilot.js"};
     const singularity={getOwnedAugmentations:()=>owned,getAugmentationsFromFaction:f=>base.providers[f],
         getAugmentationPrice:a=>a===NMI?price:base.prices[a],getAugmentationRepReq:a=>base.requirements[a],
         getAugmentationPrereq:a=>base.prereqs[a],getAugmentationStats:a=>({hacking:1.05}),getFactionRep:f=>f==="Tian Di Hui"?factionRep:f==="CyberSec"?cyberRep:base.reps[f],
         getFactionWorkTypes:f=>base.workTypes[f],getCurrentWork:()=>work,
-        getCrimeStats:c=>({time:c==="Homicide"?3000:2000,strength_exp:c==="Homicide"?8:1,defense_exp:c==="Homicide"?8:1,money:1e3}),getCrimeChance:()=>.5,commitCrime:(c,focus)=>{assert.equal(focus,false);actions.push(["crime-background",c]);work={type:"CRIME",crimeType:c,cyclesWorked:0};return 3000;},stopAction:()=>{actions.push(["stop-background"]);work=null;return true;},workForFaction:(f,t,focus)=>{assert.equal(focus,false);actions.push(["background",f,t]);work={type:"FACTION",factionName:f,factionWorkType:t};return true;},purchaseAugmentation:(f,a)=>{
+        getCrimeStats:c=>({time:c==="Homicide"?3000:2000,strength_exp:c==="Homicide"?8:1,defense_exp:c==="Homicide"?8:1,money:1e3}),getCrimeChance:()=>.5,commitCrime:(c,focus)=>{assert.equal(focus,false);actions.push(["crime-background",c]);work={type:"CRIME",crimeType:c,cyclesWorked:0};return 3000;},stopAction:()=>{actions.push(["stop-background"]);work=null;return true;},workForFaction:(f,t,focus)=>{assert.equal(focus,false);actions.push(["background",f,t]);work={type:"FACTION",factionName:f,factionWorkType:t,cyclesWorked:0};return true;},purchaseAugmentation:(f,a)=>{
             actions.push(["purchase",f,a]);if(factionRep>=75000&&money>=price){owned.push(a);return true;}return false;},
         travelToCity:city=>{actions.push(["travel",city]);if(travel)p.city=city;return travel}};
-    const ctx={backgroundFaction,backgroundRecord,beginRaidBackground,bindRaidBackground,clearRaidBackground,ns,player:p,NMI,chooseAugGoal,extraAugTargets,chooseRaid,estimateMarket,safeBackgroundWork,isManagedFactionWorker,inactiveBladeburner,
+    const ctx={BACKGROUND,backgroundFaction,backgroundOptions,backgroundRecord,beginRaidBackground,bindRaidBackground,clearRaidBackground:(ns,opt)=>clearRaidBackground(ns,{...opt,now}),retainRaidBackground,backgroundHolding,sameBackgroundWork,forgetChangedBackground,backgroundNeedsChange,ns,player:p,NMI,chooseAugGoal,extraAugTargets,chooseRaid,estimateMarket,safeBackgroundWork,isManagedFactionWorker,inactiveBladeburner,
         AUG_RESERVE,LEASE,TELEMETRY,readLease,releaseLease,incompatibleController,classifyRaidBlockers,installThresholds,readyToInstall,validInstallSnapshot,measureInstallIncome,raidChoices,planNextInstall,raidCompanyKey,markRejectedCompany,companyRejected,companySpecificRaidFailure,gameplayRaidFailure,forecastTraining,raidSafety,sampleRaidTraining,Date:{now:()=>now},managedMode,selectFactionWorkType,extendNmiPriority,
         options:{"infiltration-mode":mode,"infiltration-curated-only":curatedOnly,"infiltration-priority-augs":PRIORITY_AUGS,"skip-factions":[],"install-at-aug-count":1,"install-at-aug-plus-nf-count":1,"install-for-augs":[]},
         ranCasino:true,playerInGang:false,rushGang:crimeFocus,dictOwnedSourceFiles:{},resetInfo:{currentNode:node,lastAugReset:0},unlockedSFs:{4:3,7:1},reservingMoneyForDaedalus:false,
@@ -76,7 +76,7 @@ function fixture({work={type:"CRIME",crimeType:"Homicide"},factionRep=1874,owned
         ensureInfiltrationHeadroom:()=>false,getPlayerInfo:()=>p,updateCachedData:()=>{},getStocksValue:()=>0,maybeDoCasino:()=>false,tryAdaptiveInfiltration:()=>{actions.push(["adaptive-cash"]);return false;},
         manageReservedMoney:()=>{},checkOnDaedalusStatus:()=>{},checkIfBnIsComplete:()=>{},maybeAcceptStaneksGift:()=>{},maybeInstallAugmentations:()=>actions.push(["ordinary-reset"]),
         shouldWeKeepRunning:()=>true};
-    const code='const rejectedInstallCompanies=new Map();let adaptiveRaidIntent=null,raidRiskUntil=0,raidRiskFloors=15,raidTrainingSample=null,installIncomeSample=null,etaDataMissingSince=0,repNextCheck=0,priorityHoldUntil=0,priorityGoal=null,priorityCashFallback=false,priorityHoldStarted=false,managedWorkKey=null,seedInfilPid=0,lastScriptsCheck=0,nmiCampaignUntil=0,nmiCampaignRetry=0,nmiRaidPid=0,nmiDrainUntil=0,nmiPriorityUntil=0,nmiPriorityRetry=0,nmiPriorityMaxUntil=0,adaptiveNextCheck=0,seedRetry=0;'+
+    const code='const rejectedInstallCompanies=new Map();let adaptiveRaidIntent=null,raidRiskUntil=0,raidRiskFloors=15,raidTrainingSample=null,nextBackgroundCheck=0,backgroundRelinquishUntil=0,installIncomeSample=null,etaDataMissingSince=0,repNextCheck=0,priorityHoldUntil=0,priorityGoal=null,priorityCashFallback=false,priorityHoldStarted=false,managedWorkKey=null,seedInfilPid=0,lastScriptsCheck=0,nmiCampaignUntil=0,nmiCampaignRetry=0,nmiRaidPid=0,nmiDrainUntil=0,nmiPriorityUntil=0,nmiPriorityRetry=0,nmiPriorityMaxUntil=0,adaptiveNextCheck=0,seedRetry=0;'+
         fn("nmiCampaignActive")+fn("endNmiCampaign")+fn("nextInstallInfiltrationGoal")+fn("tryPriorityInfiltration")+fn("mainLoop")+
         ';return {api:()=>tryPriorityInfiltration(ns,player),loop:()=>mainLoop(ns),active:()=>nmiCampaignActive(ns),reserve:()=>reservedPurchase,priorityHold:()=>priorityHoldUntil};';
     // Represent the actual normal AP launch gate: no worker relaunch while AP
@@ -85,7 +85,7 @@ function fixture({work={type:"CRIME",crimeType:"Homicide"},factionRep=1874,owned
     let api;
     ctx.checkOnRunningScripts=()=>{
         normalPasses++;
-        if(!api.active()&&!processes.some(p=>p.pid===5)) {
+        if(!api.active()&&!backgroundHolding(ns,0,now)&&!processes.some(p=>p.pid===5)) {
             actions.push(["resume",5]);processes.push({filename:"work-for-factions.js",args:["--infiltration-managed"],pid:5});
         }
     };
@@ -93,11 +93,11 @@ function fixture({work={type:"CRIME",crimeType:"Homicide"},factionRep=1874,owned
     return {...api,ns,disk,actions,get normalPasses(){return normalPasses},
         advance:()=>{now+=10000;alive=false;releaseLease(ns,8);},
         finish:({success=true,elapsed=45000,demand=1,floors=15,repGain=4491,error="failure",reward="rep",faction="Tian Di Hui",cash=1000000}={})=>{
-            now+=elapsed;alive=false;
+            now+=elapsed;alive=false;if(work&&Number.isFinite(work.cyclesWorked))work.cyclesWorked+=Math.floor(elapsed/200);
             if(success)factionRep+=repGain;
             disk.set(TELEMETRY,JSON.stringify({pid:8,completed:success?1:0,error:success?null:error,reward,faction,cash,rep:repGain,demand,floors,start:now-elapsed,ended:now}));
         },
-        tick:(n)=>now+=n, setWork:w=>work=w,finishTransient:()=>{processes=processes.filter(p=>p.pid!==7)},get worker(){return processes}};
+        tick:(n)=>{now+=n;if(work&&Number.isFinite(work.cyclesWorked))work.cyclesWorked+=Math.floor(n/200);}, setWork:w=>work=w,finishTransient:()=>{processes=processes.filter(p=>p.pid!==7)},get worker(){return processes}};
 }
 let f=fixture();assert.equal(await f.api(),true);
 assert.deepEqual(f.actions.filter(a=>a[0]==="pause").map(a=>a[1]),[5,6]);
@@ -173,12 +173,20 @@ const idleRep=fixture({mode:"adaptive",curatedOnly:false,owned:[NMI],installed:[
 assert.equal(await idleRep.api(),false);idleRep.tick(11000);assert.equal(await idleRep.api(),true);
 assert.ok(idleRep.actions.some(a=>a[0]==="background"&&a[1]==="CyberSec"));
 let idleClaim=JSON.parse(idleRep.disk.get(BACKGROUND));assert.equal(idleClaim.worker,8);assert.equal(idleClaim.work.type,"FACTION");
-idleRep.finish({faction:"CyberSec"});await idleRep.loop();
-assert.ok(idleRep.actions.some(a=>a[0]==="stop-background"));assert.equal(idleRep.disk.get(BACKGROUND),"");
+idleRep.finish({faction:"CyberSec",floors:5,elapsed:10000});await idleRep.loop();
+assert.ok(!idleRep.actions.some(a=>a[0]==="stop-background"),"successful raid keeps current job");
+assert.equal(JSON.parse(idleRep.disk.get(BACKGROUND)).worker,0);
+assert.ok(!idleRep.actions.some(a=>a[0]==="resume"),"faction controller does not restart during retained work");
+idleRep.tick(7000);
+assert.equal(await idleRep.api(),true);
+assert.equal(idleRep.actions.filter(a=>a[0]==="background").length,1,"same faction work wasn't restarted");
+assert.equal(JSON.parse(idleRep.disk.get(BACKGROUND)).worker,8);
 const idleCash=fixture({mode:"adaptive",curatedOnly:false,owned:[NMI],installed:[NMI],etaSnapshot:{},money:1e6,cyberRep:1500,crimeFocus:true,work:null});
 assert.equal(await idleCash.api(),false);idleCash.tick(11000);assert.equal(await idleCash.api(),true);
 assert.ok(idleCash.actions.some(a=>a[0]==="crime-background"&&a[1]==="Homicide"));
 idleCash.finish({success:false,error:"Missed guard distraction window",reward:"money"});await idleCash.loop();
+assert.ok(!idleCash.actions.some(a=>a[0]==="stop-background"),"short recovery window retains useful training");
+idleCash.tick(31000);await idleCash.loop();
 assert.ok(idleCash.actions.some(a=>a[0]==="stop-background"));assert.equal(idleCash.disk.get(BACKGROUND),"");
 const unchangedWork=fixture({mode:"adaptive",curatedOnly:false,owned:[NMI],installed:[NMI],etaSnapshot:{},work:{type:"CRIME",crimeType:"Mug"}});
 await unchangedWork.api();unchangedWork.tick(11000);assert.equal(await unchangedWork.api(),true);

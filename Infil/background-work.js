@@ -58,13 +58,14 @@ export function rankGymWork(player,rows,budget,duration){
             cost:Math.abs(r.gains.money)*5*duration}))
         .filter(r=>r.xpRate>0&&r.cost<=budget).sort((a,b)=>b.xpRate-a.xpRate||a.cost-b.cost);
 }
-export function backgroundFaction(decision,reps,workTypes) {
-    if(!decision?.batch)return null;
+export function backgroundOptions(decision,reps,workTypes) {
+    if(!decision?.batch)return [];
     const gaps=Object.entries(decision.batch.repGoals||{}).map(([f,req])=>({faction:f,need:Math.max(0,req-(reps[f]??0)),workTypes:workTypes[f]??[]}))
         .filter(x=>x.need>0&&x.workTypes.length>0)
         .sort((a,b)=>Number(b.faction===decision.faction)-Number(a.faction===decision.faction)||b.need-a.need);
-    return gaps[0]??null;
+    return gaps;
 }
+export const backgroundFaction=(decision,reps,workTypes)=>backgroundOptions(decision,reps,workTypes)[0]??null;
 export function backgroundRecord(ns){
     try{const r=JSON.parse(ns.read(BACKGROUND));return r?.version===1&&r.work&&Number.isInteger(r.owner)?r:null;}catch{return null;}
 }
@@ -81,34 +82,34 @@ const argumentsFor=w=>signature[w.type].map(k=>w[k]);
 export async function beginRaidBackground(ns,{player,goal,city,reset,duration=75,noCrime=false,noGym=false,crimePriority=false,
     freeRam,requiredRam,query,chooseWorkType,hasSF15=false,log=()=>{}}){
     if(backgroundRecord(ns))return null;
-    const fetch=async(command,args=[])=>query(ns,command,"/Temp/infil-background-helper.txt",args);
+    const fetch=async(tag,command,args=[])=>query(ns,command,"/Temp/infil-bg-"+tag+".txt",args);
     const enough=(...methods)=>freeRam()>=requiredRam(ns,...methods);
-    const get=async(command,args,methods)=>{
+    const get=async(tag,command,args,methods)=>{
         if(!enough(...methods))return undefined;
-        try{return await fetch(command,args);}catch{return undefined;}
+        try{return await fetch(tag,command,args);}catch{return undefined;}
     };
     const tryStart=async(w)=>{
         if(!w||!enough("singularity.getCurrentWork",w.type==="FACTION"?"singularity.workForFaction":w.type==="CRIME"?"singularity.commitCrime":"singularity.gymWorkout"))return null;
-        const actual=await get("(()=>{if("+current+"!==null)return null; const ok="+callFor[w.type]+";return ok?"+current+":null;})()",argumentsFor(w),
+        const actual=await get("start-"+w.type.toLowerCase(),"(()=>{if("+current+"!==null)return null; const ok="+callFor[w.type]+";return ok?"+current+":null;})()",argumentsFor(w),
             ["singularity.getCurrentWork",w.type==="FACTION"?"singularity.workForFaction":w.type==="CRIME"?"singularity.commitCrime":"singularity.gymWorkout"]);
         if(!actual||actual.type!==w.type||!signature[w.type].every(k=>actual[k]===w[k]))return null;
         const work={type:w.type,...Object.fromEntries(signature[w.type].map(k=>[k,actual[k]])),cyclesWorked:actual.cyclesWorked??0};
-        const rec={version:1,owner:ns.pid,worker:0,reset,start:Date.now(),work,choice:w};
+        const now=Date.now(),rec={version:1,owner:ns.pid,worker:0,reset,start:now,hardUntil:now+180000,keepUntil:now+90000,work,choice:w};
         ns.write(BACKGROUND,JSON.stringify(rec),"w");log("INFO: Infiltration background: "+(w.type==="FACTION"?w.factionName+" ("+w.factionWorkType+")":w.type==="CRIME"?w.crimeType:w.location+" ("+w.classType+")"));
         return rec;
     };
-    const idle=await get(current,[],["singularity.getCurrentWork"]);
+    const idle=await get("current",current,[],["singularity.getCurrentWork"]);
     // Only an explicitly verified null means idle. A query failure is not idle.
     // The following fresh atomic check is the authoritative one.
     if(idle!==null)return null;
     const faction=goal?.background??(goal?.action==="rep"?{faction:goal.faction,need:goal.need,workTypes:goal.workTypes}:null);
     if(!crimePriority&&faction?.need>0&&faction.workTypes?.length&&player.factions?.includes(faction.faction)){
         let rows=null;
-        if(ns.fileExists("Formulas.exe","home"))rows=await get(
+        if(ns.fileExists("Formulas.exe","home"))rows=await get("faction-rates",
             '(()=>{const p=ns.getPlayer(),f=ns.singularity.getFactionFavor(ns.args[0]);return ns.args.slice(1).map(type=>({type,gains:ns.formulas.work.factionGains(p,type,f)}));})()',
             [faction.faction,...faction.workTypes.map(t=>String(t).toLowerCase())],["getPlayer","singularity.getFactionFavor","formulas.work.factionGains"]);
         if(!Array.isArray(rows)){
-            const share=await get("ns.getSharePower()",[],["getSharePower"]);
+            const share=await get("share-power","ns.getSharePower()",[],["getSharePower"]);
             rows=estimatedFactionRows(player,faction.workTypes,share??1,hasSF15);
         }
         for(const candidate of rankFactionWork(player,faction.faction,rows,faction.workTypes,chooseWorkType(faction.workTypes,player.skills))){
@@ -116,7 +117,7 @@ export async function beginRaidBackground(ns,{player,goal,city,reset,duration=75
         }
     }
     const limit=Math.min(10000,Math.max(2000,duration*1000/2));
-    const crimeRows=noCrime?[]:await get("ns.args.map(name=>({name,stats:ns.singularity.getCrimeStats(name),chance:ns.singularity.getCrimeChance(name)}))",CRIMES,
+    const crimeRows=noCrime?[]:await get("crime-rates","ns.args.map(name=>({name,stats:ns.singularity.getCrimeStats(name),chance:ns.singularity.getCrimeChance(name)}))",CRIMES,
         ["singularity.getCrimeStats","singularity.getCrimeChance"]);
     const crimes=rankCrimeWork(player,crimeRows,limit);
     let gyms=[];
@@ -125,16 +126,50 @@ export async function beginRaidBackground(ns,{player,goal,city,reset,duration=75
     // Prefer combat training before a high-risk company; never spend to train
     // when the game cannot afford its existing strategic cash reservation.
     if(!crimePriority&&!noGym&&GYMS[city]&&ns.fileExists("Formulas.exe","home")&&combatKeys.slice(0,4).some(([s])=>n(player.skills[s])<100)){
-        const gymRows=await get('(()=>{const p=ns.getPlayer();return ns.args.flatMap(location=>["str","def","dex","agi"].map(stat=>({location,stat,gains:ns.formulas.work.gymGains(p,stat,location)})));})()',
+        const gymRows=await get("gym-rates",'(()=>{const p=ns.getPlayer();return ns.args.flatMap(location=>["str","def","dex","agi"].map(stat=>({location,stat,gains:ns.formulas.work.gymGains(p,stat,location)})));})()',
             GYMS[city],["getPlayer","formulas.work.gymGains"]);
         const budget=Math.min(1e6,Math.max(0,player.money-n(ns.read("reserve.txt")))*.001);
-        gyms=rankGymWork(player,gymRows,budget,120);
+        gyms=rankGymWork(player,gymRows,budget,180);
     }
     // Require at least 20% better XP rate to justify a paid gym versus free
     // crime. The fallback always has a chance to earn some money too.
     const all=[...crimes,...gyms.filter(g=>g.xpRate>=(crimes[0]?.xpRate??0)*1.2)].sort((a,b)=>b.xpRate-a.xpRate);
     for(const candidate of all.slice(0,3)){const rec=await tryStart(candidate);if(rec)return rec;}
     return null;
+}
+// Keep work across raids; only an AP-owned, same-reset job can reserve
+// a continuation window. Each uninterrupted campaign is bounded to 3 minutes.
+export function backgroundHolding(ns,reset,now=Date.now()){
+    const rec=backgroundRecord(ns);
+    return !!(rec?.owner===ns.pid&&rec.reset===reset&&rec.hardUntil>now&&
+        (rec.worker&&ns.isRunning(rec.worker)||rec.keepUntil>now));
+}
+export function retainRaidBackground(ns,worker,reset,success,now=Date.now()){
+    const rec=backgroundRecord(ns);
+    if(rec?.owner!==ns.pid||rec.worker!==worker||rec.reset!==reset)return false;
+    const hardUntil=rec.hardUntil??rec.start+180000,keepUntil=Math.min(hardUntil,now+(success?90000:30000));
+    ns.write(BACKGROUND,JSON.stringify({...rec,worker:0,hardUntil,keepUntil}),"w");
+    return keepUntil>now;
+}
+export function sameBackgroundWork(rec,work){
+    return !!(rec?.work&&work&&rec.work.type===work.type&&signature[work.type]?.every(k=>rec.work[k]===work[k]));
+}
+export function forgetChangedBackground(ns,work,reset){
+    const rec=backgroundRecord(ns);
+    if(rec?.owner===ns.pid&&rec.reset===reset&&rec.worker===0&&!sameBackgroundWork(rec,work)){
+        ns.write(BACKGROUND,"","w");return true;
+    }
+    return false;
+}
+export function backgroundNeedsChange(rec,goal){
+    if(!rec?.work||!goal)return false; // no new authoritative target: keep until grace ends
+    const options=goal.backgroundOptions??(goal.background?[goal.background]:goal.action==="rep"?[{faction:goal.faction,need:goal.need,workTypes:goal.workTypes}]:null);
+    if(options===null)return false;
+    const useful=options.filter(x=>x.need>0&&x.workTypes?.length);
+    if(rec.work.type==="FACTION"){
+        return !useful.some(x=>x.faction===rec.work.factionName);
+    }
+    return useful.length>0;
 }
 export function bindRaidBackground(ns,worker,reset){
     const rec=backgroundRecord(ns);if(rec?.owner===ns.pid&&rec.reset===reset&&rec.worker===0)ns.write(BACKGROUND,JSON.stringify({...rec,worker}),"w");
@@ -146,7 +181,7 @@ export async function clearRaidBackground(ns,{reset,query,freeRam,requiredRam,ow
     if(rec.worker&&ns.isRunning(rec.worker))return false;
     // Do not stop a possibly manual replacement of the same crime after a
     // long absence. This record never authorizes intervention across resets.
-    if(now-rec.start>180000){ns.write(BACKGROUND,"","w");return false;}
+    if(now-rec.start>(rec.owner===ns.pid?210000:180000)){ns.write(BACKGROUND,"","w");return false;}
     if(freeRam()<requiredRam(ns,"singularity.getCurrentWork","singularity.stopAction"))return false;
     try{
         const elapsed=Math.max(0,now-rec.start);
@@ -155,7 +190,7 @@ export async function clearRaidBackground(ns,{reset,query,freeRam,requiredRam,ow
             '(()=>{const target=JSON.parse(ns.args[0]),w=ns.singularity.getCurrentWork();if(!w||w.type!==target.type)return false;'+
             'const keys={FACTION:["factionName","factionWorkType"],CRIME:["crimeType"],CLASS:["location","classType"]}[target.type];'+
             'if(!keys||!keys.every(k=>w[k]===target[k])||Number.isFinite(w.cyclesWorked)&&w.cyclesWorked<ns.args[1])return false;return ns.singularity.stopAction();})()',
-            "/Temp/infil-background-cleanup.txt",[JSON.stringify(rec.work),minCycles]);
+            "/Temp/infil-bg-stop-v2.txt",[JSON.stringify(rec.work),minCycles]);
         if(result===undefined||result===null)return false;
         ns.write(BACKGROUND,"","w");if(result)log("INFO: Released infiltration-only background work.");
         return !!result;

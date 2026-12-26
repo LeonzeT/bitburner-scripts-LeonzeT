@@ -1,7 +1,7 @@
 import { NMI, PRIORITY_AUGS, AUG_RESERVE, managedMode, chooseAugGoal, extraAugTargets, chooseRaid, isManagedFactionWorker, inactiveBladeburner, safeBackgroundWork, readAugReserve, selectFactionWorkType, extendNmiPriority } from "./Infil/reputation-policy.js";
 import { installThresholds, readyToInstall, validInstallSnapshot, measureInstallIncome, raidChoices, planNextInstall, raidCompanyKey, markRejectedCompany, companyRejected, companySpecificRaidFailure, gameplayRaidFailure, forecastTraining } from './Infil/install-eta-policy.js';
 import { candidates as adaptiveCandidates, chooseAdaptivePlan, estimateMarket, sampleIncome } from './Infil/adaptive-policy.js';
-import { backgroundFaction, backgroundRecord, beginRaidBackground, bindRaidBackground, clearRaidBackground } from "./Infil/background-work.js";
+import { BACKGROUND, backgroundFaction, backgroundOptions, backgroundRecord, beginRaidBackground, bindRaidBackground, clearRaidBackground, retainRaidBackground, backgroundHolding, sameBackgroundWork, forgetChangedBackground, backgroundNeedsChange } from "./Infil/background-work.js";
 import { LEASE, TELEMETRY, readLease, releaseLease, incompatibleController, classifyRaidBlockers } from './Infil/ui-lease.js';
 import { chooseBootstrapTarget, bootstrapAllowed, uiConflict, raidSafety, sampleRaidTraining } from './Infil/bootstrap-policy.js';
 import { profile as corpProfile, funding as planFunding, trend as corpTrend, opportunity as corpOpportunity } from '/corp/economics.js';
@@ -112,7 +112,7 @@ export async function main(ns) {
     let repNextCheck = 0, priorityHoldUntil = 0, priorityGoal = null, priorityCashFallback = false, managedWorkKey = null;
     let nmiCampaignUntil=0, nmiCampaignRetry=0, nmiRaidPid=0, nmiDrainUntil=0;
     let nmiPriorityUntil=0, nmiPriorityRetry=0, nmiPriorityMaxUntil=0;
-    let nextInfilRamCheck=0;
+    let nextInfilRamCheck=0, nextBackgroundCheck=0, backgroundRelinquishUntil=0;
     let ranCasino = false; // Flag to indicate whether we've stolen 10b from the casino yet
     let reservedPurchase = 0; // The amount of player money that has been reserved to purchase augmentations
     let alreadyJoinedDaedalus = false, autoJoinDaedalusUnavailable = false, reservingMoneyForDaedalus = false, disableStockmasterForDaedalus = false; // Flags to indicate that we should be keeping 100b cash on hand to earn an invite to Daedalus
@@ -301,8 +301,6 @@ export async function main(ns) {
         if (seedInfilPid) {
             if (ns.isRunning(seedInfilPid)) return true;
             if (managedMode(options["infiltration-mode"])) {
-                if(backgroundRecord(ns))await clearRaidBackground(ns,{reset:resetInfo.lastAugReset,query:getNsDataThroughFile,
-                    freeRam:()=>getFreeHomeRam(),requiredRam:helperRam,log:msg=>log(ns,msg,true)});
                 releaseLease(ns,seedInfilPid);
                 // Give the normal AP loop a turn between raids; this also
                 // allows a long priority pursuit's ordinary reset hold to expire.
@@ -318,7 +316,15 @@ export async function main(ns) {
                 const raidMismatch=autoRaid&&(ended?.reward!==autoRaid.reward||
                     autoRaid.reward==="rep"&&(ended?.faction!==autoRaid.faction||!(ended.rep>0))||
                     autoRaid.reward==="money"&&!(ended?.cash>0));
-                if (ended?.pid!==seedInfilPid || ended.completed!==1 || ended.error || raidMismatch) {
+                const raidSucceeded=ended?.pid===seedInfilPid&&ended.completed===1&&!ended.error&&!raidMismatch;
+                // Keep our work active across the short gap to the next raid;
+                // it may finish a crime or earn rep while the UI is free.
+                if(backgroundRecord(ns)&&!retainRaidBackground(ns,seedInfilPid,resetInfo.lastAugReset,raidSucceeded,Date.now())){
+                    await clearRaidBackground(ns,{reset:resetInfo.lastAugReset,query:getNsDataThroughFile,
+                        freeRam:()=>getFreeHomeRam(),requiredRam:helperRam,log:msg=>log(ns,msg,true)});
+                    backgroundRelinquishUntil=Date.now()+30000;
+                }
+                if (!raidSucceeded) {
                     const now=Date.now(), exact=ended?.pid===seedInfilPid;
                     const gameplay=exact&&gameplayRaidFailure(ended.error);
                     const companyFailure=exact&&companySpecificRaidFailure(ended.error);
@@ -365,10 +371,26 @@ export async function main(ns) {
             seedInfilPid = 0;
             seedRetry = 0;
         }
-        // Also resolve any short-lived work claim from an interrupted AP
-        // once its owning worker has exited. No record means no action.
-        if(backgroundRecord(ns))await clearRaidBackground(ns,{reset:resetInfo.lastAugReset,query:getNsDataThroughFile,
-            freeRam:()=>getFreeHomeRam(),requiredRam:helperRam,log:msg=>log(ns,msg,true)});
+        // Preserve a bounded, still-current background assignment between
+        // raids. Yield expired claims and reset/milestone priorities, and
+        // forget any job the player replaced without stopping their new task.
+        const claim=backgroundRecord(ns);
+        if(claim){
+            const now=Date.now();
+            const mustYield=!managedMode(options["infiltration-mode"])||!installedAugmentations.includes(NMI)||
+                reservedPurchase||installCountdown>now||reservingMoneyForDaedalus||prioritizeHackForWd||prioritizeHackForDaedalus;
+            if(mustYield||!backgroundHolding(ns,resetInfo.lastAugReset,now)){
+                await clearRaidBackground(ns,{reset:resetInfo.lastAugReset,query:getNsDataThroughFile,
+                    freeRam:()=>getFreeHomeRam(),requiredRam:helperRam,log:msg=>log(ns,msg,true)});
+                backgroundRelinquishUntil=now+30000;lastScriptsCheck=0;
+            }else if(!claim.worker&&now>=nextBackgroundCheck&&getFreeHomeRam()>=helperRam(ns,"singularity.getCurrentWork")){
+                nextBackgroundCheck=now+5000;
+                try{
+                    const current=await getNsDataThroughFile(ns,"ns.singularity.getCurrentWork()","/Temp/infil-bg-observe.txt");
+                    if(current!==undefined)forgetChangedBackground(ns,current,resetInfo.lastAugReset);
+                }catch{}
+            }
+        }
         const player = await getPlayerInfo(ns);
         await updateCachedData(ns);
         let stocksValue = 0;
@@ -1245,7 +1267,13 @@ export async function main(ns) {
         }
         // Launch work-for-factions if it isn't already running (rules for maybe killing unproductive instances are above)
         // Note: We delay launching our own resolveScript('work-for-factions') until daemon has warmed up, so we don't steal it's "kickstartHackXp" study focus
-        if (!seedActive && !nmiCampaignActive(ns) && (4 in unlockedSFs) && !findScript(resolveScript('work-for-factions')) && Date.now() - daemonStartTime > 30000
+        // A retained job is already working for us. Let it continue across
+        // immediate raids, rather than relaunch the faction script every time.
+        // Gang-unlock crime is a higher-priority ordinary workflow.
+        if(rushGang&&backgroundRecord(ns)?.owner===ns.pid&&!backgroundRecord(ns)?.worker)
+            ns.write(BACKGROUND,"","w");
+        if (!seedActive && !nmiCampaignActive(ns) && (4 in unlockedSFs) &&
+                !backgroundHolding(ns,resetInfo.lastAugReset) && !findScript(resolveScript('work-for-factions')) && Date.now() - daemonStartTime > 30000
                 && fitsHome(getFreeHomeRam(), getScriptRamSafe('work-for-factions'),
                     hwgwReserve + factionRam(ns) + (trading ? stockRam(ns) : 0) + priorityScratch)) {
             // If we're trying to rush gangs, run in such a way that we will spend most of our time doing crime, reducing Karma (also okay early income)
@@ -1682,7 +1710,8 @@ export async function main(ns) {
         if(!reps||!prices||!requirements||!prereqs||!workTypes)return wait("live aug data unavailable");
         const running=await getRunningScripts(ns),worker=running.find(isManagedFactionWorker);
         const work=await getNsDataThroughFile(ns,'ns.singularity.getCurrentWork()','/Temp/infil-eta-work.txt');
-        if(!safeBackgroundWork(work,!!worker,true))return wait("protected player work");
+        const ownBackground=backgroundHolding(ns,resetInfo.lastAugReset,now)&&sameBackgroundWork(backgroundRecord(ns),work);
+        if(!safeBackgroundWork(work,!!worker||ownBackground,true))return wait("protected player work");
         const allowRep=!worker?.args.includes("--crime-focus")&&!rushGang;
         const training=sampleRaidTraining(raidTrainingSample,{player,work,now,reset:resetInfo.lastAugReset});
         raidTrainingSample=training.sample;
@@ -1710,7 +1739,7 @@ export async function main(ns) {
         const queued={unique:fm.awaiting_install_count_ex_nf??0,total:(fm.awaiting_install_count_ex_nf??0)+(fm.awaiting_install_count_nf??0)};
         const decision=planNextInstall({augs,nf,owned,thresholds,queued,multiplier:info.priceMultiplier,
             priorities:info.priorities,nfReserve:Math.max(0,info.nfReserve??0),budget,reps,passive:sample.rates,allowRep,raids,marketFloors:market.floors});
-        const trainingPlan=now>=raidRiskUntil&&worker&&["CRIME","CLASS"].includes(work?.type)?
+        const trainingPlan=now>=raidRiskUntil&&(worker||ownBackground)&&["CRIME","CLASS"].includes(work?.type)?
             forecastTraining({player,decision,rates:training.rates,passive:sample.rates,damageMultiplier,
                 repMultiplier:bitNodeMults?.InfiltrationRep,moneyMultiplier:bitNodeMults?.InfiltrationMoney}):null;
         ns.write('/Temp/infiltration-install-eta.txt',JSON.stringify({time:now,budget,reps,passive:sample.rates,thresholds,queued,
@@ -1722,7 +1751,7 @@ export async function main(ns) {
         const records=decision.batch.records;
         const aug=(decision.mode==="rep"?records.filter(a=>a.faction===decision.faction).sort((a,b)=>b.required-a.required)[0]:records[0]);
         return {goal:{action:decision.mode,aug:aug.name,faction:decision.faction??aug.faction,need:decision.deficit,
-            price:decision.batch.price,workTypes:workTypes[decision.faction]??[],background:backgroundFaction(decision,reps,workTypes),eta:true,batch:records.map(a=>a.name),
+            price:decision.batch.price,workTypes:workTypes[decision.faction]??[],background:backgroundFaction(decision,reps,workTypes),backgroundOptions:backgroundOptions(decision,reps,workTypes),eta:true,batch:records.map(a=>a.name),
             raid:{city:decision.plan.city,company:decision.plan.target.name,reward:decision.mode}},
             plan:decision.plan,reason:"ETA-selected raid",decision};
     }
@@ -1872,7 +1901,8 @@ export async function main(ns) {
         // If the previous raid left a background crime/faction action in
         // progress, the AP-owned lease record proves it came from this workflow.
         const key=w=>w?JSON.stringify([w.type,w.factionName,w.companyName,w.crimeType]):null;
-        const currentManaged=!!worker || (managedWorkKey!==null && key(work)===managedWorkKey);
+        const currentManaged=!!worker || (managedWorkKey!==null && key(work)===managedWorkKey) ||
+            backgroundHolding(ns,resetInfo.lastAugReset,now)&&sameBackgroundWork(backgroundRecord(ns),work);
         if(!safeBackgroundWork(work,currentManaged,installedAugmentations.includes(NMI),goal.aug===NMI))return status("protected or unmanaged player work");
         let telemetry=null;
         try{telemetry=JSON.parse(ns.read(TELEMETRY));}catch{}
@@ -1903,7 +1933,7 @@ export async function main(ns) {
             ns.write(LEASE,JSON.stringify({pid:ns.pid,until:Date.now()+120000}),"w");
             return status("draining existing UI tasks",{blockers:conflicts.soft,drainUntil:nmiDrainUntil});
         };
-        let adopted=false;
+        let adopted=false,startedBackground=false;
         try{
             await ns.sleep(250);
             const current=await getRunningScripts(ns);
@@ -1921,9 +1951,17 @@ export async function main(ns) {
             const pending=classifyRaidBlockers(again,mature);
             if(pending.hard.length||pending.soft.length)return drain(pending);
             nmiDrainUntil=0;
-            const recheck=await getNsDataThroughFile(ns,'ns.singularity.getCurrentWork()','/Temp/infil-priority-work.txt');
+            let recheck=await getNsDataThroughFile(ns,'ns.singularity.getCurrentWork()','/Temp/infil-priority-work.txt');
             if(!safeBackgroundWork(recheck,currentManaged,installedAugmentations.includes(NMI),goal.aug===NMI))return status("player work changed after lease",{work:recheck});
             if(currentManaged)managedWorkKey=key(recheck);
+            if(installedAugmentations.includes(NMI)){
+                forgetChangedBackground(ns,recheck,resetInfo.lastAugReset);
+                const existingBackground=backgroundRecord(ns);
+                if(existingBackground?.owner===ns.pid&&backgroundNeedsChange(existingBackground,goal)){
+                    if(await clearRaidBackground(ns,{reset:resetInfo.lastAugReset,query:getNsDataThroughFile,
+                        freeRam:()=>getFreeHomeRam(),requiredRam:helperRam,ownerOnly:true,log:msg=>log(ns,msg,true)}))recheck=null;
+                }
+            }
             if(goal.aug===NMI){
                 // If we took over an auto-assigned activity, point the existing
                 // work at the same faction. Do not cancel manual work, company
@@ -1955,10 +1993,10 @@ export async function main(ns) {
                 if(!await getNsDataThroughFile(ns,'ns.singularity.travelToCity(ns.args[0])','/Temp/infil-priority-travel.txt',[plan.city]))return status('travel API returned false');
             }
             if(getFreeHomeRam()<ram)return status("insufficient free RAM after lease",{ram,free:getFreeHomeRam()});
-            if(installedAugmentations.includes(NMI)&&recheck===null&&(!inDivision||installedAugmentations.includes("The Blade's Simulacrum"))){
-                try{await beginRaidBackground(ns,{player,goal,city:plan.city,reset:resetInfo.lastAugReset,duration:plan.target.duration,
+            if(installedAugmentations.includes(NMI)&&Date.now()>=backgroundRelinquishUntil&&recheck===null&&(!inDivision||installedAugmentations.includes("The Blade's Simulacrum"))){
+                try{startedBackground=!!await beginRaidBackground(ns,{player,goal,city:plan.city,reset:resetInfo.lastAugReset,duration:plan.target.duration,
                     noCrime:worker?.args.includes("--no-crime")||worker?.args.includes("--no-focus"),
-                    noGym:worker?.args.includes("--no-studying"),crimePriority:worker?.args.includes("--crime-focus"),
+                    noGym:worker?.args.includes("--no-studying"),crimePriority:rushGang||worker?.args.includes("--crime-focus"),
                     freeRam:()=>getFreeHomeRam(),requiredRam:helperRam,query:getNsDataThroughFile,
                     chooseWorkType:selectFactionWorkType,hasSF15:(unlockedSFs[15]??0)>=3,log:msg=>log(ns,msg,true)});}
                 catch(err){log_once(ns,"INFO: Could not start optional raid background work: "+String(err).split("\n")[0]);}
@@ -1982,7 +2020,7 @@ export async function main(ns) {
             return true;
         }finally{
             if(!adopted&&!preserveCampaign){
-                if(backgroundRecord(ns))await clearRaidBackground(ns,{reset:resetInfo.lastAugReset,query:getNsDataThroughFile,
+                if(startedBackground)await clearRaidBackground(ns,{reset:resetInfo.lastAugReset,query:getNsDataThroughFile,
                     freeRam:()=>getFreeHomeRam(),requiredRam:helperRam,ownerOnly:true,log:msg=>log(ns,msg,true)});
                 releaseLease(ns,ns.pid);
             }
@@ -2011,7 +2049,8 @@ export async function main(ns) {
         adaptiveSample=measured.sample;
         if (measured.rate===null) return false;
         const idle=await getNsDataThroughFile(ns,'ns.singularity.getCurrentWork()','/Temp/infil-adaptive-work.txt');
-        if (!safeBackgroundWork(idle,false,true)) return false;
+        const ownBackground=backgroundHolding(ns,resetInfo.lastAugReset,now)&&sameBackgroundWork(backgroundRecord(ns),idle);
+        if (!safeBackgroundWork(idle,ownBackground,true)) return false;
         let telemetry=null;
         try {telemetry=JSON.parse(ns.read(TELEMETRY));}catch {}
         const market=estimateMarket(telemetry,now,resetInfo.lastAugReset);
@@ -2028,7 +2067,7 @@ export async function main(ns) {
         // Our daemon only accepts the reservation if explicitly launched with
         // its corresponding option; old or unguarded daemons are incompatible.
         ns.write(LEASE,JSON.stringify({pid:ns.pid,until:now+120000}),"w");
-        let adopted=false;
+        let adopted=false,startedBackground=false;
         try {
             await ns.sleep(250);
             const running=await getRunningScripts(ns);
@@ -2043,10 +2082,11 @@ export async function main(ns) {
             if(incompatibleController(await getRunningScripts(ns),mature))return false;
             if (getFreeHomeRam()<helperRam(ns,'singularity.getCurrentWork')) return false;
             const recheck=await getNsDataThroughFile(ns,'ns.singularity.getCurrentWork()','/Temp/infil-adaptive-work.txt');
-            if (!safeBackgroundWork(recheck,false,true) || getFreeHomeRam()<ram) return false;
+            if (!safeBackgroundWork(recheck,ownBackground&&sameBackgroundWork(backgroundRecord(ns),recheck),true) || getFreeHomeRam()<ram) return false;
             const worker=running.find(isManagedFactionWorker);
-            if(recheck===null&&(!inDivision||installedAugmentations.includes("The Blade's Simulacrum"))){
-                try{await beginRaidBackground(ns,{player,goal:null,city:player.city,reset:resetInfo.lastAugReset,duration:plan.target.duration,
+            forgetChangedBackground(ns,recheck,resetInfo.lastAugReset);
+            if(Date.now()>=backgroundRelinquishUntil&&recheck===null&&(!inDivision||installedAugmentations.includes("The Blade's Simulacrum"))){
+                try{startedBackground=!!await beginRaidBackground(ns,{player,goal:null,city:player.city,reset:resetInfo.lastAugReset,duration:plan.target.duration,
                     noCrime:worker?.args.includes("--no-crime")||worker?.args.includes("--no-focus"),
                     noGym:worker?.args.includes("--no-studying"),crimePriority:worker?.args.includes("--crime-focus"),
                     freeRam:()=>getFreeHomeRam(),requiredRam:helperRam,query:getNsDataThroughFile,
@@ -2071,7 +2111,7 @@ export async function main(ns) {
             return true;
         } finally {
             if (!adopted) {
-                if(backgroundRecord(ns))await clearRaidBackground(ns,{reset:resetInfo.lastAugReset,query:getNsDataThroughFile,
+                if(startedBackground)await clearRaidBackground(ns,{reset:resetInfo.lastAugReset,query:getNsDataThroughFile,
                     freeRam:()=>getFreeHomeRam(),requiredRam:helperRam,ownerOnly:true,log:msg=>log(ns,msg,true)});
                 releaseLease(ns,ns.pid);
             }

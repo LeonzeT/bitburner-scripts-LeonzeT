@@ -289,11 +289,20 @@ gym cost if rate/cost data is unavailable. Existing WFF no-crime/no-studying
 and crime-priority choices and active Bladeburner protection are respected.
 
 All such jobs start unfocused. A short-lived record binds the exact work
-signature and AP/raid worker PIDs, and is cleaned up when the worker exits
-successfully or fails, before ordinary faction automation resumes. A
-failed launch also cleans up its own job. Initial pre-NMI behavior and
-existing/manual background activities are not replaced. Exact-match and
-cycle-count checks avoid stopping a possibly manually restarted action;
-a stale or pre-reset claim may not authorize a later stop. No unconditional
-idle-crime fallback was reintroduced to work-for-factions.js. See
+signature and AP/raid worker PIDs. Consecutive raids reuse the same useful
+job, so skills/rep and partial crime progress are not needlessly reset.
+A successful raid permits a 90-second inter-raid gap; a failed raid permits
+30 seconds. An uninterrupted campaign is capped at three minutes, then
+ordinary faction automation gets a handoff opportunity. Existing work is
+only switched when the current install batch no longer needs that faction,
+or a useful faction target becomes available during fallback training.
+A pending ordinary installation or strategic milestone yields the claim;
+a failed new launch cleans up only its newly created job. The faction
+worker is not relaunched during the short retention window. Initial
+pre-NMI behavior and existing/manual activities are not replaced.
+Exact-match and cycle-count checks avoid stopping a possibly manually
+restarted action; a stale or pre-reset claim cannot authorize a later stop.
+No unconditional idle-crime fallback was reintroduced to work-for-factions.js.
+Each RAM-dodged background operation uses its own immutable helper filename;
+repeated work checks and starts no longer emit overwrite warnings. See
 /Temp/infiltration-background.txt while a raid-owned job is active.
