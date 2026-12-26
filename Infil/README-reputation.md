@@ -306,3 +306,28 @@ No unconditional idle-crime fallback was reintroduced to work-for-factions.js.
 Each RAM-dodged background operation uses its own immutable helper filename;
 repeated work checks and starts no longer emit overwrite warnings. See
 /Temp/infiltration-background.txt while a raid-owned job is active.
+
+## Ordinary faction worker and gang-provider progression
+The legacy work-for-factions gang filter assumed every augmentation offered
+by a gang was effectively already available. With a 98-augmentation gang
+catalogue and only 22 owned augmentation types, it could strip the same
+augs from every ordinary faction and incorrectly mark all as complete.
+Managed infiltration mode now keeps ordinary and gang providers available;
+only actual owned augmentations (and explicit user skips) remove normal
+targets. Standalone unmanaged behavior retains the original option. The
+scheduler passes the existing disable-gang-only-provider flag and upgrades
+an already-running tagged faction worker that lacks it. Incomplete provider
+caches are refreshed rather than interpreted as empty lists.
+
+After NMI, normal invite and gang-unlock priorities remain in force. If
+there is a fresh, same-reset ETA batch with an already-joined actionable
+rep deficit, the worker can fill it using a competitive faction work type.
+When no normal useful work remains, a managed fallback checks real remaining
+desired reputation targets, otherwise chooses short crimes by expected
+combat/stat XP (or money rate once combat stats/HP are mature). It rechecks
+priorities every 15 seconds, re-scores crime rate periodically, and doesn't
+restart an unchanged job or grind an arbitrary 1,000 karma. It preserves
+different existing jobs, respects no-crime, no-focus, invite-only, active
+Bladeburner/grafting protections and the managed infiltration UI lease.
+Income and infiltration controllers remain independent; a background action
+is not a reason to block an otherwise worthwhile money raid.

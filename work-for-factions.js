@@ -1,10 +1,11 @@
+import { factionProviders, etaRepGoals, managedIdleDecision } from "/Infil/faction-progress.js";
 import {
     freeHomeRam, factionRam,
     instanceCount, getConfiguration, getNsDataThroughFile, getFilePath, getActiveSourceFiles, tryGetBitNodeMultipliers,
     formatDuration, formatMoney, formatNumberShort, disableLogs, log, getErrorInfo, tail
 } from '/helpers.js'
 
-let options;
+let options, managedIdleWork=null;
 const argsSchema = [
     ['first', []], // Grind rep with these factions first. Also forces a join of this faction if we normally wouldn't (e.g. no desired augs or all augs owned)
     ['skip', []], // Don't work for these factions
@@ -139,6 +140,7 @@ export async function main(ns) {
     // Reset globals whose value can persist between script restarts in weird situations
     lastTravel = crimeCount = currentBitnode = 0;
     notifiedAboutDaedalus = playerInBladeburner = wasGrafting = false;
+    managedIdleWork=null;
 
     // Process configuration options
     firstFactions = (options['first'] || []).map(f => f.replaceAll('_', ' ')); // Factions that end up in this list will be prioritized and joined regardless of their augmentations available.
@@ -234,7 +236,13 @@ async function loadStartupData(ns) {
     // Get some faction and augmentation information to decide what remains to be purchased
     // Use cached files when fresh — avoids 48-80 GB temp scripts in BN13/SF4.1
     dictFactionFavors = await readCacheOrFetch('/Temp/getFactionFavors.txt', dictCommand('ns.singularity.getFactionFavor(o)'), allKnownFactions, 90000);
-    const dictFactionAugs = await readCacheOrFetch('/Temp/getAugmentationsFromFactions.txt', dictCommand('ns.singularity.getAugmentationsFromFaction(o)'), allKnownFactions, 120000);
+    let rawFactionAugs = await readCacheOrFetch('/Temp/getAugmentationsFromFactions.txt', dictCommand('ns.singularity.getAugmentationsFromFaction(o)'), allKnownFactions, 120000);
+    // A dashboard can cache only joined factions; do not treat absent data
+    // as proof the other factions have no augmentations.
+    if(!allKnownFactions.every(f=>Array.isArray(rawFactionAugs?.[f])))
+        rawFactionAugs=await getNsDataThroughFile(ns,dictCommand('ns.singularity.getAugmentationsFromFaction(o)'),'/Temp/wff-all-faction-augs.txt',allKnownFactions);
+    if(!allKnownFactions.every(f=>Array.isArray(rawFactionAugs?.[f])))throw Error("Incomplete faction augmentation provider data; retrying.");
+    let dictFactionAugs=factionProviders(rawFactionAugs,allKnownFactions,null,true);
     const augmentationNames = [...new Set(Object.values(dictFactionAugs).flat())];
     const dictAugRepReqs = await readCacheOrFetch('/Temp/getAugmentationRepReqs.txt', dictCommand('ns.singularity.getAugmentationRepReq(o)'), augmentationNames, 3600000);
     const dictAugStats = await readCacheOrFetch('/Temp/getAugmentationStats.txt', dictCommand('ns.singularity.getAugmentationStats(o)'), augmentationNames, 3600000);
@@ -257,12 +265,13 @@ async function loadStartupData(ns) {
     // Find out if we're in a gang
     const gangInfo = await getGangInfo(ns);
     playerGang = gangInfo ? gangInfo.faction : null;
-    if (playerGang && !options['disable-treating-gang-as-sole-provider-of-its-augs']) {
-        // Whatever augmentations the gang provides are so easy to get from them, might as well ignore any other factions that have them.
-        const gangAugs = dictFactionAugs[playerGang] ?? [];
-        ns.print(`Your gang ${playerGang} provides easy access to ${gangAugs.length} augs. Ignoring these augs from the original factions that provide them.`);
-        for (const faction of allKnownFactions.filter(f => f != playerGang))
-            dictFactionAugs[faction] = (dictFactionAugs[faction] ?? []).filter(a => !gangAugs.includes(a) || (options['infiltration-managed'] && a === "Neuroreceptor Management Implant"));
+    if(playerGang){
+        const gangAugs=dictFactionAugs[playerGang]??[];
+        const keep=options['infiltration-managed']||options['disable-treating-gang-as-sole-provider-of-its-augs'];
+        ns.print(keep?
+            `Your gang ${playerGang} offers ${gangAugs.length} augs. Keeping alternate faction providers available.`:
+            `Your gang ${playerGang} provides easy access to ${gangAugs.length} augs. Ignoring these augs from the original factions that provide them.`);
+        dictFactionAugs=factionProviders(dictFactionAugs,allKnownFactions,playerGang,options['infiltration-managed'],options['disable-treating-gang-as-sole-provider-of-its-augs']);
     }
 
     mostExpensiveAugByFaction = Object.fromEntries(allKnownFactions.map(f => [f,
@@ -359,6 +368,23 @@ async function mainLoop(ns) {
     if (wasGrafting) {
         await loadStartupData(ns);
         wasGrafting = false;
+    }
+
+    // The managed post-NMI scheduler has the real purchase-batch goals.
+    // While not raiding, progress its live, joined rep bottleneck instead
+    // of raising irrelevant favor or grinding a slower gang-only provider.
+    if(options['infiltration-managed']&&!hasFocusPenalty&&!options['crime-focus']&&!options['invites-only']&&
+        !options['prioritize-invites']&&!firstFactions.length){
+        let snapshot=null;
+        try{snapshot=JSON.parse(ns.read('/Temp/infiltration-install-eta.txt'));}catch{}
+        const goals=etaRepGoals(snapshot,{now:Date.now(),reset:resetInfo.lastAugReset,joined:player.factions,gang:playerGang,
+            skip:[...options.skip,...cannotWorkForFactions]});
+        if(goals.length){
+            const result=await managedIdleDecision(ns,{player,goals,owned:managedIdleWork,
+                hasSF15:(dictSourceFiles[15]??0)>=3,query:getNsDataThroughFile,log:msg=>log(ns,msg,false,'info')});
+            managedIdleWork=result.work;
+            if(result.handled){scope=Math.max(1,scope-1);await ns.sleep(loopSleepInterval);return;}
+        }
     }
 
     // Remove Fulcrum from our "EarlyFactionOrder" if hack level is insufficient to backdoor their server
@@ -476,6 +502,23 @@ async function mainLoop(ns) {
         if (!breakToMainLoop()) // Only continue on to the next faction if it isn't time for a high-level update.
             await workForSingleFaction(ns, faction, false, true, true); // ForceRep = true
     if (scope <= 8 || breakToMainLoop()) return;
+
+    // In managed post-NMI runs do not sleep merely because the gang also
+    // offers the same augs. Use real remaining rep goals, then expected
+    // XP/money from short crimes. Re-evaluate every five seconds rather than
+    // grind an arbitrary 1,000 karma; ordinary invite work still runs first.
+    if(options['infiltration-managed']&&!hasFocusPenalty&&!options['crime-focus']&&!options['invites-only']&&!options['prioritize-invites']){
+        const currentPlayer=await getPlayerInfo(ns);
+        const goals=currentPlayer.factions.filter(f=>f!==playerGang&&!options.skip.includes(f)&&!cannotWorkForFactions.includes(f))
+            .map(faction=>({faction,required:mostExpensiveDesiredAugByFaction[faction]??-1,priority:0}))
+            .filter(g=>g.required>0);
+        const result=await managedIdleDecision(ns,{player:currentPlayer,goals,allowCrime:!options['no-crime']&&!options['no-focus'],
+            owned:managedIdleWork,hasSF15:(dictSourceFiles[15]??0)>=3,query:getNsDataThroughFile,log:msg=>log(ns,msg,false,'info')});
+        managedIdleWork=result.work;
+        if(!result.handled&&result.reason!=="existing external work")ns.print("INFO: No eligible managed fallback; rechecking soon.");
+        scope=Math.max(8,scope-1);
+        await ns.sleep(15000);return;
+    }
 
     // Strategy 9: Busy ourselves for a while longer, then loop to see if there anything more we can do for the above factions
     // Exclude completedFactions and softCompletedFactions — nothing to buy from them.

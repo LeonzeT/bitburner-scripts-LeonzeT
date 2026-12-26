@@ -1233,7 +1233,7 @@ export async function main(ns) {
         // These are added to work-for-factions.js --skip, which prevents joining on invite
         // AND prevents working for them even if already joined.
         if (managedMode(options['infiltration-mode'])) {
-            workForFactionsArgs.push('--infiltration-managed');
+            workForFactionsArgs.push('--infiltration-managed','--disable-treating-gang-as-sole-provider-of-its-augs');
             if (!installedAugmentations.includes(NMI) && !player.factions.includes('Tian Di Hui') &&
                 !options['skip-factions'].includes('Tian Di Hui')) workForFactionsArgs.push('--first','Tian_Di_Hui');
         }
@@ -1264,6 +1264,11 @@ export async function main(ns) {
             // TODO: Consider monitoring gangs territory progress and increasing their budget / decreasing their reserve to help kick-start them
             if (playerInGang && !findScript(resolveScript('gangs')))
                 launchOptional(ns, resolveScript('gangs'));
+        }
+        if(managedMode(options["infiltration-mode"])){
+            const oldManaged=findScript(resolveScript("work-for-factions"),s=>s.args.includes("--infiltration-managed")&&
+                !s.args.includes("--disable-treating-gang-as-sole-provider-of-its-augs"));
+            if(oldManaged)await killScript(ns,resolveScript("work-for-factions"),null,oldManaged);
         }
         // Launch work-for-factions if it isn't already running (rules for maybe killing unproductive instances are above)
         // Note: We delay launching our own resolveScript('work-for-factions') until daemon has warmed up, so we don't steal it's "kickstartHackXp" study focus
