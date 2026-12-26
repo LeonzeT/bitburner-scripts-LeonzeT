@@ -74,6 +74,11 @@ b.externalCash();await b.step(); // Home cash reached goal during an active infi
 assert.equal(b.events.filter(x=>x[0]==="launch").length,1);assert.ok(!b.events.includes("scripts"));
 b.finish();await b.step();
 assert.ok(b.events.some(x=>x[0]==="launch"&&x[1]==="casino.js"));
+const cramped=boot({money:300000,free:4.65});
+assert.equal(await cramped.step(),false); // 3.40 GB casino plus initialization helper does not fit beside AP
+assert.ok(cramped.events.some(x=>x[0]==="launch"&&x[1]==="casino.js"));
+assert.ok(!cramped.events.includes("scripts"));
+
 assert.equal(b.events.filter(x=>x[1]==="Infil/direct-infil.js").length,1);
 b=boot({sf:true,outcome:1000});await b.step();b.finish();await b.step();await b.step();
 assert.equal(b.events.filter(x=>x[1]==="Infil/direct-infil.js").length,1);

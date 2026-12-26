@@ -291,7 +291,11 @@ export async function main(ns) {
         let stocksValue = 0;
         try { stocksValue = await getStocksValue(ns); } catch { /* Assume if this fails (insufficient ram) we also have no stocks */ }
         // Use available helper RAM before starting other resident scripts.
-        try { if (await maybeDoCasino(ns, player, stocksValue) === "infiltration-attempted") return true; }
+        try {
+            const casinoResult=await maybeDoCasino(ns, player, stocksValue);
+            if (casinoResult === "infiltration-attempted") return true;
+            if (casinoResult === "casino-handoff") return false;
+        }
         catch (error) {
             log_once(ns, 'WARNING: Casino startup deferred. ' + String(error).split('\n')[0]);
         }
@@ -1529,8 +1533,18 @@ export async function main(ns) {
         // Kill any action, in case we are studying or working out, as it might steal focus or funds before we can bet it at the casino.
         if (4 in unlockedSFs && getFreeHomeRam() >= helperRam(ns,'singularity.stopAction'))
             await getNsDataThroughFile(ns, 'ns.singularity.stopAction()');
+        // At an 8 GB fresh home, casino.js plus Autopilot leaves less than
+        // the RAM needed for the casino's initial money-source helper. Casino
+        // already knows how to restart Autopilot on completion, so relinquish
+        // our memory after a successful launch instead of deadlocking startup.
+        const yieldRam = options['infiltration-mode'] === 'bootstrap' &&
+            getFreeHomeRam() < casinoRam + helperRam(ns,'getMoneySources');
         const pid = launchScriptHelper(ns, 'casino.js', ['--kill-all-scripts', '--on-completion-script', ns.getScriptName()]);
         if (pid) {
+            if (yieldRam) {
+                log(ns,'INFO: Yielding home RAM to the casino. It will restart Autopilot when complete.',true);
+                return 'casino-handoff';
+            }
             await waitForProcessToComplete(ns, pid);
             await ns.sleep(10000); // Give time for this script to be killed if the game is being restarted by casino.js
             // Otherwise, something went wrong
