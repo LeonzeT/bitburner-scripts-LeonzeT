@@ -1,3 +1,4 @@
+import { readProfile, debt as debtBudget, target as offerGoal, accept as confirmOffer } from '/corp/economics.js';
 /**
 * Corporation round-1 bootstrap.
 *
@@ -43,6 +44,7 @@ export async function main(ns) {
     ns.ui.openTail();
     ns.tprint(`INFO: Round1 startup - args=${JSON.stringify(ns.args)}`);
     const c = ns.corporation;
+    const policy = readProfile(ns);
     let bn3HighBudgetRound2Locked = false;
     let bn3HighBudgetRound2StartFunds = 0;
     function log(ns, message, _terminal = false, _level = 'info') {
@@ -99,7 +101,7 @@ export async function main(ns) {
             // Investment offer + reserve
             try {
                 const offer = c.getInvestmentOffer();
-                pr(`  offer=${fm(offer.funds)} (rnd=${offer.round})  target=${fm(C.MIN_ROUND2)}  ` +
+                pr(`  offer=${fm(offer.funds)} (rnd=${offer.round})  target=${fm((useBn3Hard5tGoal() ? C.MIN_ROUND2 : offerGoal(policy,2,C.MIN_ROUND2)))}  ` +
                     `reserve=${Number.isFinite(reserveVal) ? fm(reserveVal) : 'n/a'}  headroom=${headroom}`);
             }
             catch { }
@@ -305,7 +307,7 @@ export async function main(ns) {
             return;
         const persistedStartFunds = Number(savedRoute?.startFunds ?? 0);
         bn3HighBudgetRound2Locked = true;
-        bn3HighBudgetRound2StartFunds = Math.max(bn3HighBudgetRound2StartFunds, Number.isFinite(persistedStartFunds) ? persistedStartFunds : 0, C.ROUND2_BN3_HIGH_BUDGET_FUNDS_TRIGGER);
+        bn3HighBudgetRound2StartFunds = Math.max(bn3HighBudgetRound2StartFunds, Number.isFinite(persistedStartFunds) ? persistedStartFunds : 0, policy.expanded ? C.ROUND2_BN3_HIGH_BUDGET_FUNDS_TRIGGER : 0);
     }
     function useBn3Round2() {
         return opts['bn3-round2'] || opts['legacy-round2'];
@@ -346,7 +348,7 @@ export async function main(ns) {
             const corp = c.getCorporation();
             if (!corp || corp.public)
                 return false;
-            return Number(corp.funds ?? 0) >= C.ROUND2_BN3_HIGH_BUDGET_FUNDS_TRIGGER;
+            return Number(corp.funds ?? 0) >= policy.expanded ? C.ROUND2_BN3_HIGH_BUDGET_FUNDS_TRIGGER : 0;
         }
         catch {
             return false;
@@ -427,18 +429,18 @@ export async function main(ns) {
                 funds = 0;
             }
         }
-        if (!(opts['bn3-no-lean-tob-round2'] || funds >= C.ROUND2_BN3_HIGH_BUDGET_FUNDS_TRIGGER || inferred))
+        if (!(opts['bn3-no-lean-tob-round2'] || funds >= policy.expanded ? C.ROUND2_BN3_HIGH_BUDGET_FUNDS_TRIGGER : 0 || inferred))
             return false;
         bn3HighBudgetRound2Locked = true;
-        bn3HighBudgetRound2StartFunds = Math.max(bn3HighBudgetRound2StartFunds, funds, inferred ? C.ROUND2_BN3_HIGH_BUDGET_FUNDS_TRIGGER : 0);
+        bn3HighBudgetRound2StartFunds = Math.max(bn3HighBudgetRound2StartFunds, funds, inferred ? policy.expanded ? C.ROUND2_BN3_HIGH_BUDGET_FUNDS_TRIGGER : 0 : 0);
         writeSetupRoute('high', bn3HighBudgetRound2StartFunds);
         return true;
     }
     function getRound1Target() {
-        return C.ROUND1_ROUTE_TARGET;
+        return offerGoal(policy,1,C.ROUND1_ROUTE_TARGET);
     }
     function getRound1SoftFloor() {
-        return C.ROUND1_ROUTE_SOFT_FLOOR;
+        return offerGoal(policy,1,C.ROUND1_ROUTE_SOFT_FLOOR);
     }
     function getRound1StagnationLimit() {
         return C.ROUND1_ROUTE_STAGNATION_LIMIT;
@@ -1684,7 +1686,7 @@ export async function main(ns) {
         try {
             if (!useRound1Route())
                 return Math.max(0, Number(c.getCorporation().funds ?? 0) - reserve);
-            return Math.max(0, Number(c.getCorporation().funds ?? 0) - reserve + C.ROUND1_ROUTE_INITIAL_BOOST_DEBT);
+            return Math.max(0, Number(c.getCorporation().funds ?? 0) - reserve + debtBudget(policy,1,c.getCorporation(),C.ROUND1_ROUTE_INITIAL_BOOST_DEBT,180));
         }
         catch {
             return 0;
@@ -1857,7 +1859,7 @@ export async function main(ns) {
     }
     async function applyBoostMaterials(div, city, targets, reserve = 0) {
         let scale = 1;
-        if (Number.isFinite(reserve) && reserve !== 0) {
+        if (Number.isFinite(reserve)) {
             const spend = estimateMaterialTargetSpend(div, city, targets);
             const budget = Math.max(0, Number(c.getCorporation().funds ?? 0) - reserve);
             if (!Number.isFinite(spend) || spend <= 0 || budget <= 0)
@@ -1893,7 +1895,7 @@ export async function main(ns) {
         if (!cities.length)
             return 0;
         let scale = 1;
-        if (Number.isFinite(reserve) && reserve !== 0) {
+        if (Number.isFinite(reserve)) {
             const spend = cities.reduce((total, city) => total + estimateMaterialTargetSpend(div, city, targetsByCity[city]), 0);
             const budget = Math.max(0, Number(c.getCorporation().funds ?? 0) - reserve);
             if (!Number.isFinite(spend) || spend <= 0 || budget <= 0)
@@ -3246,7 +3248,7 @@ export async function main(ns) {
         const smartFactoriesTarget = stretch ? C.ROUND1_REINVEST_SMART_FACTORIES_STRETCH : C.ROUND1_REINVEST_SMART_FACTORIES;
         const smartStorageTarget = Math.max(getRound1SmartStorageTarget(), stretch ? C.ROUND1_REINVEST_SMART_STORAGE - 1 : C.ROUND1_REINVEST_SMART_STORAGE);
         const reserve = getRound1ReinvestReserve(bestOffer);
-        const materialFloor = -(stretch ? C.ROUND1_REINVEST_MATERIAL_DEBT_STRETCH : C.ROUND1_REINVEST_MATERIAL_DEBT);
+        const materialFloor = -debtBudget(policy,1,c.getCorporation(),stretch ? C.ROUND1_REINVEST_MATERIAL_DEBT_STRETCH : C.ROUND1_REINVEST_MATERIAL_DEBT,180);
         const maxDebtPushSpend = stretch ? C.ROUND1_RE_PUSH_MAX_SPEND_STRETCH : C.ROUND1_RE_PUSH_MAX_SPEND;
         const corpFunds = () => Number(c.getCorporation().funds ?? 0);
         const actions = [];
@@ -3727,10 +3729,20 @@ export async function main(ns) {
         if (!c.hasCorporation()) {
             log(ns, `INFO: Creating "${C.CORP_NAME}"...`, true, 'info');
             const inBn3 = ns.getResetInfo().currentNode === 3;
+            if (ns.args.includes('--auto-funded')) {
+                const plan = JSON.parse(ns.read('/Temp/corp-funding.txt') || '{}');
+                if (!plan.launch || plan.seed || plan.node !== ns.getResetInfo().currentNode ||
+                    Date.now() - plan.now > 60000 ||
+                    !(ns.getServerMoneyAvailable('home') >= Math.max(Number(ns.read('reserve.txt') || 0),150e9 + plan.protectedCash))) {
+                    ns.print('Funding changed. Deferring corporation creation.');
+                    return;
+                }
+            }
             if (!c.createCorporation(C.CORP_NAME, !inBn3 || opts['self-fund'])) {
                 log(ns, `ERROR: Could not create corp. ${inBn3 ? 'Need SF3.' : 'Need SF3 or $150B.'}`, true, 'error');
                 return;
             }
+            ns.write('/Temp/corp-funding.txt', JSON.stringify({created:true}), 'w');
             await waitCycles(1);
         }
         log(ns, `INFO: "${c.getCorporation().name}" active. Funds: ${formatMoney(c.getCorporation().funds)}`, true);
@@ -3808,7 +3820,7 @@ export async function main(ns) {
         stopRound1AgriSupply(C.CITIES);
         log(ns, 'INFO: Applying Phase 1 Agriculture boost materials...', true);
         const initialBoostReserve = getExperimentalRound1PrepCashReserve();
-        const initialBoostMaterialFloor = -C.ROUND1_ROUTE_INITIAL_BOOST_DEBT;
+        const initialBoostMaterialFloor = -debtBudget(policy,1,c.getCorporation(),C.ROUND1_ROUTE_INITIAL_BOOST_DEBT,180);
         let initialBoostScale = 1;
         const initialBoostTargetsByCity = {};
         let projectedSpend = 0;
@@ -3828,7 +3840,7 @@ export async function main(ns) {
         if (initialBoostScale < 0.999) {
             noteRound1Gate('round1-initial-fill-budget', `Round-1 route initial Agri boost budget cap active - scaling phase-1 fill to ` +
                 `${(initialBoostScale * 100).toFixed(1)}% (budget ${formatMoney(budget)}, projected spend ${formatMoney(projectedSpend)}, ` +
-                `debt floor ${formatMoney(-C.ROUND1_ROUTE_INITIAL_BOOST_DEBT)}).`);
+                `debt floor ${formatMoney(-debtBudget(policy,1,c.getCorporation(),C.ROUND1_ROUTE_INITIAL_BOOST_DEBT,180))}).`);
         }
         const initialBatchTargets = Object.fromEntries(C.CITIES.map((city) => [
             city,
@@ -3961,7 +3973,7 @@ export async function main(ns) {
                 break;
             }
             if (offer.round === 1 && offer.funds >= round1Target) {
-                c.acceptInvestmentOffer();
+                if (!confirmOffer(c,1,Math.max(offer.funds,100e9-c.getCorporation().funds))) { await ns.sleep(1000); continue; }
                 lockBn3HighBudgetRound2Profile(Number(offer.funds ?? 0));
                 log(ns, `INFO: Accepted Round 1 received ${formatMoney(offer.funds)}!`, true, 'success');
                 break;
@@ -3972,14 +3984,14 @@ export async function main(ns) {
                 bestOffer >= round1Target * C.ROUND1_ROUTE_FROZEN_ACCEPT_TARGET_PCT &&
                 offer.funds >= Math.max(round1SoftFloor, bestOffer * C.ROUND1_ROUTE_FROZEN_ACCEPT_NEAR_BEST_PCT);
             if (acceptExperimentalFrozenNearBest) {
-                c.acceptInvestmentOffer();
+                if (!confirmOffer(c,1,Math.max(offer.funds,100e9-c.getCorporation().funds))) { await ns.sleep(1000); continue; }
                 lockBn3HighBudgetRound2Profile(Number(offer.funds ?? 0));
                 log(ns, `INFO: Accepted Round 1 near-best freeze window received ${formatMoney(offer.funds)} ` +
                     `(best ${formatMoney(bestOffer)}).`, true, 'success');
                 break;
             }
             if (offer.round === 1 && spendingFrozen && stagnantChecks >= round1StagnationLimit && offer.funds >= round1SoftFloor) {
-                c.acceptInvestmentOffer();
+                if (!confirmOffer(c,1,Math.max(offer.funds,100e9-c.getCorporation().funds))) { await ns.sleep(1000); continue; }
                 lockBn3HighBudgetRound2Profile(Number(offer.funds ?? 0));
                 log(ns, `INFO: Accepted Round 1 soft floor received ${formatMoney(offer.funds)} after offer plateau.`, true, 'success');
                 break;

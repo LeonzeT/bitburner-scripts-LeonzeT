@@ -36,7 +36,7 @@ export async function main(ns) {
             ns.print(`INFO: Waiting for ${requiredFreeRam.toFixed(1)} GB free home RAM before launching ${script}.`);
             return false;
         }
-        return !!ns.run(script);
+        return !!ns.run(script, 1, ...(script === SETUP_SCRIPT ? ns.args : []));
     }
 
     if (!hasCorp || !isComplete(setupPhase, setupDone)) {

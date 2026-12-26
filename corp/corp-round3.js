@@ -1,3 +1,4 @@
+import { readProfile, debt as debtBudget, target as offerGoal, accept as confirmOffer } from '/corp/economics.js';
 /**
 * corp/corp-round3.js   Corporation bootstrapper
 *
@@ -16,6 +17,7 @@ export async function main(ns) {
     ns.clearLog();
     ns.ui.openTail();
     const c = ns.corporation;
+    const policy = readProfile(ns);
     // getAgriPressure omitted private stage no longer tracks agri pressure,
     // so the factory defaults to { moderate: false } for every tick.
     const { maintainChemTobPlantRelief, maintainChemicalsRelief } = makeWarehouseReliefFunctions({
@@ -77,7 +79,7 @@ export async function main(ns) {
             // Investment offer + reserve
             try {
                 const offer = c.getInvestmentOffer();
-                pr(`  offer=${fm(offer.funds)} (rnd=${offer.round})  target=${fm(C.MIN_ROUND2)}  ` +
+                pr(`  offer=${fm(offer.funds)} (rnd=${offer.round})  target=${fm((useBn3Hard5tGoal() ? C.MIN_ROUND2 : offerGoal(policy,2,C.MIN_ROUND2)))}  ` +
                     `reserve=${Number.isFinite(reserveVal) ? fm(reserveVal) : 'n/a'}  headroom=${headroom}`);
             }
             catch { }
@@ -283,7 +285,7 @@ export async function main(ns) {
             return;
         const persistedStartFunds = Number(savedRoute?.startFunds ?? 0);
         bn3HighBudgetRound2Locked = true;
-        bn3HighBudgetRound2StartFunds = Math.max(bn3HighBudgetRound2StartFunds, Number.isFinite(persistedStartFunds) ? persistedStartFunds : 0, C.ROUND2_BN3_HIGH_BUDGET_FUNDS_TRIGGER);
+        bn3HighBudgetRound2StartFunds = Math.max(bn3HighBudgetRound2StartFunds, Number.isFinite(persistedStartFunds) ? persistedStartFunds : 0, policy.expanded ? C.ROUND2_BN3_HIGH_BUDGET_FUNDS_TRIGGER : 0);
     }
     function useBn3Round2() {
         return opts['bn3-round2'] || opts['legacy-round2'];
@@ -324,7 +326,7 @@ export async function main(ns) {
             const corp = c.getCorporation();
             if (!corp || corp.public)
                 return false;
-            return Number(corp.funds ?? 0) >= C.ROUND2_BN3_HIGH_BUDGET_FUNDS_TRIGGER;
+            return Number(corp.funds ?? 0) >= policy.expanded ? C.ROUND2_BN3_HIGH_BUDGET_FUNDS_TRIGGER : 0;
         }
         catch {
             return false;
@@ -402,10 +404,10 @@ export async function main(ns) {
                 funds = 0;
             }
         }
-        if (!(opts['bn3-no-lean-tob-round2'] || funds >= C.ROUND2_BN3_HIGH_BUDGET_FUNDS_TRIGGER || inferred))
+        if (!(opts['bn3-no-lean-tob-round2'] || funds >= policy.expanded ? C.ROUND2_BN3_HIGH_BUDGET_FUNDS_TRIGGER : 0 || inferred))
             return false;
         bn3HighBudgetRound2Locked = true;
-        bn3HighBudgetRound2StartFunds = Math.max(bn3HighBudgetRound2StartFunds, funds, inferred ? C.ROUND2_BN3_HIGH_BUDGET_FUNDS_TRIGGER : 0);
+        bn3HighBudgetRound2StartFunds = Math.max(bn3HighBudgetRound2StartFunds, funds, inferred ? policy.expanded ? C.ROUND2_BN3_HIGH_BUDGET_FUNDS_TRIGGER : 0 : 0);
         writeSetupRoute('high', bn3HighBudgetRound2StartFunds);
         return true;
     }
@@ -1168,7 +1170,7 @@ export async function main(ns) {
     }
     async function applyBoostMaterials(div, city, targets, reserve = 0) {
         let scale = 1;
-        if (Number.isFinite(reserve) && reserve !== 0) {
+        if (Number.isFinite(reserve)) {
             const spend = estimateMaterialTargetSpend(div, city, targets);
             const budget = Math.max(0, Number(c.getCorporation().funds ?? 0) - reserve);
             if (!Number.isFinite(spend) || spend <= 0 || budget <= 0)
@@ -1204,7 +1206,7 @@ export async function main(ns) {
         if (!cities.length)
             return 0;
         let scale = 1;
-        if (Number.isFinite(reserve) && reserve !== 0) {
+        if (Number.isFinite(reserve)) {
             const spend = cities.reduce((total, city) => total + estimateMaterialTargetSpend(div, city, targetsByCity[city]), 0);
             const budget = Math.max(0, Number(c.getCorporation().funds ?? 0) - reserve);
             if (!Number.isFinite(spend) || spend <= 0 || budget <= 0)
@@ -1305,12 +1307,8 @@ export async function main(ns) {
         if (privateStageSpikeFired[stageName])
             return false;
         privateStageSpikeFired[stageName] = true;
-        let revenue = 0;
-        try {
-            revenue = Math.max(0, Number(c.getCorporation().revenue ?? 0));
-        }
-        catch { }
-        const debtAllowance = Math.min(R3.PRIVATE_STAGE_SPIKE_DEBT_MAX, revenue * R3.PRIVATE_STAGE_SPIKE_RECOVERY_SECS);
+        const debtAllowance = debtBudget(policy,stageName === C.PRIVATE_STAGE_PRE_IPO ? 4 : 3,
+            c.getCorporation(),R3.PRIVATE_STAGE_SPIKE_DEBT_MAX,R3.PRIVATE_STAGE_SPIKE_RECOVERY_SECS);
         const reserve = debtAllowance > 0 ? -debtAllowance : 0;
         log(ns, `INFO: Private stage spike fill (${stageName}) debt allowance ${formatMoney(debtAllowance)}`, true, 'info');
         await forceRefreshBoosts(C.DIV_AGRI, AGRI_BOOST.factors, AGRI_BOOST.sizes, AGRI_BOOST.mats, reserve);
@@ -3822,7 +3820,7 @@ export async function main(ns) {
             stagnantChecks = updatePrivateStageStagnation(offer.funds, previousBestOffer, stagnantChecks);
             await maintainPrivateInvestmentState(config.stageName, bestOffer);
             const corp = c.getCorporation();
-            const threshold = getPrivateOfferThreshold(round, corp.funds ?? 0, corp.revenue ?? 0, useIncomeMode());
+            const threshold = offerGoal(policy,round,getPrivateOfferThreshold(round, corp.funds ?? 0, corp.revenue ?? 0, useIncomeMode()),corp.funds);
             const preScaleMissing = getPrivateStageMissing(config.stageName, { deferTa2: round === 3 });
             const scalingMaxActions = getPrivateStageEarlyBurstLimit(config.stageName, getPrivateStageReserve(config.stageName), offer.funds ?? 0, threshold, preScaleMissing, readyChecks);
             const scaling = runPrivateStageScalingBatch(config.stageName, {
@@ -3863,7 +3861,7 @@ export async function main(ns) {
                 stagnantChecks,
                 actionsTaken: scaling.actions.length,
             })) {
-                c.acceptInvestmentOffer();
+                if (!confirmOffer(c,round,threshold)) { await ns.sleep(1000); continue; }
                 log(ns, `INFO: Accepted ${config.acceptedLabel} - received ${formatMoney(offer.funds)} ` +
                     `(threshold ${formatMoney(threshold)}).`, true, 'success');
                 break;

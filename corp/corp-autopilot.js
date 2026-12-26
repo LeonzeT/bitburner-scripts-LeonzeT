@@ -1,3 +1,4 @@
+import { buyback, payout, readProfile } from '/corp/economics.js';
 import {
     clamp,
     formatEta,
@@ -18,6 +19,7 @@ export async function main(ns) {
     try { ns.clearLog(); } catch {}
 
     const api = ns.corporation;
+    const policy = readProfile(ns);
     const incomeMode = !!flags["income-mode"];
 
     const SNAPSHOT_FILE = "/Temp/dashboard-corp.txt";
@@ -237,7 +239,11 @@ export async function main(ns) {
             const stored = safe(() => api.getMaterial(divName, city, mat).stored, 0);
             const needed = Math.max(0, target - stored);
             if (needed > 1) {
-                safe(() => api.buyMaterial(divName, city, mat, needed / 10));
+                const price = safe(() => api.getMaterial(divName, city, mat).marketPrice, Infinity);
+                // Split 10% of available funds across 3 divisions, 6 cities and 4 materials.
+                const budget = getDynamicSpendingProfile(api.getCorporation()).spendable / 720;
+                const units = price > 0 ? Math.min(needed,budget/price) : 0;
+                safe(() => api.buyMaterial(divName, city, mat, units / 10));
                 changed = true;
             } else {
                 safe(() => api.buyMaterial(divName, city, mat, 0));
@@ -307,9 +313,9 @@ export async function main(ns) {
         const price = Number(corp?.sharePrice ?? 0);
         return price > 0 ? price * 1.1 : Infinity;
     }
-    function getBuybackReserve(corp) {
-        const funds = corp?.funds ?? 0;
-        return Math.max(BUYBACK_RESERVE, funds * BUYBACK_RESERVE_PCT);
+    function getBuybackReserve() {
+        return Math.max(Number(ns.read('reserve.txt') || 0), BUYBACK_RESERVE,
+            ns.getServerMoneyAvailable('home') * BUYBACK_RESERVE_PCT);
     }
     function formatShares(n) {
         return Number.isFinite(n) ? Math.floor(n).toLocaleString("en-US") : "0";
@@ -902,8 +908,8 @@ export async function main(ns) {
                 const office = getOffice(divName, city);
                 if (!office) continue;
                 const target = cityTargetSize(divName, city, corp);
-                if ((office.size ?? 0) < target) {
-                    const increase = target - (office.size ?? 0);
+                if (office.size < target && office.numEmployees >= office.size) {
+                    const increase = Math.min(target - office.size, Math.max(3,3*Math.ceil(office.size/12)));
                     const cost = safe(() => api.getOfficeSizeUpgradeCost(divName, city, increase), Infinity);
                     const divWeight = DYNAMIC_DIVISION_WEIGHTS[divName] ?? 0.2;
                     const relGain = divWeight * clamp(increase / Math.max(3, office.size ?? 1), 0.08, 0.6) * 0.25 * throughputBias;
@@ -914,7 +920,7 @@ export async function main(ns) {
                         relGain,
                         corp,
                         profile,
-                        perform: () => safe(() => api.upgradeOfficeSize(divName, city, increase), false) !== false ? `${divName} ${city} office -> ${target}` : null,
+                        perform: () => safe(() => api.upgradeOfficeSize(divName, city, increase), false) !== false ? `${divName} ${city} office -> ${office.size + increase}` : null,
                     });
                     if (candidate) candidates.push(candidate);
                 }
@@ -1029,8 +1035,16 @@ export async function main(ns) {
         buyUnlock("Market Research - Demand", corp, 5e9);
         buyUnlock("Market Data - Competition",corp, 5e9);
         // Late-game dividend tax reducers.
-        buyUnlock("Shady Accounting",         corp, 500e12);
-        buyUnlock("Government Partnership",   corp, 2e15);
+        for (const [name,delta] of [['Shady Accounting',.05],['Government Partnership',.1]]) {
+            if (hasUnlock(name)) continue;
+            const live = api.getCorporation();
+            const exponent = 1 - live.tributeModifier;
+            const income = e => payout(operatingProfit(live),targetDividendRate(live),getOwnershipPct(live),e);
+            const gain = income(exponent + delta) - income(exponent);
+            const cost = api.getUnlockCost(name);
+            if (gain > 0 && cost <= gain * 86400 && cost <= getDynamicSpendingProfile(live).spendable)
+                buyUnlock(name,live);
+        }
     }
 
     // ─────────────────────────────────────────────────────────────────────────
@@ -1557,17 +1571,14 @@ export async function main(ns) {
 
         // Design and marketing investment.
         // Docs: "It's fine to spend 1% of your current funds for them. Their exponent is 0.1."
-        const invest = Math.max(
-            1e8, // $100M minimum so product quality isn't trivially bad
-            (corp.funds ?? 0) * 0.01
-        );
+        const invest = getDynamicSpendingProfile(api.getCorporation()).spendable * .01;
 
         const cap = maxProducts(TOB);
 
         // Start a product if we have a free slot and nothing developing.
         if (names.length < cap && developing.length === 0 && invest >= 1e8) {
             const nextName = nextProductName(TOB);
-            safe(() => api.makeProduct(TOB, HQ_CITY, nextName, invest/2, invest/2));
+            if (!safe(() => { api.makeProduct(TOB, HQ_CITY, nextName, invest/2, invest/2); return true; }, false)) return;
             log(`Started product ${nextName} with ${money(invest)} total investment.`);
             return;
         }
@@ -1582,7 +1593,7 @@ export async function main(ns) {
                 const nextName = nextProductName(TOB);
                 safe(() => api.discontinueProduct(TOB, weakest));
                 delete state.seenFinishedProducts[weakest];
-                safe(() => api.makeProduct(TOB, HQ_CITY, nextName, invest/2, invest/2));
+                if (!safe(() => { api.makeProduct(TOB, HQ_CITY, nextName, invest/2, invest/2); return true; }, false)) return;
                 log(`Retired ${weakest}; started ${nextName} with ${money(invest)} total investment.`);
             }
         }
@@ -1609,7 +1620,7 @@ export async function main(ns) {
         if (!Number.isFinite(sharePrice) || sharePrice <= 0) return;
 
         const ownership = getOwnershipPct(corp);
-        const funds = corp?.funds ?? 0;
+        const funds = ns.getServerMoneyAvailable('home');
         const reserve = getBuybackReserve(corp);
         const spendable = Math.max(0, funds - reserve);
         if (spendable <= sharePrice * BUYBACK_MIN_SHARES) return;
@@ -1620,7 +1631,7 @@ export async function main(ns) {
         else if (ownership < 0.75) spendPct = 0.20;
 
         const budget = spendable * spendPct;
-        const shares = Math.min(issuedShares, Math.floor(budget / sharePrice));
+        const shares = buyback(funds,reserve,sharePrice,issuedShares,spendPct);
         if (shares < BUYBACK_MIN_SHARES) return;
 
         const ok = safe(() => api.buyBackShares(shares), false);
@@ -1669,11 +1680,9 @@ export async function main(ns) {
 
     function manageDividends(corp) {
         if (!isPublic(corp)) return;
-        const rate = targetDividendRate(corp);
-        if (rate !== state.lastDividendRate) {
-            safe(() => api.issueDividends(rate));
-            state.lastDividendRate = rate;
-        }
+        const rate = targetDividendRate(corp) * (isIncomeStrategyActive() || policy.soft >= .9 ? 1 : .5);
+        if (rate !== corp.dividendRate) safe(() => api.issueDividends(rate));
+        state.lastDividendRate = api.getCorporation().dividendRate;
     }
 
     function getDynamicDebugStatus(corp) {
@@ -1692,7 +1701,7 @@ export async function main(ns) {
         if (issuedShares <= 0) return `hold:no-issued own=${(ownership * 100).toFixed(1)}%`;
         const sharePrice = buybackSharePrice(corp);
         if (!Number.isFinite(sharePrice) || sharePrice <= 0) return "hold:no-price";
-        const funds = corp?.funds ?? 0;
+        const funds = ns.getServerMoneyAvailable('home');
         const reserve = getBuybackReserve(corp);
         const spendable = Math.max(0, funds - reserve);
         let spendPct = 0.15;
@@ -1700,7 +1709,7 @@ export async function main(ns) {
         else if (ownership < 0.50) spendPct = 0.35;
         else if (ownership < 0.75) spendPct = 0.20;
         const budget = spendable * spendPct;
-        const shares = Math.min(issuedShares, Math.floor(budget / sharePrice));
+        const shares = buyback(funds,reserve,sharePrice,issuedShares,spendPct);
         if (spendable <= sharePrice * BUYBACK_MIN_SHARES) return `hold:spend=${money(spendable)} reserve=${money(reserve)}`;
         if (shares < BUYBACK_MIN_SHARES) return `hold:budget=${money(budget)} floor=${formatShares(BUYBACK_MIN_SHARES)}`;
         return `ready:${formatShares(shares)} budget=${money(budget)} reserve=${money(reserve)}`;

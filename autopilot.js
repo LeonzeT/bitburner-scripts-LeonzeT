@@ -1,3 +1,4 @@
+import { profile as corpProfile, funding as planFunding } from '/corp/economics.js';
 import {
     setupComplete as isComplete } from "/corp/setup-state.js";
 import {
@@ -6,6 +7,8 @@ import {
     formatMoney, formatDuration, formatNumber, getErrorInfo, tail, jsonReplacer
 } from './helpers.js'
 const argsSchema = [ // The set of all command line arguments
+    ['corp-mode', 'auto'], // auto, self (force self-funding), off (no new corporation)
+    ['corp-hours', 24], // Planning horizon for corporate payback in hours
     ['next-bn', 0], // If we destroy the current BN, the next BN to start
     ['disable-auto-destroy-bn', false], // Set to true if you do not want to auto destroy this BN when done
     ['install-at-aug-count', 8], // Automatically install when we can afford this many new augmentations (with NF only counting as 1). Note: This number will automatically be increased by 1 for every level of SF11 you have (up to 3)
@@ -84,7 +87,8 @@ export async function main(ns) {
     const safe = (fn, fallback = undefined) => {
         try { return fn(); } catch { return fallback; }
     };
-    const CORP_HOME_RAM_RESERVE = 800; // GB reserved whenever a corporation exists
+    let corpPlan = null, corpSaved = 0, corpSample = null, corpIncome = 0;
+    const corpStages = ['corp-round1','corp-round2-buildout','corp-round2-wait','corp-round3'];
     const CORP_LAUNCH_BUFFER = 32; // Additional home RAM headroom when kicking corporation scripts
     const CORP_SETUP_DONE_FLAG = "/corp-setup-done.txt";
     const CORP_SETUP_PHASE_FILE = "/corp-setup-phase.txt";
@@ -188,6 +192,8 @@ export async function main(ns) {
         bitNodeMults = await tryGetBitNodeMultipliers(ns);
         dictOwnedSourceFiles = await getActiveSourceFiles(ns, false);
         unlockedSFs = await getActiveSourceFiles(ns, true);
+        ns.write('/Temp/corp-policy.txt', JSON.stringify({node:resetInfo.currentNode,
+            reset:resetInfo.lastNodeReset, live:bitNodeMults, level:(dictOwnedSourceFiles[12] || 0) + 1}), 'w');
         homeRam = await getNsDataThroughFile(ns, `ns.getServerMaxRam(ns.args[0])`, null, ["home"]);
         try {
             if (!(4 in unlockedSFs)) {
@@ -605,7 +611,7 @@ export async function main(ns) {
         const legacy = getFilePath(baseScriptName);
         const bare = baseScriptName.replace(/^.*\//, ''); // resolveScript('sleeve') → "sleeve.js"
         return runningScripts.filter(s =>
-            (s.filename === resolved || s.filename === legacy || s.filename.endsWith('/' + bare) || s.filename === bare)
+            (s.filename.replace(/^\//,'') === resolved.replace(/^\//,'') || s.filename === legacy || s.filename.endsWith('/' + bare) || s.filename === bare)
             && (!filter || filter(s))
         )[0];
     }
@@ -634,10 +640,68 @@ export async function main(ns) {
     function getScriptRamSafe(baseScriptName) {
         return Math.max(0, safe(() => ns.getScriptRam(resolveScript(baseScriptName), "home"), 0));
     }
+    function corpRam(stage) {
+        const ram = getScriptRamSafe(stage);
+        if (!ram) return Infinity;
+        if (stage === 'corp-autopilot') return ram + CORP_LAUNCH_BUFFER;
+        const setup = getScriptRamSafe('corp-setup'), launcher = getScriptRamSafe('corp');
+        if (!setup || !launcher) return Infinity;
+        // Allow both ends of a handoff to overlap briefly.
+        return launcher + setup + ram + CORP_LAUNCH_BUFFER;
+    }
+    function corporationBudget(player, stocks, floor) {
+        if (safe(() => ns.corporation.hasCorporation(), false)) {
+            corpSaved = 0;
+            corpPlan = null;
+            return floor;
+        }
+        const now = Date.now(), wealth = player.money + stocks;
+        const node = resetInfo.currentNode;
+        const p = corpProfile(node, bitNodeMults, (dictOwnedSourceFiles[12] || 0) + 1);
+        const mode = options['corp-mode'];
+        const self = node !== 3 || mode === 'self';
+        const eligible = (node === 3 || 3 in unlockedSFs) &&
+            safe(() => ns.corporation.canCreateCorporation(self) === 'Success',false);
+        if (!corpSample) corpSample = {now,wealth};
+        const dt = (now - corpSample.now) / 1000;
+        let change = 0;
+        if (dt >= 30) {
+            change = Math.max(0,wealth - corpSample.wealth);
+            corpIncome = .6 * corpIncome + .4 * change / dt;
+            corpSample = {now,wealth};
+        }
+        // Conservative upper bound from one additional fleet host, without liquidating stocks.
+        let alternative = 0;
+        try {
+            const data = JSON.parse(ns.read('/Temp/hwgw-marginal.txt') || '{}');
+            if (now - data.timestamp < 300000)
+                alternative = Math.max(0,...Object.values(data.gains).filter(Number.isFinite));
+        } catch { /* No recent marginal income signal. */ }
+        const protectedCash = Math.max(8e9, Math.min(20e9, floor));
+        const needed = corpRam('corp-round1');
+        corpPlan = planFunding(p,{cash:player.money,income:corpIncome,protectedCash,
+            horizon:Math.max(0,options['corp-hours'])*3600,mode,eligible,alternative,
+            ram:getFreeHomeRam() >= needed, blocked:!!(reservedPurchase || reservingMoneyForDaedalus)});
+        if (!corpPlan.reserve) corpSaved = 0;
+        else if (corpPlan.launch || mode === 'self') corpSaved = corpPlan.reserve;
+        else corpSaved = Math.min(corpPlan.reserve,Math.max(0,player.money-protectedCash),
+            Math.max(corpSaved + change * corpPlan.fraction, (player.money-protectedCash)*corpPlan.fraction));
+        const reserve = corpPlan.reserve ? Math.max(floor,protectedCash + corpSaved) : floor;
+        ns.write('/Temp/corp-funding.txt',JSON.stringify({...corpPlan,now,node,corpSaved,protectedCash,
+            reserve,needed,corpIncome,alternative},null,2),'w');
+        return reserve;
+    }
     /** Ensure the right corporation script is running after resets and manual restarts.
      * Returns true if a corporation script was launched, so the caller can stop launching lower-priority scripts. */
     function manageCorporationScripts(runningScripts) {
-        if (!safe(() => ns.corporation.hasCorporation(), false)) return false;
+        const exists = safe(() => ns.corporation.hasCorporation(), false);
+        if (corpStages.some(name => findScriptHelper(name,runningScripts))) return false;
+        if (!exists) {
+            if (!corpPlan?.launch || reservedPurchase || reservingMoneyForDaedalus ||
+                getFreeHomeRam() < corpRam('corp-round1') ||
+                ['corp','corp-setup','corp-autopilot'].some(name => findScriptHelper(name,runningScripts))) return false;
+            return !!launchScriptHelper(ns,'corp-setup',corpPlan.seed ? [] : ['--self-fund','--auto-funded']);
+        }
 
         const corpLauncher = findScriptHelper('corp', runningScripts);
         const corpSetup = findScriptHelper('corp-setup', runningScripts);
@@ -646,7 +710,7 @@ export async function main(ns) {
 
         if (!setupComplete) {
             if (corpLauncher || corpSetup || corpAutopilot) return false;
-            const requiredFreeRam = getScriptRamSafe('corp') + getScriptRamSafe('corp-setup') + CORP_LAUNCH_BUFFER;
+            const requiredFreeRam = corpRam(corpStages[Math.max(0, Math.min(3, getCorpSetupState().setupPhase - 2))]);
             if (getFreeHomeRam() + 1e-9 < requiredFreeRam) {
                 log_once(ns, `INFO: Waiting for ${formatNumber(requiredFreeRam)} GB free home RAM before relaunching corp setup.`);
                 return false;
@@ -690,7 +754,11 @@ export async function main(ns) {
             await killScript(ns, killScripts.pop(), runningScripts);
         // See if home ram has improved. We hold back on launching certain scripts if we are low on home RAM
         homeRam = await getNsDataThroughFile(ns, `ns.getServerMaxRam(ns.args[0])`, null, ["home"]);
-        const corpReserve = safe(() => ns.corporation.hasCorporation(), false) ? CORP_HOME_RAM_RESERVE : 0;
+        const setupState = getCorpSetupState();
+        const activeStage = setupState.setupComplete ? 'corp-autopilot' :
+            corpStages[Math.max(0, Math.min(3,setupState.setupPhase - 2))];
+        const corpReserve = safe(() => ns.corporation.hasCorporation(),false)
+            ? Math.min(homeRam,corpRam(activeStage)) : 0;
         const effectiveHomeRam = Math.max(0, homeRam - corpReserve);
         openCorpScriptTails(runningScripts);
         if (manageCorporationScripts(runningScripts)) return;
@@ -1615,7 +1683,8 @@ export async function main(ns) {
         const minStockPercent = Math.max(0, 0.8 - 0.1 * getTimeInBitnode() / 3.6E6); // Reduce by 10% per hour in the BN
         const reserveCap = 1E12; // As we start start to earn crazy money, we will hit the stock market cap, so cap the maximum reserve
         // Dynamically update reserved cash based on how much money is already converted to stocks.
-        const reserve = Math.min(reserveCap, Math.max(0, player.money * minStockPercent, minStockValue - stocksValue));
+        const reserve = corporationBudget(player, stocksValue,
+            Math.min(reserveCap, Math.max(0, player.money * minStockPercent, minStockValue - stocksValue)));
         return currentReserve == reserve ? true : ns.write("reserve.txt", reserve, "w"); // Reserve for stocks
         // NOTE: After several iterations, I decided that the above is actually best to keep in all scenarios:
         // - Casino.js ignores the reserve, so the above takes care of ensuring our casino seed money isn't spent

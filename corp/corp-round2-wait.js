@@ -1,3 +1,4 @@
+import { readProfile, debt as debtBudget, target as offerGoal, accept as confirmOffer } from '/corp/economics.js';
 /**
 * Corporation round-2 bootstrap.
 *
@@ -43,6 +44,7 @@ export async function main(ns) {
     const CORP_DEBUG_WORKER_INTERVAL_MS = 60000;
     const CORP_PRODUCT_WORKER_INTERVAL_MS = 30000;
     const c = ns.corporation;
+    const policy = readProfile(ns);
     const { maintainChemTobPlantRelief, maintainChemicalsRelief } = makeWarehouseReliefFunctions({
         c, hasDiv, CITIES: C.CITIES, DIV_CHEM: C.DIV_CHEM, DIV_AGRI: C.DIV_AGRI, DIV_TOBACCO: C.DIV_TOBACCO,
         getAgriPressure: () => getBn3AgriPressureSnapshot(),
@@ -346,7 +348,7 @@ export async function main(ns) {
                 // Investment offer + reserve
                 try {
                     const offer = c.getInvestmentOffer();
-                    pr(`  offer=${fm(offer.funds)} (rnd=${offer.round})  target=${fm(C.MIN_ROUND2)}  ` +
+                    pr(`  offer=${fm(offer.funds)} (rnd=${offer.round})  target=${fm((useBn3Hard5tGoal() ? C.MIN_ROUND2 : offerGoal(policy,2,C.MIN_ROUND2)))}  ` +
                         `reserve=${Number.isFinite(reserveVal) ? fm(reserveVal) : 'n/a'}  headroom=${headroom}`);
                 }
                 catch { }
@@ -545,7 +547,7 @@ export async function main(ns) {
             if (!Number.isFinite(persistedStartFunds) || persistedStartFunds <= 0)
                 return;
             bn3HighBudgetRound2Locked = true;
-            bn3HighBudgetRound2StartFunds = Math.max(bn3HighBudgetRound2StartFunds, persistedStartFunds, C.ROUND2_BN3_HIGH_BUDGET_FUNDS_TRIGGER);
+            bn3HighBudgetRound2StartFunds = Math.max(bn3HighBudgetRound2StartFunds, persistedStartFunds, policy.expanded ? C.ROUND2_BN3_HIGH_BUDGET_FUNDS_TRIGGER : 0);
         }
         function useBn3Round2() {
             return true;
@@ -569,16 +571,16 @@ export async function main(ns) {
             return useBn3Round2() && opts['bn3-headroom-fill'];
         }
         function useBn3HighBudgetRound2() {
-            return true;
+            return policy.expanded;
         }
         function useBn3LeanTobRound2() {
             return false;
         }
         function useBn3ExpandedTobaccoRound2() {
-            return true;
+            return policy.expanded;
         }
         function useAggressiveRound2Targets() {
-            return true;
+            return policy.expanded;
         }
         function useBn3LeanTobSupport() {
             return false;
@@ -616,7 +618,7 @@ export async function main(ns) {
                 }
             }
             bn3HighBudgetRound2Locked = true;
-            bn3HighBudgetRound2StartFunds = Math.max(bn3HighBudgetRound2StartFunds, funds, C.ROUND2_BN3_HIGH_BUDGET_FUNDS_TRIGGER);
+            bn3HighBudgetRound2StartFunds = Math.max(bn3HighBudgetRound2StartFunds, funds, policy.expanded ? C.ROUND2_BN3_HIGH_BUDGET_FUNDS_TRIGGER : 0);
             writeSetupRoute('high', bn3HighBudgetRound2StartFunds);
             return true;
         }
@@ -1066,8 +1068,8 @@ export async function main(ns) {
         }
         function getBn3HighBudgetAcceptTarget(offerFunds = latestRound2Offer) {
             return isBn3HighBudgetForceSpikeEligible(offerFunds)
-                ? R2W.ROUND2_BN3_HIGH_BUDGET_FORCE_SPIKE_ACCEPT_TARGET
-                : C.MIN_ROUND2;
+                ? (useBn3Hard5tGoal() ? R2W.ROUND2_BN3_HIGH_BUDGET_FORCE_SPIKE_ACCEPT_TARGET : offerGoal(policy,2,R2W.ROUND2_BN3_HIGH_BUDGET_FORCE_SPIKE_ACCEPT_TARGET))
+                : (useBn3Hard5tGoal() ? C.MIN_ROUND2 : offerGoal(policy,2,C.MIN_ROUND2));
         }
         function resetBn3HighBudgetPostTargetState() {
             bn3HighBudgetPostTargetHoldActive = false;
@@ -1085,8 +1087,8 @@ export async function main(ns) {
             const acceptTarget = getBn3HighBudgetAcceptTarget(offerFunds);
             if (!bn3HighBudgetPostTargetHoldActive) {
                 const holdTrigger = forceSpikeEligible
-                    ? R2W.ROUND2_BN3_HIGH_BUDGET_FORCE_SPIKE_TRIGGER
-                    : C.MIN_ROUND2;
+                    ? (useBn3Hard5tGoal() ? R2W.ROUND2_BN3_HIGH_BUDGET_FORCE_SPIKE_TRIGGER : offerGoal(policy,2,R2W.ROUND2_BN3_HIGH_BUDGET_FORCE_SPIKE_TRIGGER))
+                    : (useBn3Hard5tGoal() ? C.MIN_ROUND2 : offerGoal(policy,2,C.MIN_ROUND2));
                 if (offerFunds < holdTrigger)
                     return null;
                 bn3HighBudgetPostTargetHoldActive = true;
@@ -1681,7 +1683,7 @@ export async function main(ns) {
         }
         async function applyBoostMaterials(div, city, targets, reserve = 0) {
             let scale = 1;
-            if (Number.isFinite(reserve) && reserve !== 0) {
+            if (Number.isFinite(reserve)) {
                 const spend = estimateMaterialTargetSpend(div, city, targets);
                 const budget = Math.max(0, Number(c.getCorporation().funds ?? 0) - reserve);
                 if (!Number.isFinite(spend) || spend <= 0 || budget <= 0)
@@ -1717,7 +1719,7 @@ export async function main(ns) {
             if (!cities.length)
                 return 0;
             let scale = 1;
-            if (Number.isFinite(reserve) && reserve !== 0) {
+            if (Number.isFinite(reserve)) {
                 const spend = cities.reduce((total, city) => total + estimateMaterialTargetSpend(div, city, targetsByCity[city]), 0);
                 const budget = Math.max(0, Number(c.getCorporation().funds ?? 0) - reserve);
                 if (!Number.isFinite(spend) || spend <= 0 || budget <= 0)
@@ -3493,8 +3495,8 @@ export async function main(ns) {
                     assets: formatMoney(assetProxy),
                     dAssets: formatMoney(assetDelta),
                     avgVal: formatMoney(valuationAvg),
-                    to5t: formatMoney(Math.max(0, C.MIN_ROUND2 - offerFunds)),
-                    goal: `${((offerFunds / C.MIN_ROUND2) * 100).toFixed(1)}%`,
+                    to5t: formatMoney(Math.max(0, (useBn3Hard5tGoal() ? C.MIN_ROUND2 : offerGoal(policy,2,C.MIN_ROUND2)) - offerFunds)),
+                    goal: `${((offerFunds / (useBn3Hard5tGoal() ? C.MIN_ROUND2 : offerGoal(policy,2,C.MIN_ROUND2))) * 100).toFixed(1)}%`,
                     rev: formatMoney(revenue),
                     exp: formatMoney(expenses),
                     profit: formatMoney(revenue - expenses),
@@ -4683,17 +4685,11 @@ export async function main(ns) {
                 // Lean-tob spike: once unlocked, allow up to SPIKE_DEBT_MAX in debt.
                 // The investment received will far exceed the debt, so this is safe.
                 if (useBn3LeanTobRound2() && isLeanTobSpikeUnlocked()) {
-                    return -C.ROUND2_BN3_LEAN_TOB_SPIKE_DEBT_MAX;
+                    return -debtBudget(policy,2,c.getCorporation(),C.ROUND2_BN3_LEAN_TOB_SPIKE_DEBT_MAX,180);
                 }
                 return reserve;
             }
-            let profit = 0;
-            try {
-                const corp = c.getCorporation();
-                profit = Math.max(0, Number(corp.revenue ?? 0) - Number(corp.expenses ?? 0));
-            }
-            catch { }
-            const debtAllowance = clamp(Math.max(C.ROUND2_BN3_HIGH_BUDGET_SPIKE_DEBT_MIN, profit * C.ROUND2_BN3_HIGH_BUDGET_SPIKE_DEBT_RECOVERY_SECS), C.ROUND2_BN3_HIGH_BUDGET_SPIKE_DEBT_MIN, C.ROUND2_BN3_HIGH_BUDGET_SPIKE_DEBT_MAX);
+            const debtAllowance = debtBudget(policy,2,c.getCorporation(),C.ROUND2_BN3_HIGH_BUDGET_SPIKE_DEBT_MAX,C.ROUND2_BN3_HIGH_BUDGET_SPIKE_DEBT_RECOVERY_SECS);
             return -debtAllowance;
         }
         function estimateBn3RemainingMaterialSpend() {
@@ -5237,7 +5233,7 @@ export async function main(ns) {
             }
             return null;
         }
-        function tryBn3DummyExpansion(floor, maxDummies = C.ROUND2_BN3_DUMMY_MAX) {
+        function tryBn3DummyExpansion(floor, maxDummies = Math.min(C.ROUND2_BN3_DUMMY_MAX,Math.max(0,policy.divisions-3))) {
             for (let i = 1; i <= maxDummies; i++) {
                 const dName = `Dummy-${i}`;
                 if (c.getCorporation().divisions.includes(dName))
@@ -5477,7 +5473,7 @@ export async function main(ns) {
                 expenses,
                 profit,
                 margin,
-                progress: clamp(Number(bestOffer ?? 0) / C.MIN_ROUND2, 0, 1.25),
+                progress: clamp(Number(bestOffer ?? 0) / (useBn3Hard5tGoal() ? C.MIN_ROUND2 : offerGoal(policy,2,C.MIN_ROUND2)), 0, 1.25),
             };
         }
         function calculateBn3AdvertisingSalesFactor(awareness, popularity, advertisingFactor = C.ROUND2_BN3_TOB_ADVERTISING_FACTOR) {
@@ -5860,7 +5856,7 @@ export async function main(ns) {
             // Source valuation uses a 1.1^divisions multiplier while private.
             return Math.max(0, Math.pow(1.1, Math.max(0, Number(additionalCount ?? 0))) - 1);
         }
-        function estimateBn3DummyCandidate(maxDummies = C.ROUND2_BN3_DUMMY_MAX) {
+        function estimateBn3DummyCandidate(maxDummies = Math.min(C.ROUND2_BN3_DUMMY_MAX,Math.max(0,policy.divisions-3))) {
             for (let i = 1; i <= maxDummies; i++) {
                 const dName = `Dummy-${i}`;
                 if (!c.getCorporation().divisions.includes(dName)) {
@@ -7728,7 +7724,7 @@ export async function main(ns) {
             log(ns, 'INFO: BN3 high-budget recovery complete - phase-3 shell is back in sync.', true, 'info');
         }
         if (phase <= 4) {
-            log(ns, `INFO: Waiting for round-2 offer  ${formatMoney(C.MIN_ROUND2)}...`, true);
+            log(ns, `INFO: Waiting for round-2 offer  ${formatMoney((useBn3Hard5tGoal() ? C.MIN_ROUND2 : offerGoal(policy,2,C.MIN_ROUND2)))}...`, true);
             log(ns, 'INFO: BN3 high-budget route enabled - full Agri/Chem/Tob setup, earlier Chem/Tob support, and stronger Tobacco product warmup before the late valuation spend phase.', true, 'info');
             if (useBn3Hard5tGoal()) {
                 log(ns, 'INFO: BN3 hard 5t goal enabled - pragmatic accept is disabled and round 2 will wait for 5.000t.', true, 'info');
@@ -7934,11 +7930,11 @@ export async function main(ns) {
                 const highBudgetAcceptDecision = offer.round === 2
                     ? getBn3HighBudgetPostTargetAcceptDecision(offer.funds, bestRound2Offer, stagnantRound2Checks)
                     : null;
-                const highBudgetAcceptTarget = highBudgetAcceptDecision?.acceptTarget ?? C.MIN_ROUND2;
+                const highBudgetAcceptTarget = highBudgetAcceptDecision?.acceptTarget ?? (useBn3Hard5tGoal() ? C.MIN_ROUND2 : offerGoal(policy,2,C.MIN_ROUND2));
                 if (offer.round === 2 &&
                     !highBudgetAcceptDecision?.hold &&
                     (offer.funds >= highBudgetAcceptTarget || highBudgetAcceptDecision?.forceAccept)) {
-                    c.acceptInvestmentOffer();
+                    if (!confirmOffer(c,2,Math.max(offer.funds,300e9-c.getCorporation().funds))) { await ns.sleep(1000); continue; }
                     log(ns, highBudgetAcceptDecision?.acceptReason
                         ? `INFO: Accepted Round 2 BN3 ${highBudgetAcceptDecision.acceptReason} - received ${formatMoney(offer.funds)} (best ${formatMoney(bestRound2Offer)}).`
                         : `INFO: Accepted Round 2 received ${formatMoney(offer.funds)}!`, true, 'success');
@@ -7948,7 +7944,7 @@ export async function main(ns) {
                     ? getBn3Round2AcceptReason(offer.funds, bestRound2Offer, stagnantRound2Checks, bn3PragmaticFloorChecks)
                     : null;
                 if (bn3AcceptReason) {
-                    c.acceptInvestmentOffer();
+                    if (!confirmOffer(c,2,Math.max(offer.funds,300e9-c.getCorporation().funds))) { await ns.sleep(1000); continue; }
                     log(ns, `INFO: Accepted Round 2 BN3 ${bn3AcceptReason} - received ${formatMoney(offer.funds)} (best ${formatMoney(bestRound2Offer)}).`, true, 'success');
                     break;
                 }
