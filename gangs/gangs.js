@@ -18,9 +18,7 @@
  *  C. combatTrainSet cap 2→3 when roster < 8 members: During the critical early phase
  *     (before roster fills out), three simultaneous combat trainers triple the rate of
  *     stat-mult accumulation. Reverts to 2 once roster reaches 8+ to preserve crime output.
- *  D. Smart fixWantedGainRate: Sort candidates by lowest objective crime score (least valuable
- *     earner first) instead of random shuffle. Keeps the best earners on crimes longest during
- *     wanted recovery, minimising total respect/money loss per recovery event.
+ *  D. Budget the effect of each task on the wanted penalty, including respect earned.
  *  E. NPC power threat awareness (source: Gang/data/power.ts): Speakers for the Dead and
  *     The Black Hand have powerMult=5 — 2.5× faster additive growth than typical NPCs.
  *     When either holds >20% territory their compounding power becomes an existential threat.
@@ -83,7 +81,7 @@ const HIGH_POWERMULT_GANGS    = new Set(['Speakers for the Dead', 'The Black Han
 // During the TW batch, territory fires 4× (100-cycle events in a 400-cycle batch),
 // delivering 4× more power gain per TW window than the previous 1-event timing approach.
 const CRIME_BATCHES_PER_TW    = 9;
-const WANTED_PENALTY_THRESH   = 0.01;    // Source: Gang.ts wanted penalty logic uses this threshold
+const WANTED_PENALTY_THRESH   = 0.01;    // Policy threshold for a 1% loss
 
 const GANG_PREFERENCE = [
     "Speakers for the Dead", "The Dark Army", "The Syndicate", "Tetrads",
@@ -121,7 +119,7 @@ const MAX_CONSEC_CHA_TRAIN_TICKS = 30; // v9: 40→30
 let multGangSoftcap = 1.0, resetInfo, is4sBought = false;
 let warfareFinished = false;
 let lastDashboardData = null;
-let inWantedRecovery   = false;
+
 
 /** @param {NS} ns */
 export async function main(ns) {
@@ -238,22 +236,7 @@ async function initialize(ns) {
 // ── Crime-phase maintenance (called every crime batch) ─────────────────────────
 async function crimePhaseMaintenance(ns) {
     const gangInfo = await getNsDataThroughFile(ns, 'ns.gang.getGangInformation()');
-    const penalty = getWantedPenalty(gangInfo) - 1;
-    const wantedAboveMin = gangInfo.wantedLevel > 1.05;
-
-    if ((penalty < -1.1 * WANTED_PENALTY_THRESH) && wantedAboveMin && !inWantedRecovery) {
-        inWantedRecovery = true;
-        log(ns, `Wanted recovery ON: penalty=${(penalty*100).toFixed(2)}%, wanted=${gangInfo.wantedLevel.toFixed(2)}`);
-    }
-    if (inWantedRecovery && !wantedAboveMin) {
-        inWantedRecovery = false;
-        log(ns, `Wanted recovery OFF: wanted=${gangInfo.wantedLevel.toFixed(2)}`);
-    }
-    if (inWantedRecovery) {
-        const tolerance = -0.01 * gangInfo.wantedLevel;
-        if (gangInfo.wantedLevelGainRate > tolerance)
-            await fixWantedGainRate(ns, gangInfo, tolerance);
-    }
+    if (needsIntervention(gangInfo)) await fixWantedGainRate(ns, gangInfo);
     writeDashboardDataLive(ns, gangInfo);
 }
 
@@ -351,28 +334,7 @@ async function optimizeGangCrime(ns, myGangInfo) {
     advanceCycle(); // advance cycle counter each optimization pass
     const dictMembers = await getGangDict(ns, myGangMembers, 'getMemberInformation');
 
-    const currentPenalty = getWantedPenalty(myGangInfo) - 1;
-    const wantedAboveMin = myGangInfo.wantedLevel > 1.05;
-
-    let wantedGainTolerance;
-    if (inWantedRecovery) {
-        wantedGainTolerance = -0.01 * myGangInfo.wantedLevel;
-    } else if (!wantedAboveMin && myGangInfo.respect < 200) {
-        wantedGainTolerance = 0.15; // v9: more aggressive early crime
-    } else if (currentPenalty < -0.9 * WANTED_PENALTY_THRESH &&
-               myGangInfo.wantedLevel >= (1.1 + myGangInfo.respect / 10000) &&
-               myGangInfo.respect >= 200) {
-        wantedGainTolerance = myGangInfo.wantedLevel / 50;
-    } else {
-        wantedGainTolerance = Math.max(myGangInfo.respectGainRate / 1000, myGangInfo.wantedLevel / 10);
-    }
-    // Account for justice multiplicative decay: wanted *= (1 - justice * 0.001) per cycle
-    // (source: Gang.ts processGains). Add expected decay to tolerance.
-    if (!inWantedRecovery && myGangInfo.wantedLevel > 1) {
-        const justiceCount = myGangMembers.filter(m => assignedTasks[m] === strWantedReduction).length;
-        if (justiceCount > 0)
-            wantedGainTolerance += myGangInfo.wantedLevel * justiceCount * 0.001;
-    }
+    const policy = wantedPolicy(myGangInfo);
 
     let factionRep = -1;
     if (ownedSourceFiles[4] > 0) {
@@ -390,7 +352,7 @@ async function optimizeGangCrime(ns, myGangInfo) {
     const trainCount   = chaTrainersNeeded(dictMembers);
     const trainTaskName = isHackGang ? 'Train Hacking' : 'Train Charisma';
     const VIGILANTE_FLOOR = 2;
-    const wantedBad = (myGangInfo.wantedPenalty ?? 1) < (1 - WANTED_PENALTY_THRESH);
+    const wantedBad = policy.strength > 0;
     const allMembers = Object.values(dictMembers);
     const needsRecruits = allMembers.length < (myGangInfo.maxMembers ?? 12);
     const CRIME_FLOOR = needsRecruits ? Math.max(1, Math.floor(allMembers.length / 4)) : 0;
@@ -529,25 +491,27 @@ async function optimizeGangCrime(ns, myGangInfo) {
             expGain: !isHackGang ? computeCombatExpGain(strWantedReduction, m) : 0,
         };
         baseline.score = computeTaskObjectiveScore(baseline, objectiveWeights, rateScales);
-        baselineWanted += baseline.wanted;
-        baselineMoney += baseline.money;
-        baselineRespect += baseline.respect;
-        baselineExpGain += baseline.expGain ?? 0;
-        memberOptions.push({
-            member: m.name,
-            baseline,
-            options: [baseline, ...crimeRates].sort((a, b) =>
-                Math.abs(a.wanted - b.wanted) > 1e-9 ? a.wanted - b.wanted : b.score - a.score),
-        });
+        // A task can improve W/R more than justice by earning enough respect.
+        // Shift each member's costs by the cheapest option so DP costs stay nonnegative.
+        const choices = [baseline, ...crimeRates].map(rate => ({
+            ...rate, wanted: pressure(rate, policy)
+        })).sort((a,b) => a.wanted - b.wanted || b.score - a.score);
+        const best = choices[0];
+        baselineWanted += best.wanted;
+        baselineMoney += best.money;
+        baselineRespect += best.respect;
+        baselineExpGain += best.expGain ?? 0;
+        memberOptions.push({member:m.name, baseline:best, options:choices});
     }
 
     if (fallbackTrainers.length > 0)
         log(ns, `[gang-dbg] fallbackTrainSet (no productive crimes): [${fallbackTrainers.join(', ')}]`);
 
-    const wantedBudget = Math.max(0, wantedGainTolerance - baselineWanted);
-    const optimized = optimizeWantedBudget(memberOptions, wantedBudget);
-    const predictedWanted = baselineWanted + optimized.wanted;
+    // Request a share of achievable improvement, never a fixed % of total wanted.
+    const limit = policy.allowance + Math.min(0, baselineWanted) * policy.strength;
+    const optimized = optimizeWantedBudget(memberOptions, Math.max(0, limit - baselineWanted));
     const predictedRespect = baselineRespect + optimized.respect;
+    const predictedWanted = baselineWanted + optimized.wanted + policy.ratio * predictedRespect;
     const predictedMoney = baselineMoney + optimized.money;
     const plannedAssignments = Object.fromEntries(
         allMembers.map(m => {
@@ -562,7 +526,7 @@ async function optimizeGangCrime(ns, myGangInfo) {
         await updateMemberActivities(ns, dictMembers);
         myGangInfo = await waitForGameUpdate(ns, old);
         log(ns, `Optimized ${goalLabel}. Predicted wanted=${predictedWanted.toPrecision(3)} ` +
-            `(tol=${wantedGainTolerance.toPrecision(3)}), predicted rep=${formatNumberShort(predictedRespect)}, ` +
+            `(mode=${policy.mode}), predicted rep=${formatNumberShort(predictedRespect)}, ` +
             `predicted money=${formatMoney(predictedMoney)}` +
             (objectiveWeights.power > 0 ? `, predicted expGain=${(baselineExpGain + optimized.expGain).toPrecision(3)}` : '') +
             `. Actual wanted: ${old.wantedLevelGainRate.toPrecision(3)} ` +
@@ -573,54 +537,56 @@ async function optimizeGangCrime(ns, myGangInfo) {
         log(ns, `All ${myGangMembers.length} assignments already optimal for ${goalLabel}.`);
     }
 
-    if (myGangInfo.wantedLevelGainRate > wantedGainTolerance)
-        await fixWantedGainRate(ns, myGangInfo, wantedGainTolerance);
 }
 
-// ── fixWantedGainRate (v10: sort by lowest earner first) ──────────────────────
-async function fixWantedGainRate(ns, myGangInfo, tolerance = 0) {
-    // v10: Sort candidates by lowest objective score (least valuable earner first).
-    // This keeps the best crime contributors on their tasks longest, minimising total
-    // respect/money loss per recovery event vs the previous random shuffle.
-    const objectiveWeights = getOptimizationWeights(myGangInfo, myGangInfo.respect / 75);
-    const utilityTasks = new Set([strWantedReduction, trainTask(),
-        isHackGang ? 'Train Hacking' : 'Train Charisma', 'Territory Warfare', 'Train Combat']);
-    const regularCrimeTasks = allTaskNames.filter(t => !utilityTasks.has(t));
-    const dictMembers = await getGangDict(ns, myGangMembers, 'getMemberInformation');
-    const rateScales = getTaskRateScales(myGangInfo, Object.values(dictMembers), regularCrimeTasks);
+// For positive respect, W/R improves exactly when dW - (W/R) * dR is negative.
+// Bound credit near zero respect and avoid chasing wanted below the game's floor.
+function wantedPolicy(g) {
+    const w = g.wantedLevel, r = Math.max(0, g.respect);
+    const loss = w / (w + r);
+    const ratio = w / Math.max(1, r);
+    if (w <= 1.05 || loss < WANTED_PENALTY_THRESH)
+        return {mode:'productive', ratio, strength:0, allowance: r < 200 ? 0.15 : Math.max(0, (r / 99 - w) / 100)};
+    if (loss < 0.03) return {mode:'gradual', ratio, strength:0, allowance:0};
+    if (loss <= 0.05) return {mode:'active', ratio, strength:0.15, allowance:0};
+    return {mode:'aggressive', ratio, strength:0.4, allowance:0};
+}
 
-    const crimeTasks = new Set([
-        'Mug People','Deal Drugs','Strongarm Civilians','Run a Con','Armed Robbery',
-        'Traffick Illegal Arms','Human Trafficking','Terrorism',
-        'Ransomware','Phishing','Identity Theft','DDoS Attacks',
-        'Plant Virus','Fraud & Counterfeiting','Money Laundering','Cyberterrorism'
-    ]);
+function pressure(rate, policy) {
+    return rate.wanted - policy.ratio * rate.respect;
+}
 
-    const candidates = myGangMembers
-        .filter(m => crimeTasks.has(assignedTasks[m]))
-        .map(m => {
-            const member = dictMembers[m];
-            const score = member ? regularCrimeTasks.reduce((best, t) =>
-                Math.max(best, computeTaskObjectiveScore({
-                    respect: computeRespectGain(myGangInfo, t, member),
-                    money: computeMoneyGain(myGangInfo, t, member),
-                    expGain: !isHackGang ? computeCombatExpGain(t, member) : 0,
-                }, objectiveWeights, rateScales)), 0) : 0;
-            return { name: m, score };
-        })
-        .sort((a, b) => a.score - b.score); // lowest earner first
+function needsIntervention(g) {
+    const policy = wantedPolicy(g);
+    if (policy.mode === 'productive') return false;
+    const drift = pressure({wanted:g.wantedLevelGainRate, respect:g.respectGainRate}, policy);
+    return drift > 1e-9 || (policy.strength > 0 && drift >= 0);
+}
 
-    let lastRate = myGangInfo.wantedLevelGainRate;
-    log(ns, `WARNING: Wanted gaining too fast (${lastRate.toPrecision(3)} > ${tolerance.toPrecision(3)}), assigning vigilante (lowest earners first)...`, false, 'warning');
-
-    for (const { name: m } of candidates) {
-        assignedTasks[m] = strWantedReduction;
-        await updateMemberActivities(ns);
-        myGangInfo = await waitForGameUpdate(ns, myGangInfo);
-        if (myGangInfo.wantedLevelGainRate < tolerance) return;
-        if (myGangInfo.wantedLevelGainRate === lastRate)
-            log(ns, `WARNING: Switching ${m} to ${strWantedReduction} had no effect.`, false, 'warning');
-        lastRate = myGangInfo.wantedLevelGainRate;
+// Make at most one correction per observed update. Never cascade on a stale rate.
+async function fixWantedGainRate(ns, info) {
+    const policy = wantedPolicy(info);
+    const members = await getGangDict(ns, myGangMembers, 'getMemberInformation');
+    const weights = getOptimizationWeights(info, info.respect / 75);
+    const scales = getTaskRateScales(info, Object.values(members), allTaskNames);
+    let pick = null;
+    for (const m of Object.values(members)) {
+        const task = m.task;
+        if (!allTaskStats[task] || task === strWantedReduction || task === 'Territory Warfare' ||
+            task.startsWith('Train ') || task === 'Unassigned' || assignedTasks[m.name] !== task) continue;
+        const rate = {wanted:computeWantedGain(info, task, m), respect:computeRespectGain(info, task, m),
+            money:computeMoneyGain(info, task, m), expGain:isHackGang ? 0 : computeCombatExpGain(task, m)};
+        const benefit = pressure(rate, policy) - computeWantedGain(info, strWantedReduction, m);
+        if (!(benefit > 1e-9)) continue;
+        const cost = computeTaskObjectiveScore(rate, weights, scales) / benefit;
+        if (!pick || cost < pick.cost) pick = {name:m.name, cost};
+    }
+    if (!pick) return;
+    const ok = await getNsDataThroughFile(ns, 'ns.gang.setMemberTask(ns.args[0], ns.args[1])',
+        '/Temp/gang-recovery-task.txt', [pick.name, strWantedReduction]);
+    if (ok) {
+        assignedTasks[pick.name] = strWantedReduction;
+        log(ns, `Wanted recovery (${policy.mode}): ${pick.name} → ${strWantedReduction}. Penalty ${((1-getWantedPenalty(info))*100).toFixed(2)}%.`);
     }
 }
 

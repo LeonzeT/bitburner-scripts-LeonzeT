@@ -217,7 +217,7 @@ console.log('Fleet bootstrap, incremental upgrade and protected cash passed');
 
 // Recreate a three-member combat gang left on TW across a restart.
 const gangScript=new vm.SourceTextModule(read('gangs/gangs.js')+
-    '\nexport async function startup(ns){options=Object.fromEntries(argsSchema);ownedSourceFiles={2:1};await initialize(ns)}');
+    '\nexport {wantedPolicy,needsIntervention,crimePhaseMaintenance,pressure}; export async function startup(ns){options=Object.fromEntries(argsSchema);ownedSourceFiles={2:1};await initialize(ns)}');
 const members=['A','B','C'].map(name=>({name,task:'Territory Warfare',str:37,def:37,dex:37,agi:37,cha:12,hack:1}));
 const gangInfo={faction:'Slum Snakes',isHacking:false,territory:1/7,respect:1,wantedLevel:1,
     wantedPenalty:0.5,wantedLevelGainRate:0,respectGainRate:0,moneyGainRate:0,respectForNextRecruit:5};
@@ -292,3 +292,35 @@ assert.equal((await upgradeScenario(1000,500,[100,200],250)).purchases,1);
 assert.equal(helpers.fitsHome(4.55,6.25,0),false);
 assert.equal(helpers.fitsHome(6.25,6.25,0),true);
 console.log('Home RAM upgrades passed with no helper launches, including budget and reserve checks');
+
+const policyTest=gangScript.namespace;
+for (const [w,mode] of [[9,'productive'],[10,'gradual'],[29,'gradual'],[30,'active'],[50,'active'],[51,'aggressive']]) {
+    const info={wantedLevel:w,respect:1000-w,wantedLevelGainRate:-0.0292,respectGainRate:0};
+    assert.equal(policyTest.wantedPolicy(info).mode,mode);
+    assert(!policyTest.needsIntervention(info));
+}
+assert.equal(policyTest.wantedPolicy({wantedLevel:1,respect:1}).mode,'productive');
+const recoveryLogs=[];
+const recoveryNS={...ns,print:m=>recoveryLogs.push(m)};
+Object.assign(gangInfo,{wantedLevel:25.6,respect:200,wantedLevelGainRate:-0.0292,respectGainRate:0});
+const jobs=()=>members.map(m=>m.task);
+const beforeRecovery=jobs();
+await policyTest.crimePhaseMaintenance(recoveryNS);
+assert.deepEqual(jobs(),beforeRecovery);
+assert.equal(recoveryLogs.length,0);
+gangInfo.wantedLevelGainRate=0.1;
+gangInfo.respectGainRate=2;
+await policyTest.crimePhaseMaintenance(recoveryNS);
+assert.deepEqual(jobs(),beforeRecovery);
+assert.equal(recoveryLogs.length,0);
+gangInfo.respectGainRate=0;
+tasks['Mug People'].baseWanted=0.5;
+await policyTest.crimePhaseMaintenance(recoveryNS);
+assert.equal(jobs().filter(t=>t==='Vigilante Justice').length,1);
+assert.equal(recoveryLogs.length,1);
+for(const m of members)m.task='Train Combat';
+await policyTest.crimePhaseMaintenance(recoveryNS);
+assert.equal(recoveryLogs.length,1);
+gangInfo.respect=3000;
+assert(!policyTest.needsIntervention(gangInfo));
+console.log('Wanted recovery thresholds, negative-rate replay, respect growth, single correction and no-candidate silence passed');
