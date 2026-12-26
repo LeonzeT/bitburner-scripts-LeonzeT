@@ -231,16 +231,16 @@ export async function main(ns) {
         ns.tprint("Multiple runs require --company, --start, and --reward money.");
         return;
     }
-    let win;
-    try { win = eval("window"); } catch { ns.tprint("Game UI is unavailable"); return; }
-    if (!win?.document) { ns.tprint("Game UI unavailable"); return; }
+    let win, doc;
+    try { win = eval("window"); doc = eval("document"); } catch { ns.tprint("Game UI is unavailable"); return; }
+    if (!doc) { ns.tprint("Game UI unavailable"); return; }
     if (win.__directInfilRunning || win._infTimer) { ns.tprint("Another infiltration solver is active; stop it first."); return; }
     const token = {};
     win.__directInfilRunning = token;
     ns.atExit(() => { if (win.__directInfilRunning === token) delete win.__directInfilRunning; });
     ns.tprint("Experimental solver armed. Only operates on an active Bitburner infiltration view. Kill script to stop.");
     try {
-        const outcome = await runSession(win.document, {
+        const outcome = await runSession(doc, {
             sleep: ms => ns.sleep(ms), log: msg => ns.print(msg), autoStart: f.start,
             reward: f.reward, company: f.company, runs: f.runs, delay: f.delay, waitMs: f.wait * 1000,
         });
