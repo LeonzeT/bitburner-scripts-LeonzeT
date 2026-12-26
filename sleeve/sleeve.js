@@ -1,8 +1,10 @@
 import { log, getConfiguration, instanceCount, disableLogs, getActiveSourceFiles, getNsDataThroughFile, runCommand, formatMoney, formatDuration } from '/helpers.js'
 
 const argsSchema = [
-    ['min-shock-recovery', 97], // Minimum shock recovery before attempting to train or do crime (Set to 100 to disable, 0 to recover fully)
-    ['shock-recovery', 0.05], // Set to a number between 0 and 1 to devote that ratio of time to periodic shock recovery (until shock is at 0)
+    ['min-shock-recovery', 97], // Always recover above this shock level. Set 0 for full recovery.
+    ['recovery-hours', 24], // Planning window from launch. Set 0 for threshold-only behavior.
+    ['shock-recovery', 0], // Legacy option accepted for config compatibility. Random recovery is disabled.
+
     ['crime', null], // If specified, sleeves will perform only this crime regardless of stats
     ['homicide-chance-threshold', 0.5], // Sleeves on crime will automatically start homicide once their chance of success exceeds this ratio
     ['disable-gang-homicide-priority', false], // By default, sleeves will do homicide to farm Karma until we're in a gang. Set this flag to disable this priority.
@@ -28,7 +30,7 @@ const argsSchema = [
 ];
 
 const interval = 1000; // Update (tick) this often to check on sleeves and recompute their ideal task
-const rerollTime = 61000; // How often we re-roll for each sleeve's chance to be randomly placed on shock recovery
+
 const statusUpdateInterval = 10 * 60 * 1000; // Log sleeve status this often, even if their task hasn't changed
 const trainingReserveFile = '/Temp/sleeves-training-reserve.txt';
 const works = ['security', 'field', 'hacking']; // When doing faction work, we prioritize physical work since sleeves tend towards having those stats be highest
@@ -78,7 +80,7 @@ let noWorkFactions; // Factions that support none of the 3 work types (e.g. Blad
 let assignedContracts; // Track which bladeburner contract types are assigned this loop
 let assignedBbSupport, assignedBbRecruit; // Track bladeburner support/recruit assignment
 let task, lastStatusUpdateTime, lastPurchaseTime, lastPurchaseStatusUpdate, availableAugs, cacheExpiry,
-    shockChance, lastRerollTime, bladeburnerCooldown, lastSleeveHp, lastSleeveShock; // State by sleeve
+    bladeburnerCooldown, lastSleeveHp, lastSleeveShock;
 let numSleeves, ownedSourceFiles, playerInGang, playerInBladeburner, bladeburnerCityChaos, bladeburnerContractChances, bladeburnerContractCounts, followPlayerSleeve;
 let gangFaction = ''; // Cached gang faction name — rep for this faction is earned passively by the gang
 let daedalusJoined = false; // Whether player has joined Daedalus faction
@@ -114,7 +116,9 @@ export async function main(ns) {
     disableLogs(ns, ['getServerMoneyAvailable']);
     // Ensure the global state is reset (e.g. after entering a new bitnode)
     task = [], lastStatusUpdateTime = [], lastPurchaseTime = [], lastPurchaseStatusUpdate = [], availableAugs = [],
-        cacheExpiry = [], shockChance = [], lastRerollTime = [], bladeburnerCooldown = [], lastSleeveHp = [], lastSleeveShock = [];
+    cacheExpiry = [], bladeburnerCooldown = [], lastSleeveHp = [], lastSleeveShock = [];
+    deadline = Date.now() + Math.max(0, options['recovery-hours']) * 3600000;
+    plans = []; retryPreview = 0; augStats = new Map();
     workByFaction = {}, cachedCrimeStats = {}, cachedFactionRep = {}, factionRepCacheExpiry = 0;
     assignedFactions = new Set();
     noWorkFactions = new Set(); // persists across loops — never cleared until script restarts
@@ -137,33 +141,122 @@ export async function main(ns) {
     }
 }
 
+// Maximize integrated shock-adjusted output over a fixed window. Recovery
+// comes first because exchanging a work/recovery pair improves the work tick.
+// Each side of the zero-shock boundary is quadratic, so test both stationary
+// points, the boundary and endpoints. Boost is an estimate, not guaranteed XP.
+function planRecovery(sleeve, hours, boost) {
+    const s = sleeve.shock;
+    const p = 1.8 * (1 + 0.75 * (sleeve.skills.intelligence ?? 0) ** 0.8 / 600);
+    const a = 3 * p;
+    let best = 0, score = -Infinity;
+    for (const candidate of [0, s / a, (s - p * hours) / (a - p),
+        ((a - p) * hours - (100 - s)) / (2 * a - p),
+        (s - 100 * p / a * (1 - boost * (a / p - 1))) / a]) {
+        const r = Math.max(0, Math.min(candidate, hours, s / a));
+        const work = hours - r, q = Math.max(0, s - a * r);
+        const value = work - (q ** 2 - Math.max(0, q - p * work) ** 2) / (200 * p)
+            + boost * Math.max(0, work - q / p);
+        if (value > score) { score = value; best = r; }
+    }
+    return Math.max(0, s - best * a);
+}
+
+let deadline, plans, augStats, retryPreview;
+async function loadAugs(ns, i) {
+    if (!availableAugs[i] || Date.now() >= cacheExpiry[i]) {
+        availableAugs[i] = (await getNsDataThroughFile(ns,
+            'ns.sleeve.getSleevePurchasableAugs(ns.args[0])', null, [i])).sort((a, b) => a.cost - b.cost);
+        cacheExpiry[i] = Date.now() + 60000;
+    }
+}
+
+function affordableBatch(i, budget) {
+    const list = availableAugs[i];
+    let batchCost = 0, batchCount = 0;
+    for (const aug of list) {
+        if (batchCost + aug.cost > budget) break;
+        batchCost += aug.cost;
+        batchCount++;
+    }
+    const effectiveBatchMin = Math.min(list.length, Math.max(1,
+        Math.min(options['min-aug-batch'], Math.max(3, Math.ceil(list.length / 2)))));
+    return { batchCount, batchCost, effectiveBatchMin };
+}
+
+// Preview once a minute, sharing one hypothetical budget across sleeves.
+// Actual purchases always recheck cash and the batch threshold at zero shock.
+async function updatePlans(ns, sleeves, overrides, budget, canTrain) {
+    const now = Date.now();
+    if (now < retryPreview) return;
+    retryPreview = now + 60000;
+    const hours = Math.max(0, (deadline - now) / 3600000);
+    const candidates = [];
+    plans = sleeves.map(s => planRecovery(s, hours, 0));
+    if (!canTrain || !(4 in ownedSourceFiles) || budget <= 0 || hours <= 0) return;
+    try {
+        const missing = new Set();
+        const eligible = sleeves.map((_, i) => i).filter(i =>
+            sleeves[i].sync === 100 && sleeves[i].shock > 0 && !overrides[i]);
+        const stale = eligible.filter(i => !availableAugs[i] || now >= cacheExpiry[i]);
+        if (stale.length) {
+            const lists = await getNsDataThroughFile(ns,
+                'ns.args.map(i => ns.sleeve.getSleevePurchasableAugs(i))',
+                '/Temp/sleeve-aug-preview.txt', stale);
+            stale.forEach((i, j) => {
+                availableAugs[i] = lists[j].sort((a, b) => a.cost - b.cost);
+                cacheExpiry[i] = now + 60000;
+            });
+        }
+        for (const i of eligible) {
+            const { batchCount, batchCost, effectiveBatchMin } = affordableBatch(i, budget);
+            if (!batchCount || batchCount < effectiveBatchMin) continue;
+            const names = availableAugs[i].slice(0, batchCount).map(a => a.name);
+            for (const name of names) if (!augStats.has(name)) missing.add(name);
+            candidates.push({ i, names, batchCost });
+        }
+        if (missing.size) {
+            const stats = await getNsDataThroughFile(ns,
+                'ns.args.map(name => ns.singularity.getAugmentationStats(name))',
+                '/Temp/sleeve-aug-stats.txt', [...missing]);
+            [...missing].forEach((name, j) => augStats.set(name, stats[j]));
+        }
+        for (const c of candidates) {
+            const gains = [...trainStats, ...trainSmarts].map(stat =>
+                c.names.reduce((m, name) => m * (augStats.get(name)?.[stat + '_exp'] ?? 1), 1));
+            c.boost = Math.max(0, gains.reduce((sum, m) => sum + m, 0) / gains.length - 1);
+        }
+        candidates.sort((a, b) => b.boost / Math.max(1, b.batchCost) - a.boost / Math.max(1, a.batchCost));
+        for (const { i, boost, batchCost } of candidates) {
+            if (batchCost > budget || !boost) continue;
+            plans[i] = planRecovery(sleeves[i], hours, boost);
+            budget -= batchCost;
+        }
+    } catch (error) {
+        retryPreview = now + 300000;
+        log(ns, 'INFO: Using baseline sleeve recovery until augmentation data is available. ' + String(error).split('\n')[0]);
+    }
+}
+
 /** @param {NS} ns
  * Purchases augmentations for sleeves */
 async function manageSleeveAugs(ns, i, budget) {
-    // Retrieve and cache the set of available sleeve augs (cached temporarily, but not forever, in case rules around this change)
-    if (availableAugs[i] == null || Date.now() > cacheExpiry[i]) {
-        cacheExpiry[i] = Date.now() + 60000;
-        availableAugs[i] = (await getNsDataThroughFile(ns, `ns.sleeve.getSleevePurchasableAugs(ns.args[0])`,  // list of { name, cost }
-            null, [i])).sort((a, b) => a.cost - b.cost);
-    }
+    await loadAugs(ns, i);
+
     if (availableAugs[i].length == 0) return 0;
 
     const cooldownLeft = Math.max(0, options['buy-cooldown'] - (Date.now() - (lastPurchaseTime[i] || 0)));
-    const [batchCount, batchCost] = availableAugs[i].reduce(([n, c], aug) => c + aug.cost <= budget ? [n + 1, c + aug.cost] : [n, c], [0, 0]);
-    // Dynamic batch threshold: buy when we can afford a meaningful fraction of remaining augs.
-    // Original min-aug-batch=20 is designed for late-game bulk buying with huge cash reserves.
-    // In BN10 or early game, income is low and augs are cheap — waiting for 20 wastes time.
-    // Use: max(3, min(minAugBatch, 50% of remaining)) — so with 8 remaining, threshold is 4.
-    const effectiveBatchMin = Math.max(3, Math.min(options['min-aug-batch'],
-        Math.ceil(availableAugs[i].length * 0.5)));
+    const { batchCount, batchCost, effectiveBatchMin } = affordableBatch(i, budget);
+
     const purchaseUpdate = `sleeve ${i} can afford ${batchCount.toFixed(0).padStart(2)}/${availableAugs[i].length.toFixed(0).padEnd(2)} remaining augs ` +
         `(cost ${formatMoney(batchCost)} of ${formatMoney(availableAugs[i].reduce((t, aug) => t + aug.cost, 0))}).`;
     if (lastPurchaseStatusUpdate[i] != purchaseUpdate)
         log(ns, `INFO: With budget ${formatMoney(budget)}, ${(lastPurchaseStatusUpdate[i] = purchaseUpdate)} ` +
             `(Min batch size: ${effectiveBatchMin}, Cooldown: ${formatDuration(cooldownLeft)})`);
-    if (cooldownLeft == 0 && batchCount > 0 && ((batchCount >= availableAugs[i].length - 1) || batchCount >= effectiveBatchMin)) {
+    if (cooldownLeft === 0 && batchCount >= effectiveBatchMin) {
         let strAction = `Purchase ${batchCount}/${availableAugs[i].length} augmentations for sleeve ${i} at total cost of ${formatMoney(batchCost)}`;
-        let toPurchase = availableAugs[i].splice(0, batchCount);
+        const toPurchase = availableAugs[i].slice(0, batchCount);
+        cacheExpiry[i] = 0;
         if (await getNsDataThroughFile(ns, `ns.args.slice(1).reduce((s, aug) => s && ns.sleeve.purchaseSleeveAug(ns.args[0], aug), true)`,
             '/Temp/sleeve-purchase.txt', [i, ...toPurchase.map(a => a.name)])) {
             log(ns, `SUCCESS: ${strAction}`, true, 'success');
@@ -184,7 +277,7 @@ async function getPlayerInfo(ns) {
 /** @param {NS} ns
  * @returns {Promise<Task>} */
 async function getCurrentWorkInfo(ns) {
-    return (await getNsDataThroughFile(ns, 'ns.singularity.getCurrentWork()')) ?? {};
+    return 4 in ownedSourceFiles ? (await getNsDataThroughFile(ns, 'ns.singularity.getCurrentWork()')) ?? {} : {};
 }
 
 /** @param {NS} ns
@@ -258,7 +351,7 @@ async function mainLoop(ns) {
         } catch { gangFaction = ''; }
     }
     let globalReserve = Number(ns.read("reserve.txt") || 0);
-    let budget = (playerInfo.money - (options['reserve'] || globalReserve)) * options['aug-budget'];
+    let budget = Math.max(0, playerInfo.money - (options['reserve'] ?? globalReserve)) * Math.min(1, Math.max(0, options['aug-budget']));
     // Estimate the cost of sleeves training over the next time interval to see if (ignoring income) we would drop below our reserve.
     const costByNextLoop = interval / 1000 * task.filter(t => t.startsWith("train")).length * 12000; // TODO: Training cost/sec seems to be a bug. Should be 1/5 this ($2400/sec)
     // Get time in current bitnode (to cap how long we'll train sleeves)
@@ -270,7 +363,7 @@ async function mainLoop(ns) {
     try {
         const bnRaw = ns.read('/Temp/bitNode-multipliers.txt');
         const bnMults = bnRaw && bnRaw !== '' ? JSON.parse(bnRaw) : {};
-        isBN8 = (bnMults.CrimeMoney ?? 1) === 0;
+        isBN8 = (bnMults.CrimeMoney ?? 1) === 0 || resetInfo.currentNode === 8;
     } catch { isBN8 = resetInfo.currentNode === 8; } // fallback to BN check
     // Read autopilot's XP cycle flag — 'grinding' or 'money' means active, '' means idle.
     try { xpCycleActive = (ns.read('/Temp/xp-grind-active.txt') || '').trim() !== ''; }
@@ -352,11 +445,12 @@ async function mainLoop(ns) {
     if (followPlayerSleeve >= 0 && playerWorkInfo.type === 'FACTION')
         assignedFactions.add(playerWorkInfo.factionName);
 
-    for (let i = 0; i < numSleeves; i++) {
-        let sleeve = sleeveInfo[i]; // For convenience, merge all sleeve stats/info into one object
-        // Manage sleeve augmentations (if available)
-        if (sleeve.shock == 0) // No augs are available augs until shock is 0
+    for (let i = 0; i < numSleeves; i++)
+        if (sleeveInfo[i].shock === 0 && budget > 0)
             budget -= await manageSleeveAugs(ns, i, budget);
+    await updatePlans(ns, sleeveInfo, sleeveOverrides, budget, canTrain);
+    for (let i = 0; i < numSleeves; i++) {
+        const sleeve = sleeveInfo[i];
 
         // Check for dashboard override — if one exists, use it instead of auto-picking
         let designatedTask, command, args, statusUpdate;
@@ -415,22 +509,19 @@ async function pickSleeveTask(ns, playerInfo, playerWorkInfo, i, sleeve, canTrai
     // Initialize sleeve dicts on first loop
     if (lastSleeveHp[i] === undefined) lastSleeveHp[i] = sleeve.hp.current;
     if (lastSleeveShock[i] === undefined) lastSleeveShock[i] = sleeve.shock;
-    // Must synchronize first iif you haven't maxed memory on every sleeve
+    // Must synchronize first if you haven't maxed memory on every sleeve
     if (sleeve.sync < 100)
         return ["synchronize", `ns.sleeve.setToSynchronize(ns.args[0])`, [i], `syncing... ${sleeve.sync.toFixed(2)}%`];
-    // Opt to do shock recovery if above the --min-shock-recovery threshold
-    if (sleeve.shock > 0 && sleeve.shock <= options['min-shock-recovery'])
-        return shockRecoveryTask(sleeve, i, `shock is above ${options['min-shock-recovery'].toFixed(0)}% (--min-shock-recovery)`);
-    // To time-balance between being useful and recovering from shock more quickly - sleeves have a random chance to be put
-    // on shock recovery. To avoid frequently interrupting tasks that take a while to complete, only re-roll every so often.
-    if (sleeve.shock > 0 && options['shock-recovery'] > 0) {
-        if (Date.now() - (lastRerollTime[i] || 0) >= rerollTime) {
-            shockChance[i] = Math.random();
-            lastRerollTime[i] = Date.now();
-        }
-        if (shockChance[i] < options['shock-recovery'])
-            return shockRecoveryTask(sleeve, i, `there is a ${(options['shock-recovery'] * 100).toFixed(1)}% chance (--shock-recovery) of picking this task every minute until fully recovered.`);
-    }
+    if (sleeve.shock > Math.max(0, options['min-shock-recovery']))
+        return shockRecoveryTask(sleeve, i, 'shock exceeds the configured limit');
+    // Successful crime karma scales with sync, so don't wait for zero shock.
+    const needsKarma = !playerInGang && !options['disable-gang-homicide-priority']
+        && (2 in ownedSourceFiles) && ns.heart.break() > -54000;
+    if (needsKarma && !options.crime && await calculateCrimeChance(ns, sleeve, 'Homicide') >= options['homicide-chance-threshold'])
+        return await crimeTask(ns, 'Homicide', i, sleeve, 'grinding karma to unlock gang');
+    if (Date.now() < deadline && sleeve.shock > plans[i] + 0.001)
+        return shockRecoveryTask(sleeve, i, 'planned shock target is ' + plans[i].toFixed(2) + '%');
+
     // BN10 is the sleeve BN — training targets scale up so sleeves become more capable.
     // BUT: sleeves with high stat multipliers (from augmentations) reach effective combat
     // levels much faster and don't need the full 3x overtraining. A sleeve with 5.87x str
@@ -469,11 +560,14 @@ async function pickSleeveTask(ns, playerInfo, playerWorkInfo, i, sleeve, canTrai
                 const gymTravelled = await getNsDataThroughFile(ns, 'ns.sleeve.travel(ns.args[0], ns.args[1])', null, [i, ns.enums.CityName.Sector12]);
                 if (!gymTravelled) {
                     log(ns, `INFO: Sleeve ${i} could not travel to Sector-12 for gym (need $200K). Will crime instead.`);
-                    const crime = await pickBestCrime(ns, sleeve);
+                    const crime = await pickBestCrime(ns, sleeve, i);
                     return await crimeTask(ns, crime, i, sleeve, `cannot afford $200K travel to Sector-12 for gym`);
                 }
             }
-            var trainStat = untrainedStats.reduce((min, s) => sleeve.skills[s] < sleeve.skills[min] ? s : min, untrainedStats[0]);
+            const progress = stat => sleeve.skills[stat] / getTrainTarget(stat);
+            let trainStat = untrainedStats.reduce((min, s) => progress(s) < progress(min) ? s : min);
+            const current = untrainedStats.find(s => task[i]?.startsWith('train ' + s + ' '));
+            if (current && progress(current) <= 1.1 * progress(trainStat)) trainStat = current;
             var gym = ns.enums.LocationName.Sector12PowerhouseGym;
             return [
                 `train ${trainStat} (${gym})`,
@@ -490,7 +584,7 @@ async function pickSleeveTask(ns, playerInfo, playerWorkInfo, i, sleeve, canTrai
                 const studyTravelled = await getNsDataThroughFile(ns, 'ns.sleeve.travel(ns.args[0], ns.args[1])', null, [i, ns.enums.CityName.Volhaven]);
                 if (!studyTravelled) {
                     log(ns, `INFO: Sleeve ${i} could not travel to Volhaven for study (need $200K). Will crime instead.`);
-                    const crime = await pickBestCrime(ns, sleeve);
+                    const crime = await pickBestCrime(ns, sleeve, i);
                     return await crimeTask(ns, crime, i, sleeve, `cannot afford $200K travel to Volhaven for study`);
                 }
             }
@@ -516,7 +610,7 @@ async function pickSleeveTask(ns, playerInfo, playerWorkInfo, i, sleeve, canTrai
             const trpTravelled = await getNsDataThroughFile(ns, 'ns.sleeve.travel(ns.args[0], ns.args[1])', null, [i, ns.enums.CityName.Volhaven]);
             if (!trpTravelled) {
                 log(ns, `INFO: Sleeve ${i} could not travel to Volhaven for TRP hacking study (need $200K). Will crime instead.`);
-                const crime = await pickBestCrime(ns, sleeve);
+                const crime = await pickBestCrime(ns, sleeve, i);
                 return await crimeTask(ns, crime, i, sleeve, `cannot afford $200K travel to Volhaven for TRP study`);
             }
         }
@@ -542,11 +636,9 @@ async function pickSleeveTask(ns, playerInfo, playerWorkInfo, i, sleeve, canTrai
             `grinding Daedalus rep to afford The Red Pill`
         ];
     }
-    // If gangs are available and shock is 0, prioritize homicide until we've got the requisite -54K karma.
-    // Placed here (after training, before faction work) so shock==0 sleeves grind karma immediately
-    // rather than being assigned to faction work that doesn't help unlock the gang.
-    if (sleeve.shock === 0 && !playerInGang && !options['disable-gang-homicide-priority'] && (2 in ownedSourceFiles) && ns.heart.break() > -54000)
-        return await crimeTask(ns, 'Homicide', i, sleeve, 'grinding karma to unlock gang (shock=0)');
+    if (needsKarma && !options.crime)
+        return await crimeTask(ns, 'Homicide', i, sleeve, 'grinding karma to unlock gang');
+
     // ── Bladeburner priority (after training, before general faction work) ──────────────
     // Exceptions: Daedalus (already handled above) and city priority factions (below).
     // This ensures sleeves generate BB contracts/operations without waiting for all
@@ -683,9 +775,6 @@ async function pickSleeveTask(ns, playerInfo, playerWorkInfo, i, sleeve, canTrai
         }
     }
 
-    // If there's nothing more productive to do (above) and there's still shock, prioritize recovery
-    if (sleeve.shock > 0)
-        return shockRecoveryTask(sleeve, i, `there appears to be nothing better to do`);
     // In BN8, CrimeMoney=0 — crime earns nothing. Use remaining sleeves for faction rep
     // (especially useful since FavorToDonateToFaction=0 means any faction accepts donations).
     if (isBN8 && playerInfo.factions && playerInfo.factions.length > 0) {
@@ -718,7 +807,7 @@ async function pickSleeveTask(ns, playerInfo, playerWorkInfo, i, sleeve, canTrai
         }
     }
     // Finally, do crime for Karma/money. Pick the best crime based on money/sec (accounting for success chance).
-    const crime = await pickBestCrime(ns, sleeve);
+    const crime = await pickBestCrime(ns, sleeve, i);
     return await crimeTask(ns, crime, i, sleeve, `there appears to be nothing better to do`);
 }
 
@@ -726,7 +815,7 @@ async function pickSleeveTask(ns, playerInfo, playerWorkInfo, i, sleeve, canTrai
  * @param {SleevePerson} sleeve */
 function shockRecoveryTask(sleeve, i, reason) {
     return [`recover from shock`, `ns.sleeve.setToShockRecovery(ns.args[0])`, [i],
-    /*   */ `recovering from shock (${sleeve.shock.toFixed(2)}%) beacause ${reason}...`];
+    /*   */ `recovering from shock (${sleeve.shock.toFixed(2)}%) because ${reason}...`];
 }
 
 /** Returns a map of { factionName → rep } for the given factions, cached for 60s.
@@ -749,7 +838,7 @@ async function getFactionReps(ns, factions) {
  * Crime stats are cached in cachedCrimeStats so we only pay the RAM cost once per crime per session.
  * @param {NS} ns
  * @param {SleevePerson} sleeve */
-async function pickBestCrime(ns, sleeve) {
+async function pickBestCrime(ns, sleeve, sleeveIndex) {
     if (options.crime) return options.crime;
     // Ensure stats are cached for every crime.
     // With SF4: fetch via getCrimeStats (only once per crime per session).
@@ -770,6 +859,10 @@ async function pickBestCrime(ns, sleeve) {
         const moneyPerSec = stats.money * chance / (stats.time / 1000);
         if (moneyPerSec > bestScore) { bestScore = moneyPerSec; bestCrime = name; }
     }
+    const current = task[sleeveIndex]?.match(/^commit (.+)$/)?.[1];
+    const stats = cachedCrimeStats[current];
+    if (stats?.time && bestScore <= 1.1 * stats.money * await calculateCrimeChance(ns, sleeve, current) * 1000 / stats.time)
+        return current;
     return bestCrime;
 }
 
@@ -784,7 +877,6 @@ async function crimeTask(ns, crime, i, sleeve, reason) {
     /*   */ (options.crime || crime == "Homicide" ? '' : // If auto-criming, user may be curious how close we are to switching to homicide
     /*   */     ` (Note: Homicide chance would be ${((await calculateCrimeChance(ns, sleeve, "Homicide")) * 100).toFixed(2)}%)`)];
 }
-
 
 /** Sets a sleeve to its designated task, with some extra error handling logic for working for factions.
  * @param {NS} ns
@@ -811,7 +903,7 @@ async function setSleeveTask(ns, i, designatedTask, command, args) {
         apiReturnedFalse = true; // returned false — work type not supported or invalid
     } catch { }
     // If assigning the task failed...
-    lastRerollTime[i] = 0;
+
     // If working for a faction, it's possible the current work isn't supported, so try the next one.
     if (designatedTask.startsWith('work for faction')) {
         const faction = args[1]; // Hack: Not obvious, but the second argument will be the faction name in this case.
