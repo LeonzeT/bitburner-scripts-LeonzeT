@@ -13,7 +13,9 @@ export function releaseLease(ns,pid) {
     try {if(JSON.parse(ns.read(LEASE))?.pid===pid)ns.write(LEASE,"","w");}catch {}
 }
 export function sensitiveScript(filename) {
-    const name=String(filename||"").split("/").pop();
+    const path=String(filename||"");
+    const name=path.split("/").pop();
+    if(/(?:^|\/)Temp\//i.test(path)&&/singularity.*(?:workForFaction|workForCompany|commitCrime|travelToCity|gymWorkout|universityCourse|installBackdoor|stopAction)/i.test(name))return true;
     return /^(?:casino|work-for-factions|faction-manager|backdoor-all-servers|bladeburner|stanek|ascend|autoinfil|infiltrator|infil-nav|direct-infil|graft(?:ing)?)(?:\.js)?$/i.test(name);
 }
 export function incompatibleController(running,daemonMature) {

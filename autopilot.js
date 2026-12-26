@@ -1,4 +1,4 @@
-import { NMI, PRIORITY_AUGS, AUG_RESERVE, managedMode, chooseAugGoal, chooseRaid, isManagedFactionWorker, inactiveBladeburner, safeBackgroundWork, readAugReserve } from "./Infil/reputation-policy.js";
+import { NMI, PRIORITY_AUGS, AUG_RESERVE, managedMode, chooseAugGoal, extraAugTargets, chooseRaid, isManagedFactionWorker, inactiveBladeburner, safeBackgroundWork, readAugReserve } from "./Infil/reputation-policy.js";
 import { candidates as adaptiveCandidates, chooseAdaptivePlan, estimateMarket, sampleIncome } from './Infil/adaptive-policy.js';
 import { LEASE, TELEMETRY, readLease, releaseLease, incompatibleController } from './Infil/ui-lease.js';
 import { chooseBootstrapTarget, bootstrapAllowed, uiConflict } from './Infil/bootstrap-policy.js';
@@ -32,6 +32,7 @@ const argsSchema = [ // The set of all command line arguments
     ['disable-wait-for-4s', false], // If true, will doesn't wait for the 4S Tix API to be acquired under any circumstantes
     ['disable-rush-gangs', false], // Set to true to disable focusing work-for-faction on Karma until gangs are unlocked
     ['infiltration-mode', 'off'], // off, bootstrap, reputation (targeted augs), adaptive (targeted + post-NMI idle cash)
+    ['infiltration-curated-only', false], // Don't discover extra affordable hacking/faction-rep augmentations
     ['infiltration-priority-augs', PRIORITY_AUGS], // target rep for these joined, currently affordable augmentations after NMI
     ['disable-casino-crimes', false], // Don't start a background crime for casino money.
     ['disable-casino', false], // Set to true to disable running the casino.js script automatically
@@ -291,6 +292,10 @@ export async function main(ns) {
             if (ns.isRunning(seedInfilPid)) return true;
             if (managedMode(options["infiltration-mode"])) {
                 releaseLease(ns,seedInfilPid);
+                // Give the normal AP loop a turn between raids; this also
+                // allows a long priority pursuit's ordinary reset hold to expire.
+                repNextCheck=Math.max(repNextCheck,Date.now()+1000);
+                adaptiveNextCheck=Math.max(adaptiveNextCheck,Date.now()+1000);
                 // Failed/aborted runs must not repeatedly monopolize the UI.
                 // Match telemetry to the exact worker PID, not an earlier raid.
                 let ended=null;
@@ -1534,22 +1539,36 @@ export async function main(ns) {
             'Object.fromEntries(ns.args.map(x=>[x,ns.singularity.'+method+'(x)]))','/Temp/infil-priority-'+method+'.txt',values);
         const owned=await getNsDataThroughFile(ns,'ns.singularity.getOwnedAugmentations(true)','/Temp/infil-priority-owned.txt');
         if(!Array.isArray(owned))return false;
-        const priority=options['infiltration-priority-augs'].filter(x=>typeof x==='string'&&x!==NMI);
+        let priority=options['infiltration-priority-augs'].filter(x=>typeof x==='string'&&x!==NMI);
         const providers=await dict('getAugmentationsFromFaction',player.factions);
-        const names=(installedAugmentations.includes(NMI)?priority:[NMI]).filter(a=>
-            !owned.includes(a)&&Object.values(providers).some(v=>v.includes(a)));
+        const nmiInstalled=installedAugmentations.includes(NMI);
+        const allJoined=Object.values(providers).flat();
+        const discover=nmiInstalled&&!options['infiltration-curated-only'];
+        const names=[...new Set(nmiInstalled?(discover?[...priority,...allJoined]:priority):[NMI])].filter(a=>
+            a!=="NeuroFlux Governor"&&!owned.includes(a)&&allJoined.includes(a));
+        const skip=options['skip-factions'].map(f=>String(f).replaceAll('_',' '));
         let goal=null;
         if(owned.includes(NMI)&&!installedAugmentations.includes(NMI))goal={action:"install",aug:NMI};
         else if(names.length) {
             const prices=await dict('getAugmentationPrice',names), requirements=await dict('getAugmentationRepReq',names),
                 prereqs=await dict('getAugmentationPrereq',names), reps=await dict('getFactionRep',player.factions),
                 workTypes=await dict('getFactionWorkTypes',player.factions);
-            goal=chooseAugGoal({owned,installed:installedAugmentations,providers,priority,prices,requirements,prereqs,reps,
-                workTypes,money:player.money,skip:options['skip-factions'].map(f=>String(f).replaceAll('_',' '))});
+            const context={owned,installed:installedAugmentations,providers,prices,requirements,prereqs,reps,workTypes,money:player.money,skip};
+            goal=chooseAugGoal({...context,priority});
+            if(!goal&&discover){
+                const extras=names.filter(a=>!priority.includes(a)&&prices[a]<=player.money);
+                if(extras.length) {
+                    const stats=await dict('getAugmentationStats',extras);
+                    priority=extraAugTargets({...context,names:extras,stats});
+                    goal=chooseAugGoal({...context,priority});
+                }
+            }
         }
         priorityGoal=goal;
-        if(goal?.aug===NMI && goal.price>0)ns.write(AUG_RESERVE,JSON.stringify({price:goal.price,pid:ns.pid,until:now+120000}),"w");
-        else ns.write(AUG_RESERVE,"","w");
+        if(goal?.aug===NMI && goal.price>0){
+            ns.write(AUG_RESERVE,JSON.stringify({price:goal.price,pid:ns.pid,until:now+120000}),"w");
+            if(Number(ns.read("reserve.txt")||0)<goal.price)ns.write("reserve.txt",goal.price,"w");
+        } else ns.write(AUG_RESERVE,"","w");
         if(!goal){priorityHoldUntil=0;return false;}
         if(goal.action==="install") {
             if(await shouldDelayInstall(ns,player,{}))return false;
@@ -1561,6 +1580,17 @@ export async function main(ns) {
             if(findScriptHelper('ascend',running))return true;
             const pid=launchScriptHelper(ns,'ascend.js',['--install-augmentations',true,'--on-reset-script',ns.getScriptName()]);
             if(pid){log(ns,'INFO: NMI queued; installing immediately with normal ascend workflow.',true);return true;}
+            return false;
+        }
+        if(goal.action==="buy") {
+            if(await shouldDelayInstall(ns,player,{}))return false;
+            // Directly buy the critical aug before cheaper augs inflate its price.
+            const bought=await getNsDataThroughFile(ns,'ns.singularity.purchaseAugmentation(ns.args[0],ns.args[1])',
+                '/Temp/infil-priority-purchase.txt',[goal.faction,NMI]);
+            if(bought){
+                log(ns,'SUCCESS: Purchased '+NMI+' from '+goal.faction+'. Installing on next pass.',true);
+                priorityHoldUntil=Date.now()+120000;repNextCheck=0;return true;
+            }
             return false;
         }
         if(reservedPurchase || installCountdown>Date.now())return false;
@@ -1578,17 +1608,6 @@ export async function main(ns) {
         const key=w=>w?JSON.stringify([w.type,w.factionName,w.companyName,w.crimeType]):null;
         const currentManaged=!!worker || (managedWorkKey!==null && key(work)===managedWorkKey);
         if(!safeBackgroundWork(work,currentManaged,installedAugmentations.includes(NMI)))return false;
-        if(goal.action==="buy") {
-            if(await shouldDelayInstall(ns,player,{}))return false;
-            // Directly buy the critical aug before cheaper augs inflate its price.
-            const bought=await getNsDataThroughFile(ns,'ns.singularity.purchaseAugmentation(ns.args[0],ns.args[1])',
-                '/Temp/infil-priority-purchase.txt',[goal.faction,NMI]);
-            if(bought){
-                log(ns,'SUCCESS: Purchased '+NMI+' from '+goal.faction+'. Installing on next pass.',true);
-                priorityHoldUntil=Date.now()+120000;repNextCheck=0;return true;
-            }
-            return false;
-        }
         let telemetry=null;
         try{telemetry=JSON.parse(ns.read(TELEMETRY));}catch{}
         const market=estimateMarket(telemetry,now,resetInfo.lastAugReset);

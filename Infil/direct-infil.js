@@ -299,9 +299,9 @@ export async function main(ns) {
         (f.bootstrap && (!f.company || !["money","rep"].includes(f.reward) || !f.start || f.runs !== 1 ||
             (f.reward==="money"&&(!Number.isFinite(f["min-cash"]) || f["min-cash"] <= 0)) ||
             (f.reward==="rep"&&(!Number.isFinite(f["min-rep"])||f["min-rep"]<=0)) || !Number.isFinite(f["min-demand"]) || f["min-demand"]<0 || f["min-demand"]>1))) {
-        ns.tprint("Usage: run Infil/direct-infil.js [--start] [--reward manual|money] [--company NAME --runs N] [--delay 15] [--wait 180] [--bootstrap --min-cash N --min-demand FRACTION]");
+        ns.tprint("Usage: run Infil/direct-infil.js [--start] [--reward manual|money|rep] [--company NAME --runs N] [--delay 15] [--wait 180] [--bootstrap --min-cash N --min-demand FRACTION]");
         ns.tprint("Visit the company and click Infiltrate Company first, or specify an exact company in your current city.");
-        ns.tprint("Multiple runs require --company, --start, and --reward money.");
+        ns.tprint("Multiple runs require --company, --start, and --reward money. Rep mode is a single managed run: --bootstrap --priority --faction NAME --min-rep N.");
         return;
     }
     let win, doc;

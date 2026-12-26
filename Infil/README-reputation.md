@@ -28,11 +28,15 @@ automated reputation scheduling; the original seed mode works without SF4.
   subject to existing reset protections (grafting, Daedalus, near-4S, BN10 etc).
   Do not simply queue it indefinitely. Other eligible priorities are rep-only
   and feed the normal purchase/install planner.
-- Default extra targets: CashRoot Starter Kit, BitWire, Synaptic Enhancement
+- Default explicit targets: The Red Pill, CashRoot Starter Kit, Neuregen, BitWire, Synaptic Enhancement
   Implant, Neurotrainer I, Neural-Retention Enhancement, Cranial Signal
   Processors - Gen I, DataJack. Only target joined providers with all prerequisites
   and present affordability. Set `--infiltration-priority-augs` to configure the
-  list; owned and already-rep-qualified targets are skipped.
+  list; owned and already-rep-qualified targets are skipped. Once these have
+  no useful reachable goal, discover other presently affordable hacking or
+  faction-rep stat augmentations from joined providers and prioritize smallest
+  remaining rep requirement. NeuroFlux is excluded. Use `--infiltration-curated-only`
+  to disable automatic extra discovery.
 - General adaptive cash raids are disabled until NMI is actually installed.
   Tagged faction management is briefly paused, while existing faction/crime/
   company work continues in the background. Hacking, HWGW, stock trading and
@@ -60,3 +64,17 @@ Controller paths are tested with mock Singularity APIs, including an
 anonymized BN2-like snapshot and exact simulated voucher redemption. Game
 model tests exercise eight official 3.0.2 game classes (6400 trials). These
 are not a complete live SF4 installation/ascension test.
+
+## Live worker smoke test
+The published worker (1cc5e0d) completed two NetLink Technologies raids in the
+disposable official v3.0.2 browser game, with all 12 floors successful and
+HP unchanged at 10/10. Aevum reputation increased from 0.042 to approximately
+1,151 and then 2,285. Money remained unchanged; the second run kept the
+existing Aevum hacking-contract work and skill gains active. The actual
+dropdown selection, reward trade and subsequent same-faction redemption
+were verified. The current user's own save was not imported or modified.
+The live browser lacks SF4; the full automatic purchase/ascend path therefore
+remains integration-tested with mocked game APIs, not yet live verified.
+The repository-wide module check links all 128 scripts; its unrelated
+corporation fixture still fails because its mocked `ns.args` is undefined
+(the same failure exists at the prior baseline).

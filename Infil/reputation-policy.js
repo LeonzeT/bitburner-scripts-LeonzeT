@@ -2,7 +2,7 @@
 import { CITY } from "./bootstrap-policy.js";
 import { candidates, chooseAdaptivePlan } from "./adaptive-policy.js";
 export const NMI = "Neuroreceptor Management Implant";
-export const PRIORITY_AUGS = ["CashRoot Starter Kit","BitWire","Synaptic Enhancement Implant",
+export const PRIORITY_AUGS = ["The Red Pill","CashRoot Starter Kit","Neuregen","BitWire","Synaptic Enhancement Implant",
     "Neurotrainer I","Neural-Retention Enhancement","Cranial Signal Processors - Gen I","DataJack"];
 export const AUG_RESERVE = "/Temp/infiltration-aug-reserve.txt";
 export const managedMode = mode => mode === "reputation" || mode === "adaptive";
@@ -34,6 +34,20 @@ export function chooseAugGoal({owned,installed,providers,priority,prices,require
     }
     return null;
 }
+// Expand curated goals with useful, currently affordable hacking/faction-rep
+// upgrades. NeuroFlux is intentionally excluded because it never ends.
+export function extraAugTargets({names,stats,prices,requirements,prereqs,providers,reps,workTypes,money,owned,skip=[]}){
+    return names.filter(a=>a!=="NeuroFlux Governor"&&!owned.includes(a)&&prices[a]<=money&&
+        Number.isFinite(prices[a])&&Number.isFinite(requirements[a])&&
+        Array.isArray(prereqs[a])&&prereqs[a].every(p=>owned.includes(p))&&
+        Object.entries(stats[a]||{}).some(([k,v])=>Number(v)>1&&(/^(hacking|faction_rep)/.test(k))))
+        .map(a=>{
+            const valid=Object.keys(providers).filter(f=>!skip.includes(f)&&providers[f]?.includes(a)&&
+                Number.isFinite(reps[f])&&(workTypes[f]?.length||reps[f]>=requirements[a]));
+            const gap=valid.length?Math.max(0,requirements[a]-Math.max(...valid.map(f=>reps[f]))):Infinity;
+            return {a,gap};
+        }).filter(x=>x.gap>0&&Number.isFinite(x.gap)).sort((a,b)=>a.gap-b.gap||prices[a.a]-prices[b.a]).map(x=>x.a);
+}
 export function chooseRaid({player,goal,marketFloors,repMultiplier,moneyMultiplier}) {
     if(!goal||!["rep","money"].includes(goal.action))return null;
     const mode=goal.action==="rep"?"rep":"money";
@@ -57,7 +71,7 @@ export function isManagedFactionWorker(p) {
         (p.args||[]).includes("--infiltration-managed");
 }
 export function inactiveBladeburner(p, inDivision, skills) {
-    return /(?:^|\/)bladeburner\.js$/i.test(p.filename)&&!inDivision&&
+    return /(?:^|\/)bladeburner\.js$/i.test(p.filename)&&!(p.args||[]).length&&!inDivision&&
         ["strength","defense","dexterity","agility"].some(k=>skills?.[k]<100);
 }
 export function safeBackgroundWork(work,ownedWorker,installedNmi) {

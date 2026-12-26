@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { NMI,PRIORITY_AUGS,AUG_RESERVE,managedMode,readAugReserve,chooseAugGoal,chooseRaid,isManagedFactionWorker,inactiveBladeburner,safeBackgroundWork } from "../Infil/reputation-policy.js";
+import { NMI,PRIORITY_AUGS,AUG_RESERVE,managedMode,readAugReserve,chooseAugGoal,extraAugTargets,chooseRaid,isManagedFactionWorker,inactiveBladeburner,safeBackgroundWork } from "../Infil/reputation-policy.js";
 import { estimateMarket } from "../Infil/adaptive-policy.js";
 import { LEASE,TELEMETRY,readLease,releaseLease,incompatibleController } from "../Infil/ui-lease.js";
 import { previewRep,runSession } from "../Infil/direct-infil.js";
@@ -19,6 +19,8 @@ assert.equal(chooseAugGoal({...base,reps:{...base.reps,"Tian Di Hui":75000},mone
 assert.equal(chooseAugGoal({...base,owned:[NMI]}).action,"install");
 assert.equal(chooseAugGoal({...base,owned:[NMI],installed:[NMI]}).aug,"BitWire");
 assert.equal(chooseAugGoal({...base,owned:[NMI],installed:[NMI],money:1}),null);
+assert.deepEqual(extraAugTargets({...base,names:["BitWire"],stats:{BitWire:{hacking:1.05}}}),["BitWire"]);
+assert.deepEqual(extraAugTargets({...base,names:["BitWire"],stats:{BitWire:{crime_success:1.05}}}),[]);
 assert.equal(chooseAugGoal({...base,skip:["Tian Di Hui"]}),null);
 assert.equal(chooseAugGoal({...base,prereqs:{[NMI]:["Prereq"]}}),null);
 assert.equal(chooseRaid({player,goal,marketFloors:Infinity,repMultiplier:1,moneyMultiplier:1}),null);
@@ -38,11 +40,11 @@ function fixture({work={type:"CRIME",crimeType:"Homicide"},factionRep=1874,owned
     const ns={pid:1,read:k=>disk.get(k)||"",write:(k,v)=>disk.set(k,v),sleep:async n=>{now+=n;},getServerMaxRam:()=>1024,isRunning:n=>n===1||n===8&&alive||processes.some(p=>p.pid===n),getScriptName:()=>"autopilot.js"};
     const singularity={getOwnedAugmentations:()=>owned,getAugmentationsFromFaction:f=>base.providers[f],
         getAugmentationPrice:a=>base.prices[a],getAugmentationRepReq:a=>base.requirements[a],
-        getAugmentationPrereq:a=>base.prereqs[a],getFactionRep:f=>f==="Tian Di Hui"?factionRep:base.reps[f],
+        getAugmentationPrereq:a=>base.prereqs[a],getAugmentationStats:a=>({hacking:1.05}),getFactionRep:f=>f==="Tian Di Hui"?factionRep:base.reps[f],
         getFactionWorkTypes:f=>base.workTypes[f],getCurrentWork:()=>work,purchaseAugmentation:(f,a)=>{
             actions.push(["purchase",f,a]);if(factionRep>=75000&&money>=550e6){owned.push(a);return true;}return false;},
         travelToCity:city=>{actions.push(["travel",city]);if(travel)p.city=city;return travel}};
-    const ctx={ns,player:p,NMI,chooseAugGoal,chooseRaid,estimateMarket,safeBackgroundWork,isManagedFactionWorker,inactiveBladeburner,
+    const ctx={ns,player:p,NMI,chooseAugGoal,extraAugTargets,chooseRaid,estimateMarket,safeBackgroundWork,isManagedFactionWorker,inactiveBladeburner,
         AUG_RESERVE,LEASE,TELEMETRY,readLease,releaseLease,incompatibleController,Date:{now:()=>now},managedMode,
         options:{"infiltration-mode":mode,"infiltration-priority-augs":PRIORITY_AUGS,"skip-factions":[]},
         ranCasino:true,resetInfo:{currentNode:node,lastAugReset:0},unlockedSFs:{4:3,7:1},reservingMoneyForDaedalus:false,
