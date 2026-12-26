@@ -446,7 +446,7 @@ async function updateForecast(ns, allStocks, has4s) {
     // Write out a file of stock probabilities so that other scripts can make use of this (e.g. hack orchestrator can manipulate the stock market)
     await ns.write('/Temp/stock-probabilities.txt', JSON.stringify(Object.fromEntries(
         allStocks.map(stk => [stk.sym, { prob: stk.prob, sharesLong: stk.sharesLong, sharesShort: stk.sharesShort,
-            price: stk.price, vol: stk.vol, asOf: Date.now(), mock,
+            price: stk.price, vol: stk.vol, has4s, asOf: Date.now(), mock,
             liquidating: !!(options.l || options.liquidate) }]))), "w");
 	
 	// Write a lightweight flag so hwgw-batcher.js can skip stock manipulation

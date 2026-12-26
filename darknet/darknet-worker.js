@@ -29,7 +29,9 @@ export async function main(ns) {
     for (const file of ns.ls(myHost, ".cache")) {
         try {
             const r = ns.dnet.openCache(file, true);
-            report({ t: "cache", host: myHost, file, result: r.message, karma: r.karmaLoss });
+            if (r.success) report({ t: "cache", host: myHost, file, result: r.message,
+                karma: r.karmaLoss, cash: r.money || 0, wse: r.wseAccount, tix: r.tixApiAccess,
+                fourS: r.fourSigmaData, program: r.programName, augmentation: r.augmentationName });
         } catch { }
     }
     // Read clue files
@@ -50,7 +52,7 @@ export async function main(ns) {
     const neighbours = ns.dnet.probe();
     report({ t: "probe", host: myHost, depth, neighbours });
 
-    if (depth >= maxDepth) return;
+    if (depth >= maxDepth) { report({t: 'spare', host: myHost}); return; }
 
     let knownPasswords = {};
     try {
@@ -61,9 +63,20 @@ export async function main(ns) {
     const myScript   = 'darknet/darknet-worker.js';
     const reallocScript = 'darknet/darknet-realloc.js';
     const workerRam  = ns.getScriptRam(myScript, "home");
-    // 1 GB static + ~1.75 GB base = ~2.75 GB minimum per thread
-    const reallocRam = ns.fileExists(reallocScript, "home")
-        ? ns.getScriptRam(reallocScript, "home") : 2.75;
+    const reallocRam = ns.getScriptRam(reallocScript, "home");
+    const jobs = [];
+    function recover() {
+        // An existing job can yield to newly discovered smaller RAM blocks.
+        ns.write('/Temp/dnet-ram-queue.txt', JSON.stringify({ at: Date.now(), hosts: jobs }), 'w');
+        if (!(reallocRam > 0) || ns.isRunning(reallocScript, myHost, "--queue")) return;
+        const free = ns.getServerMaxRam(myHost) - ns.getServerUsedRam(myHost);
+        const threads = recoveryThreads(free, reallocRam);
+        if (!threads || !ns.scp(reallocScript, myHost, "home")) return;
+        const target = jobs[0];
+        const blocked = ns.dnet.getBlockedRam(target);
+        if (ns.exec(reallocScript, myHost, threads, "--queue"))
+            report({ t: "realloc_start", host: myHost, target, blocked: blocked.toFixed(1), threads });
+    }
 
     for (const host of neighbours) {
         if (!ns.dnet.isDarknetServer(host)) continue;
@@ -76,25 +89,7 @@ export async function main(ns) {
                 ns.dnet.connectToSession(host, knownPasswords[host]);
             }
 
-            // If the server has blocked RAM, try to liberate it before exec-ing a worker.
-            // We run darknet-realloc.js with as many threads as the current host can spare
-            // so each call clears more per iteration (clearance scales linearly with threads).
-            // Only start a realloc if one isn't already running — it runs to completion.
-            const blocked = ns.dnet.getBlockedRam(host);
-            if (blocked > 0 && !ns.isRunning(reallocScript, myHost)) {
-                const myFree    = ns.getServerMaxRam(myHost) - ns.getServerUsedRam(myHost);
-                const threads   = Math.max(1, Math.floor(myFree / reallocRam));
-                if (!ns.fileExists(reallocScript, myHost)) ns.scp(reallocScript, myHost, "home");
-                const pid = ns.exec(reallocScript, myHost, threads, host, 50);
-                if (pid > 0)
-                    report({ t: "realloc_start", host: myHost, target: host,
-                             blocked: blocked.toFixed(1), threads });
-            }
-
-            // Only exec the worker once blocked RAM is fully cleared.
-            // If it's still blocked, the realloc script is running — skip for now.
-            const stillBlocked = ns.dnet.getBlockedRam(host);
-            if (stillBlocked > 0) continue;
+            if (ns.dnet.getBlockedRam(host) > 0) jobs.push(host);
 
             if (!ns.isRunning(myScript, host)) {
                 const free = ns.getServerMaxRam(host) - ns.getServerUsedRam(host);
@@ -113,17 +108,8 @@ export async function main(ns) {
             report({ t: "cracked", host, password: result.password, depth: depth + 1 });
             // Start realloc immediately on the newly cracked server if it has blocked RAM.
             // We're on myHost, which is directly connected to host (we just cracked it).
-            const blocked = ns.dnet.getBlockedRam(host);
-            if (blocked > 0 && !ns.isRunning(reallocScript, myHost)) {
-                const myFree  = ns.getServerMaxRam(myHost) - ns.getServerUsedRam(myHost);
-                const threads = Math.max(1, Math.floor(myFree / reallocRam));
-                if (!ns.fileExists(reallocScript, myHost)) ns.scp(reallocScript, myHost, "home");
-                ns.exec(reallocScript, myHost, threads, host, 50);
-                report({ t: "realloc_start", host: myHost, target: host,
-                         blocked: blocked.toFixed(1), threads });
-                // Don't exec the worker yet — it will be exec'd once realloc finishes
-                // and the crawler re-execs this worker on the next mutation cycle.
-            } else {
+            if (ns.dnet.getBlockedRam(host) > 0) jobs.push(host);
+            {
                 const free = ns.getServerMaxRam(host) - ns.getServerUsedRam(host);
                 if (free >= workerRam) {
                     if (!ns.fileExists(myScript, host)) ns.scp(myScript, host, "home");
@@ -136,6 +122,12 @@ export async function main(ns) {
             report({ t: "failed", host, model: authDetails.modelId });
         }
     }
+    if (jobs.length) recover();
+    report({t: 'spare', host: myHost});
+}
+
+export function recoveryThreads(free, cost) {
+    return cost > 0 && free >= cost ? Math.floor(free / cost) : 0;
 }
 
 // ── SOLVER ────────────────────────────────────────────────────────────────────
