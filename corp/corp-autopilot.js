@@ -24,6 +24,7 @@ export async function main(ns) {
         ["debug",     false],
         ["disable-material-pricing",false],
         ["late-scale",false],
+        ["early-scale",false],
         ["growth-mode",false],
     ]);
 
@@ -36,6 +37,7 @@ export async function main(ns) {
     const incomeMode = !!flags["income-mode"];
     const growthMode = !!flags["growth-mode"];
     const lateScale = !!flags["late-scale"];
+    const earlyScale = !!flags["early-scale"];
 
     const SNAPSHOT_FILE = "/Temp/dashboard-corp.txt";
     const UPDATE_MS     = 5000;
@@ -800,9 +802,14 @@ export async function main(ns) {
     }
 
     function lateScaleActive(corp) {
-        return lateScale && isPublic(corp) && operatingProfit(corp)>0 &&
-            hasUnlock("Shady Accounting") && hasUnlock("Government Partnership") &&
-            Number(corp.revenue)>=1e12;
+        if(!lateScale||!isPublic(corp)||!(operatingProfit(corp)>0))return false;
+        const standard=hasUnlock("Shady Accounting")&&hasUnlock("Government Partnership")&&Number(corp.revenue)>=1e12;
+        // Separate experimental early gate: ample capital, profitable sales, and
+        // a completed-cycle full-throughput TA2 observation. Below the cash floor
+        // stop additional early expansion without reversing already-built offices.
+        const early=earlyScale&&(corp.funds??0)>=1e12&&(corp.revenue??0)>=1e9&&
+            operatingProfit(corp)>=(corp.revenue??0)*.35&&!!state.ta2Observation;
+        return standard||early;
     }
     function getDynamicSpendCandidates(corp) {
         if (!useDynamicOptimizer(corp)) return [];
