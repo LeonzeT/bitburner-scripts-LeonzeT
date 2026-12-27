@@ -1,3 +1,4 @@
+import { handoff } from "/corp/lifecycle.js";
 import { readProfile, privateLimit, target as offerGoal, accept as confirmOffer } from '/corp/economics.js';
 /**
 * corp/corp-round3.js   Corporation bootstrapper
@@ -769,15 +770,12 @@ export async function main(ns) {
     const teaCooldownByOffice = {};
     const partyCooldownByOffice = {};
     //  Lock
-    const { readLock, lockValid, acquireLock, readPhase, writePhase, readDoneFlag, corpIsPublic, hasRes } = makeCorpHelpers(ns, c, { lockFile: C.SETUP_LOCK, phaseFile: C.SETUP_PHASE_FILE, doneFlagFile: C.SETUP_DONE_FLAG });
+    const { readLock, lockValid, acquireLock, releaseLock, readPhase, writePhase, readDoneFlag, corpIsPublic, hasRes } = makeCorpHelpers(ns, c, { lockFile: C.SETUP_LOCK, phaseFile: C.SETUP_PHASE_FILE, doneFlagFile: C.SETUP_DONE_FLAG });
     if (!acquireLock()) {
         log(ns, 'corp-setup is already running.', true, 'warning');
         return;
     }
-    ns.atExit(() => { try {
-        ns.rm(C.SETUP_LOCK, 'home');
-    }
-    catch { } });
+    ns.atExit(() => { try { releaseLock(); } catch { } });
     function isPilotRunning() {
         const pilot = resolvePath('corp-autopilot', 'corp-autopilot.js');
         try {
@@ -958,7 +956,7 @@ export async function main(ns) {
         ns.write(C.SETUP_DONE_FLAG, 'true', 'w');
         const pilot = resolvePath('corp-autopilot', 'corp-autopilot.js');
         if (!ns.ps('home').some(p => p.filename === pilot))
-            ns.run(pilot, 1, ...(useIncomeMode() ? ['--income-mode'] : []));
+            handoff(ns,pilot,useIncomeMode() ? ['--income-mode'] : []);
         return;
     }
     if (!c.hasCorporation() && phase !== 0) {
@@ -972,11 +970,7 @@ export async function main(ns) {
     }
     if (phase <= 4) {
         log(ns, `INFO: Reconciled to phase ${phase}; /corp/corp-round3.js handles phases 5-9 only, so control is returning to /corp/corp-setup.js.`, true, 'info');
-        const pid = ns.run(resolvePath('corp-setup', 'corp-setup.js'), 1, ...ns.args);
-        if (pid === 0) {
-            log(ns, 'ERROR: Failed to launch /corp/corp-setup.js during corporation handoff.', true, 'warning');
-            ns.tprint('ERROR: Failed to launch /corp/corp-setup.js during corporation handoff.');
-        }
+        handoff(ns,resolvePath('corp-setup','corp-setup.js'),ns.args);
         return;
     }
     if (phase >= 3) {
@@ -4027,11 +4021,5 @@ export async function main(ns) {
     log(ns, '------------------------------------------------------------', true);
     const PILOT = resolvePath('corp-autopilot', 'corp-autopilot.js');
     const pilotArgs = useIncomeMode() ? ['--income-mode'] : [];
-    try {
-        if (!ns.ps('home').some(p => p.filename === PILOT))
-            ns.run(PILOT, 1, ...pilotArgs);
-    }
-    catch {
-        ns.run(PILOT, 1, ...pilotArgs);
-    }
+    handoff(ns,PILOT,pilotArgs);
 }

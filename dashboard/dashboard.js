@@ -1318,7 +1318,7 @@ export async function main(ns) {
                 funds, revenue, expenses, profit,
                 public: isPublic, ownershipPct, ownedShares, issuedShares, totalShares,
                 sharePrice, dividendRate, fundingRound, offerFunds,
-                setupDone, setupPhase, corpLauncherRunning, corpSetupRunning, corpAutopilotRunning,
+                setupDone, setupPhase, corpLauncherRunning, corpSetupRunning, corpAutopilotRunning, corpStageWorkers,
                 divisions, upgrades, economicMode, agriRpReady, exportsSetUp, corpSnapshotFresh } = data;
 
         if (!corpLoaded) return h('div', { className:'nd-empty' }, 'Loading...');
@@ -1331,6 +1331,7 @@ export async function main(ns) {
             h('span', { className:'nd-lbl', style:{ minWidth:72 } }, 'Scripts'),
             h(Pill, { label:'corp.js' + (corpLauncherRunning ? ' on' : ' off'), on:corpLauncherRunning }),
             h(Pill, { label:'setup' + (corpSetupRunning ? ' on' : ' off'), on:corpSetupRunning }),
+            ...(corpStageWorkers??[]).map(w=>h(Pill,{label:w.file.split('/').pop().replace('.js','')+' #'+w.pid,on:true})),
             h(Pill, { label:'autopilot' + (corpAutopilotRunning ? ' on' : ' off'), on:corpAutopilotRunning }),
             corpSnapshotFresh != null && h(Pill, {
                 label:'snapshot ' + (corpSnapshotFresh ? 'fresh' : 'stale'),

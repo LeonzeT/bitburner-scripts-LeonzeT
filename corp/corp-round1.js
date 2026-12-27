@@ -1,3 +1,4 @@
+import { workerLease, handoff } from "/corp/lifecycle.js";
 import { readProfile, privateLimit, target as offerGoal, accept as confirmOffer } from '/corp/economics.js';
 /**
 * Corporation round-1 bootstrap.
@@ -44,6 +45,17 @@ export async function main(ns) {
     ns.ui.openTail();
     ns.tprint(`INFO: Round1 startup - args=${JSON.stringify(ns.args)}`);
     const c = ns.corporation;
+    const WORKER_LOCK = '/Temp/corp-round1.lock.txt';
+    const {readLock, acquireLock, releaseLock} = workerLease(ns, WORKER_LOCK);
+    if (!acquireLock()) {
+        const heldBy = readLock();
+        log(ns, `WARNING: Duplicate worker lock detected for ${ns.getScriptName()} - ${JSON.stringify(heldBy)}`, true, 'warning');
+        ns.tprint(`WARNING: Round1 duplicate lock - ${JSON.stringify(heldBy)}`);
+        return;
+    }
+    ns.tprint(`INFO: Round1 lock acquired - pid=${ns.pid}`);
+    ns.atExit(() => { try { releaseLock(); } catch { } });
+
     const policy = readProfile(ns);
     let bn3HighBudgetRound2Locked = false;
     let bn3HighBudgetRound2StartFunds = 0;
@@ -54,16 +66,7 @@ export async function main(ns) {
     // Usage: run corp/corp-setup.js --debug
     // Prints a full corp snapshot every cycle to the tail window.
     const CORP_DEBUG = ns.args.includes('--debug');
-    function tryOrWarn(fn, label) {
-        try {
-            return fn();
-        }
-        catch (e) {
-            if (CORP_DEBUG)
-                log(ns, `[CORP WARN] ${label}: ${e?.message ?? e}`);
-            return undefined;
-        }
-    }
+
     let _dbgCycle = 0;
     function printCorpDebugDump() {
         if (!CORP_DEBUG)
@@ -312,21 +315,7 @@ export async function main(ns) {
     function useBn3Round2() {
         return opts['bn3-round2'] || opts['legacy-round2'];
     }
-    function useBn3Round2RealEstatePush() {
-        return useBn3Round2() && opts['bn3-re-push'];
-    }
-    function useBn3Round2Dummy() {
-        return useBn3Round2() && opts['bn3-dummy-round2'];
-    }
-    function useBn3PostfillSales() {
-        return useBn3Round2() && (opts['bn3-postfill-sales'] || useBn3ExpandedTobaccoRound2());
-    }
-    function useBn3Round2SalesBots() {
-        return useBn3Round2() && opts['bn3-salesbots'];
-    }
-    function useBn3PostfillStorage() {
-        return useBn3Round2() && opts['bn3-postfill-storage'];
-    }
+
     function useBn3HeadroomFill() {
         return useBn3Round2() && opts['bn3-headroom-fill'];
     }
@@ -368,32 +357,15 @@ export async function main(ns) {
             return false;
         return !useBn3HighBudgetRound2();
     }
-    function useBn3ExpandedTobaccoRound2() {
-        return useBn3LeanTobRound2() || useBn3HighBudgetRound2();
-    }
-    function useAggressiveRound2Targets() {
-        return opts['aggressive-round2'] || useBn3HighBudgetRound2();
-    }
-    function useBn3LeanTobSupport() {
-        return useBn3LeanTobRound2();
-    }
-    function useBn3LeanTobHQPush() {
-        return useBn3LeanTobRound2();
-    }
+
     function useBn3Hard5tGoal() {
         return useBn3Round2() && opts['bn3-hard-5t-goal'];
     }
-    function useBn3SoftAccept() {
-        if (useBn3Hard5tGoal())
-            return false;
-        return opts['bn3-soft-accept'] || useBn3LeanTobRound2();
-    }
+
     function useIncomeMode() {
         return opts['income-mode'];
     }
-    function useRound4Path() {
-        return opts['round4'];
-    }
+
     function useRound1Route() {
         return true;
     }
@@ -457,42 +429,7 @@ export async function main(ns) {
     function getRound1FreezeRatio() {
         return C.ROUND1_ROUTE_FREEZE_RATIO;
     }
-    function estimateSmartStorageSeriesCost(targetLevel) {
-        try {
-            let level = Number(c.getUpgradeLevel('Smart Storage') ?? 0);
-            let cost = Number(c.getUpgradeLevelCost('Smart Storage') ?? 0);
-            if (!Number.isFinite(level) || !Number.isFinite(cost) || cost < 0)
-                return 0;
-            let total = 0;
-            while (level < targetLevel) {
-                total += cost;
-                cost *= C.ROUND1_SMART_STORAGE_COST_MULT;
-                level++;
-            }
-            return total;
-        }
-        catch {
-            return 0;
-        }
-    }
-    function estimateAdvertSeriesCost(div, targetCount) {
-        try {
-            let count = Number(c.getHireAdVertCount(div) ?? 0);
-            let cost = Number(c.getHireAdVertCost(div) ?? 0);
-            if (!Number.isFinite(count) || !Number.isFinite(cost) || cost < 0)
-                return 0;
-            let total = 0;
-            while (count < targetCount) {
-                total += cost;
-                cost *= C.ROUND1_ADVERT_COST_MULT;
-                count++;
-            }
-            return total;
-        }
-        catch {
-            return 0;
-        }
-    }
+
     function getExperimentalRound1PrepCashReserve() {
         if (!useRound1Route())
             return 0;
@@ -544,54 +481,7 @@ export async function main(ns) {
             return { funds: 0, revenue: 0, expenses: 0, profit: 0, margin: 0 };
         }
     }
-    function getBn3HighBudgetTrueProfit() {
-        // Returns a "true" operational profit that strips out the temporary revenue
-        // from liquidating Round-1 boost materials (Real Estate, AI Cores).
-        // During buildout-zero, those sales inflate the apparent profit figure;
-        // using it raw causes over-staffing before the corp can self-sustain.
-        const finance = getRound2FinanceSnapshot();
-        if (!isBn3HighBudgetBuildoutMode())
-            return finance.profit;
-        // Once products exist, trust the revenue boost mats exhausted or
-        // product revenue now dominates the income picture.
-        if (getTobaccoProductStats().finishedProducts > 0)
-            return finance.profit;
-        // Check if any Agri city still holds Real Estate (the primary boost mat).
-        try {
-            for (const city of C.CITIES) {
-                if (!hasDiv(C.DIV_AGRI) || !c.hasWarehouse(C.DIV_AGRI, city))
-                    continue;
-                if (Number(c.getMaterial(C.DIV_AGRI, city, 'Real Estate').stored ?? 0) > 0) {
-                    // Still liquidating: cap at a conservative multiple of expenses
-                    // so scaling decisions are based on base operational capacity.
-                    return Math.min(finance.profit, finance.expenses * C.ROUND2_BN3_HIGH_BUDGET_BOOST_MAT_SAFETY_MULT);
-                }
-            }
-        }
-        catch { }
-        return finance.profit; // boost mats exhausted, profit is genuine
-    }
-    function getBn3HighBudgetQualifyingOfficeCount() {
-        // Count offices at >= 9 employees across all divisions.
-        // Used to estimate total ongoing morale maintenance cost (tea + party)
-        // when deciding whether the corp can afford pushing another city to 9+.
-        let count = 0;
-        for (const div of [C.DIV_AGRI, C.DIV_TOBACCO, C.DIV_CHEM]) {
-            if (!hasDiv(div))
-                continue;
-            try {
-                for (const city of C.CITIES) {
-                    try {
-                        if (c.getOffice(div, city).numEmployees >= 9)
-                            count++;
-                    }
-                    catch { }
-                }
-            }
-            catch { }
-        }
-        return count;
-    }
+
     function getEffectiveBn3BestOffer(bestOffer = 0) {
         return Math.max(0, Number(bestOffer ?? 0), Number(latestMeaningfulRound2Offer ?? 0), Number(latestRound2Offer ?? 0));
     }
@@ -606,68 +496,7 @@ export async function main(ns) {
             finance.profit >= C.ROUND2_BN3_HIGH_BUDGET_BUILDOUT_MIN_PROFIT &&
             finance.margin >= C.ROUND2_BN3_HIGH_BUDGET_BUILDOUT_MIN_MARGIN;
     }
-    function getBn3HighBudgetBootstrapActionLimit(bestOffer = 0) {
-        if (!useBn3HighBudgetRound2())
-            return 32;
-        const offer = getEffectiveBn3BestOffer(bestOffer);
-        const finance = getRound2FinanceSnapshot();
-        if (!isBn3HighBudgetPostfillUnlocked()) {
-            return finance.funds >= C.ROUND2_BN3_HIGH_BUDGET_BUILDOUT_MIN_FUNDS
-                ? C.ROUND2_BN3_HIGH_BUDGET_BOOTSTRAP_ACTIONS_STABLE
-                : C.ROUND2_BN3_HIGH_BUDGET_BOOTSTRAP_ACTIONS_WEAK;
-        }
-        if (!isBn3HighBudgetBuildoutMode()) {
-            return finance.funds >= C.ROUND2_BN3_HIGH_BUDGET_BUILDOUT_MIN_FUNDS || offer >= C.ROUND2_BN3_HIGH_BUDGET_BUILDOUT_HEALTHY_OFFER
-                ? C.ROUND2_BN3_HIGH_BUDGET_BOOTSTRAP_ACTIONS_STABLE
-                : C.ROUND2_BN3_HIGH_BUDGET_BOOTSTRAP_ACTIONS_WEAK;
-        }
-        if (offer >= 1e12 ||
-            (finance.funds >= 20e9 && finance.profit >= 25e6 && finance.margin >= 0.40)) {
-            return C.ROUND2_BN3_HIGH_BUDGET_BOOTSTRAP_ACTIONS_HEALTHY;
-        }
-        return isBn3HighBudgetBuildoutHealthy(offer)
-            ? C.ROUND2_BN3_HIGH_BUDGET_BOOTSTRAP_ACTIONS_STABLE
-            : C.ROUND2_BN3_HIGH_BUDGET_BOOTSTRAP_ACTIONS_WEAK;
-    }
-    function isBn3HighBudgetProductCycleReady(bestOffer = 0, stagnantChecks = 0) {
-        if (!useBn3HighBudgetRound2() || !hasDiv(C.DIV_TOBACCO))
-            return true;
-        if (!isBn3HighBudgetPostfillUnlocked())
-            return true;
-        const { finishedProducts } = getTobaccoProductStats();
-        if (finishedProducts <= 0)
-            return true;
-        if (isBn3HighBudgetLateSpikeReady())
-            return true;
-        const offer = getEffectiveBn3BestOffer(bestOffer);
-        const finance = getRound2FinanceSnapshot();
-        if (offer >= C.ROUND2_BN3_HIGH_BUDGET_PRODUCT_RECYCLE_TRIGGER)
-            return true;
-        if (stagnantChecks >= C.ROUND2_BN3_HIGH_BUDGET_PRODUCT_RECYCLE_STAGNATION &&
-            finance.funds >= C.ROUND2_BN3_HIGH_BUDGET_PRODUCT_RECYCLE_MIN_FUNDS &&
-            finance.profit >= C.ROUND2_BN3_HIGH_BUDGET_PRODUCT_RECYCLE_MIN_PROFIT) {
-            return true;
-        }
-        return finance.funds >= C.ROUND2_BN3_HIGH_BUDGET_PRODUCT_RECYCLE_MIN_FUNDS &&
-            finance.profit >= C.ROUND2_BN3_HIGH_BUDGET_PRODUCT_RECYCLE_MIN_PROFIT &&
-            finance.margin >= C.ROUND2_BN3_HIGH_BUDGET_PRODUCT_RECYCLE_MIN_MARGIN;
-    }
-    function getMoraleUpkeepFloor() {
-        const finance = getRound2FinanceSnapshot();
-        const raw = Math.max(C.CORP_MORALE_UPKEEP_MIN_FUNDS, finance.expenses * C.CORP_MORALE_UPKEEP_RESERVE_SECS);
-        // Cap so morale spending stays net-positive each cycle.
-        // funds*0.9 was too permissive: 10 offices ($500k tea + $250k party)
-        // every 30s = $15M/min vs only ~$8.7M/min profit rapid fund drain.
-        // Instead, keep at least one cycle's worth of profit as a spending buffer,
-        // so the most we spend on morale in any cycle is bounded by what we earn.
-        const profitBudget = finance.profit > 0
-            ? Math.max(C.CORP_TEA_COST * 2, finance.profit * C.CYCLE_SECS)
-            : C.CORP_TEA_COST * 2;
-        return Math.min(raw, Math.max(0, finance.funds - profitBudget));
-    }
-    function getOfficeSpendKey(div, city) {
-        return `${div}|${city}`;
-    }
+
     function isBn3HighBudgetChemBuildoutReady() {
         if (!useBn3HighBudgetRound2() || !hasDiv(C.DIV_CHEM))
             return false;
@@ -735,39 +564,7 @@ export async function main(ns) {
             isBn3HighBudgetPostfillUnlocked() &&
             !isBn3HighBudgetLateSpikeReady();
     }
-    function shouldDeferBn3HighBudgetGenericUpgradesForChem() {
-        return useBn3HighBudgetRound2() &&
-            isBn3HighBudgetPostfillUnlocked() &&
-            !isBn3HighBudgetChemBuildoutReady();
-    }
-    function getBn3ActiveMaterialProfile() {
-        const baseProfile = useBn3HeadroomFill() ? 'headroom90' : 'classic';
-        const baseTargets = getBn3BaseMaterialTargets();
-        if (!useBn3HighBudgetRound2() || !hasDiv(C.DIV_AGRI) || !isBn3HighBudgetPostfillUnlocked()) {
-            // Lean-tob spike: once maturity + spike SS target are met, switch to the
-            // late-spike targets and allow debt fill. Uses the same target set as the
-            // high-budget late spike since those are calibrated to fit in the warehouse.
-            if (useBn3LeanTobRound2() && isLeanTobSpikeUnlocked()) {
-                return { profile: 'lean-tob-spike', targets: C.ROUND2_BN3_LATE_SPIKE_MATERIAL_TARGETS };
-            }
-            bn3HighBudgetMaterialProfileState = '';
-            return { profile: baseProfile, targets: baseTargets };
-        }
-        const nextProfile = isBn3HighBudgetLateSpikeReady() ? 'late-spike' : 'buildout-zero';
-        bn3HighBudgetMaterialProfileState = nextProfile;
-        return {
-            profile: nextProfile,
-            targets: nextProfile === 'late-spike'
-                ? C.ROUND2_BN3_LATE_SPIKE_MATERIAL_TARGETS
-                : baseTargets,
-        };
-    }
-    function getBn3MaterialTargetProfileLabel() {
-        return getBn3ActiveMaterialProfile().profile;
-    }
-    function getBn3MaterialTargets() {
-        return getBn3ActiveMaterialProfile().targets;
-    }
+
     function delayChemicalUntilPostRound2() {
         return useBn3Round2() && !useBn3HighBudgetRound2();
     }
@@ -879,42 +676,6 @@ export async function main(ns) {
     const teaCooldownByOffice = {};
     const partyCooldownByOffice = {};
     //  Lock
-    const WORKER_LOCK = '/Temp/corp-round1.lock.txt';
-    function readLock() {
-        try {
-            return JSON.parse(ns.read(WORKER_LOCK) || 'null');
-        }
-        catch {
-            return null;
-        }
-    }
-    function lockValid(lock) {
-        if (!lock || typeof lock !== 'object')
-            return false;
-        if (lock.host !== ns.getHostname())
-            return false;
-        return ns.ps(lock.host).some(p => p.pid === lock.pid && p.filename === ns.getScriptName());
-    }
-    function acquireLock() {
-        if (lockValid(readLock()))
-            return false;
-        ns.write(WORKER_LOCK, JSON.stringify({
-            pid: ns.pid, host: ns.getHostname(),
-            file: ns.getScriptName(), started: Date.now(),
-        }), 'w');
-        return true;
-    }
-    if (!acquireLock()) {
-        const heldBy = readLock();
-        log(ns, `WARNING: Duplicate worker lock detected for ${ns.getScriptName()} - ${JSON.stringify(heldBy)}`, true, 'warning');
-        ns.tprint(`WARNING: Round1 duplicate lock - ${JSON.stringify(heldBy)}`);
-        return;
-    }
-    ns.tprint(`INFO: Round1 lock acquired - pid=${ns.pid}`);
-    ns.atExit(() => { try {
-        ns.rm(WORKER_LOCK, 'home');
-    }
-    catch { } });
     //  Phase tracking 
     function readPhase() {
         try {
@@ -929,14 +690,7 @@ export async function main(ns) {
         ns.write(C.SETUP_PHASE_FILE, String(n), 'w');
     }
     catch { } }
-    function readDoneFlag() {
-        try {
-            return ns.read(C.SETUP_DONE_FLAG).trim() === 'true';
-        }
-        catch {
-            return false;
-        }
-    }
+
     function corpIsPublic(corp = null) {
         try {
             return !!(corp ?? c.getCorporation())?.public;
@@ -945,23 +699,7 @@ export async function main(ns) {
             return false;
         }
     }
-    function hasRes(div, name) {
-        try {
-            return c.hasResearched(div, name);
-        }
-        catch {
-            return false;
-        }
-    }
-    function isPilotRunning() {
-        const pilot = resolvePath('corp-autopilot', 'corp-autopilot.js');
-        try {
-            return ns.ps('home').some(p => p.filename === pilot);
-        }
-        catch {
-            return false;
-        }
-    }
+
     function isPhase6ScalingReady() {
         if (!hasDiv(C.DIV_AGRI) || !hasDiv(C.DIV_CHEM) || !hasDiv(C.DIV_TOBACCO))
             return false;
@@ -1177,17 +915,13 @@ export async function main(ns) {
     function handoffToOrchestrator(reason) {
         log(ns, `INFO: ${reason}`, true, 'info');
         ns.tprint(`INFO: ${reason}`);
-        const pid = ns.run(resolvePath('corp-setup', 'corp-setup.js'), 1, ...ns.args);
-        if (pid === 0) {
-            log(ns, 'ERROR: Failed to launch /corp/corp-setup.js during corporation handoff.', true, 'warning');
-            ns.tprint('ERROR: Failed to launch /corp/corp-setup.js during corporation handoff.');
-        }
+        handoff(ns,resolvePath('corp-setup','corp-setup.js'),ns.args);
     }
     if (phase >= 10) {
         ns.write(C.SETUP_DONE_FLAG, 'true', 'w');
         const pilot = resolvePath('corp-autopilot', 'corp-autopilot.js');
         if (!ns.ps('home').some(p => p.filename === pilot))
-            ns.run(pilot, 1, ...(useIncomeMode() ? ['--income-mode'] : []));
+            handoff(ns,pilot,useIncomeMode() ? ['--income-mode'] : []);
         return;
     }
     if (!c.hasCorporation() && phase !== 0) {
@@ -1229,14 +963,7 @@ export async function main(ns) {
         }
         return getCorpStateName() !== 'PURCHASE';
     }
-    function noteBn3Gate(key, message, level = 'info') {
-        if (!message)
-            return;
-        if (lastBn3GateNotes[key] === message)
-            return;
-        lastBn3GateNotes[key] = message;
-        log(ns, `INFO: ${message}`, true, level);
-    }
+
     function noteRound1Gate(key, message, level = 'info') {
         if (!message)
             return;
@@ -1576,14 +1303,7 @@ export async function main(ns) {
             return Infinity;
         }
     }
-    function scaleMaterialTargets(targets, scale = 1) {
-        if (!targets || !Number.isFinite(scale))
-            return { ...(targets ?? {}) };
-        const clampedScale = clamp(scale, 0, 1);
-        if (clampedScale >= 0.9999)
-            return { ...targets };
-        return Object.fromEntries(Object.entries(targets).map(([mat, target]) => [mat, Math.max(0, Number(target ?? 0) * clampedScale)]));
-    }
+
     function scaleMaterialTargetsFromStored(div, city, targets, scale = 1) {
         if (!targets || !Number.isFinite(scale))
             return { ...(targets ?? {}) };
@@ -1667,29 +1387,7 @@ export async function main(ns) {
             return 0;
         }
     }
-    function fitMaterialTargetsToBudget(div, city, targets, budget = Infinity) {
-        const cappedBudget = Math.max(0, Number(budget ?? 0));
-        if (!targets)
-            return { targets: {}, spend: 0 };
-        if (!Number.isFinite(cappedBudget)) {
-            return {
-                targets: { ...targets },
-                spend: estimateMaterialTargetSpend(div, city, targets),
-            };
-        }
-        if (cappedBudget <= 0)
-            return { targets: scaleMaterialTargets(targets, 0), spend: 0 };
-        const spend = estimateMaterialTargetSpend(div, city, targets);
-        if (!Number.isFinite(spend) || spend <= 0)
-            return { targets: { ...targets }, spend: 0 };
-        if (spend <= cappedBudget)
-            return { targets: { ...targets }, spend };
-        const scaledTargets = scaleMaterialTargets(targets, cappedBudget / spend);
-        return {
-            targets: scaledTargets,
-            spend: estimateMaterialTargetSpend(div, city, scaledTargets),
-        };
-    }
+
     // Also called when resuming an old Phase 2 save with empty boost inventories.
     async function fillPrivateAgriculture(reason) {
         const offer = c.getInvestmentOffer();
@@ -1725,22 +1423,7 @@ export async function main(ns) {
         log(ns,'INFO: R1 '+reason+' boost passes '+result.passes+', funds '+formatMoney(c.getCorporation().funds));
         return result.passes>0;
     }
-    function estimateRound1AgriBoostFillSpend() {
-        try {
-            if (!hasDiv(C.DIV_AGRI))
-                return Infinity;
-            let total = 0;
-            for (const city of C.CITIES) {
-                if (!c.hasWarehouse(C.DIV_AGRI, city))
-                    continue;
-                total += estimateMaterialTargetSpend(C.DIV_AGRI, city, getBoostTargets(C.DIV_AGRI, city, AGRI_BOOST.factors, AGRI_BOOST.sizes, AGRI_BOOST.mats));
-            }
-            return total;
-        }
-        catch {
-            return Infinity;
-        }
-    }
+
     function tryExperimentalRound1PreBoostSurplusSpend() {
         if (!useRound1Route() || !hasDiv(C.DIV_AGRI))
             return null;
@@ -1830,22 +1513,7 @@ export async function main(ns) {
             funds: Number(c.getCorporation().funds ?? 0),
         };
     }
-    function getCorpOfficeInitialCost() {
-        try {
-            return Number(c.getConstants().officeInitialCost ?? 4e9);
-        }
-        catch {
-            return 4e9;
-        }
-    }
-    function getCorpWarehouseInitialCost() {
-        try {
-            return Number(c.getConstants().warehouseInitialCost ?? 5e9);
-        }
-        catch {
-            return 5e9;
-        }
-    }
+
     function estimateWarehouseUpgradeSpend(div, city) {
         try {
             const wh = c.getWarehouse(div, city);
@@ -2017,77 +1685,7 @@ export async function main(ns) {
         }
     }
     //  Division helpers 
-    function getRound1HighReinvestRealEstatePushPlan(materialFloor, usagePct = C.ROUND1_RE_PUSH_USAGE_PCT, maxSpendCap = Infinity) {
-        const reSize = C.AGRI_SIZES[C.AGRI_MATS.indexOf('Real Estate')];
-        if (!Number.isFinite(reSize) || reSize <= 0)
-            return null;
-        const funds = Number(c.getCorporation().funds ?? 0);
-        const budget = Math.max(0, Math.min(funds - materialFloor, maxSpendCap));
-        if (!Number.isFinite(budget) || budget <= 0)
-            return null;
-        const candidates = [];
-        for (const city of C.CITIES) {
-            try {
-                const wh = c.getWarehouse(C.DIV_AGRI, city);
-                const targetUsage = wh.size * usagePct;
-                const freeHeadroom = Math.max(0, targetUsage - wh.sizeUsed);
-                if (freeHeadroom < reSize)
-                    continue;
-                const price = getMaterialBuyPrice(C.DIV_AGRI, city, 'Real Estate');
-                if (!Number.isFinite(price) || price <= 0)
-                    continue;
-                const maxUnits = Math.floor(freeHeadroom / reSize);
-                if (!Number.isFinite(maxUnits) || maxUnits <= 0)
-                    continue;
-                candidates.push({ city, price, maxUnits });
-            }
-            catch { }
-        }
-        if (candidates.length <= 0)
-            return null;
-        if (candidates.length === 1) {
-            const candidate = candidates[0];
-            const affordable = Math.floor(budget / candidate.price);
-            const needed = Math.min(affordable, candidate.maxUnits);
-            const spend = needed * candidate.price;
-            if (!Number.isFinite(needed) || needed <= 0)
-                return null;
-            if (!Number.isFinite(spend) || spend < C.ROUND1_RE_PUSH_MIN_SPEND)
-                return null;
-            return {
-                city: candidate.city,
-                pushes: [{ city: candidate.city, needed, spend }],
-                spend,
-                label: `Agriculture ${candidate.city} extra Real Estate push`,
-            };
-        }
-        const perCityBudget = budget / candidates.length;
-        const pushes = [];
-        let totalSpend = 0;
-        for (const candidate of candidates) {
-            const affordable = Math.floor(perCityBudget / candidate.price);
-            const needed = Math.min(affordable, candidate.maxUnits);
-            const spend = needed * candidate.price;
-            if (!Number.isFinite(needed) || needed <= 0)
-                continue;
-            if (!Number.isFinite(spend) || spend <= 0)
-                continue;
-            pushes.push({ city: candidate.city, needed, spend });
-            totalSpend += spend;
-        }
-        if (pushes.length <= 0)
-            return null;
-        if (totalSpend < C.ROUND1_RE_PUSH_MIN_SPEND)
-            return null;
-        return {
-            city: pushes.length === 1 ? pushes[0].city : 'balanced',
-            pushes,
-            spend: totalSpend,
-            label: pushes.length === 1
-                ? `Agriculture ${pushes[0].city} extra Real Estate push`
-                : 'Agriculture balanced Real Estate push',
-        };
-    }
+
     function getRound1ReinvestBoostTopUpPlan(materialFloor, maxSpendCap = Infinity, avgUsageCap = C.ROUND1_REINVEST_BOOST_TOPUP_MAX_USAGE_PCT, peakUsageCap = C.ROUND1_REINVEST_BOOST_TOPUP_MAX_PEAK_PCT) {
         const funds = Number(c.getCorporation().funds ?? 0);
         const budget = Math.max(0, Math.min(funds - materialFloor, maxSpendCap));
@@ -2145,27 +1743,7 @@ export async function main(ns) {
                 : 'Agriculture balanced boost top-up',
         };
     }
-    async function tryRound1HighReinvestRealEstatePush(materialFloor, usagePct = C.ROUND1_RE_PUSH_USAGE_PCT, maxSpendCap = Infinity) {
-        const plan = getRound1HighReinvestRealEstatePushPlan(materialFloor, usagePct, maxSpendCap);
-        if (!plan)
-            return null;
-        await waitUntilNotPurchase();
-        for (const push of plan.pushes) {
-            c.buyMaterial(C.DIV_AGRI, push.city, 'Real Estate', push.needed / C.CYCLE_SECS);
-        }
-        try {
-            await waitForFreshPurchasePass();
-        }
-        finally {
-            for (const push of plan.pushes) {
-                try {
-                    c.buyMaterial(C.DIV_AGRI, push.city, 'Real Estate', 0);
-                }
-                catch { }
-            }
-        }
-        return plan;
-    }
+
     async function tryRound1ReinvestBoostTopUp(materialFloor, maxSpendCap = Infinity, avgUsageCap = C.ROUND1_REINVEST_BOOST_TOPUP_MAX_USAGE_PCT, peakUsageCap = C.ROUND1_REINVEST_BOOST_TOPUP_MAX_PEAK_PCT) {
         const plan = getRound1ReinvestBoostTopUpPlan(materialFloor, maxSpendCap, avgUsageCap, peakUsageCap);
         if (!plan)
@@ -2483,14 +2061,7 @@ export async function main(ns) {
         }
         return events.length > 0 ? events : null;
     }
-    function expandIndustryCost(industry) {
-        try {
-            return c.getIndustryData(industry).startingCost;
-        }
-        catch {
-            return Infinity;
-        }
-    }
+
     function expandToCities(div, targetCities = C.CITIES) {
         const existing = c.getDivision(div).cities;
         for (const city of targetCities) {
@@ -2518,36 +2089,7 @@ export async function main(ns) {
             log(ns, `  WARN: Could not buy "${name}": ${e?.message}`, false, 'warning');
         }
     }
-    function enableSmartSupply(div, cities = C.CITIES) {
-        if (!c.hasUnlock(C.UNLOCKS.smartSupply))
-            return;
-        for (const city of cities)
-            try {
-                if (c.hasWarehouse(div, city))
-                    c.setSmartSupply(div, city, true);
-            }
-            catch { }
-    }
-    function disableSmartSupply(div, cities = C.CITIES) {
-        if (!c.hasUnlock(C.UNLOCKS.smartSupply))
-            return;
-        for (const city of cities)
-            try {
-                if (c.hasWarehouse(div, city))
-                    c.setSmartSupply(div, city, false);
-            }
-            catch { }
-    }
-    function setLeftovers(div, city, materials) {
-        if (!c.hasUnlock(C.UNLOCKS.smartSupply))
-            return;
-        for (const material of materials) {
-            try {
-                c.setSmartSupplyOption(div, city, material, 'leftovers');
-            }
-            catch { }
-        }
-    }
+
     function divisionInfraReady(div, targetCities = C.CITIES) {
         try {
             const cities = c.getDivision(div).cities;
@@ -2557,27 +2099,7 @@ export async function main(ns) {
             return false;
         }
     }
-    async function waitForDivisionInfrastructure(div, label, targetCities = C.CITIES) {
-        while (!divisionInfraReady(div, targetCities)) {
-            expandToCities(div, targetCities);
-            if (!divisionInfraReady(div, targetCities)) {
-                log(ns, `  Waiting for ${label} city/warehouse expansion...`, false);
-                await waitCycles(2);
-            }
-        }
-    }
-    async function waitForWarehouseLevel(div, city, targetLevel) {
-        while (true) {
-            try {
-                const wh = c.getWarehouse(div, city);
-                if (wh.level >= targetLevel)
-                    return;
-                c.upgradeWarehouse(div, city, 1);
-            }
-            catch { }
-            await waitCycles(1);
-        }
-    }
+
     function bulkUpgradeWarehousesToLevel(div, targetLevel, reserve = 0, targetCities = C.CITIES) {
         let complete = true;
         for (const city of targetCities) {
@@ -2603,16 +2125,7 @@ export async function main(ns) {
         }
         return complete;
     }
-    async function waitFillOffice(div, city, targetSize, jobCounts) {
-        while (true) {
-            try {
-                fillOffice(div, city, targetSize, jobCounts);
-                return;
-            }
-            catch { }
-            await waitCycles(1);
-        }
-    }
+
     function maintainRound1AgriSupply(cities = C.CITIES, reserve = 0, refreshSecs = C.CYCLE_SECS, profile = 'dynamic') {
         const funds = Number(c.getCorporation().funds ?? 0);
         const reserveConstrained = Number.isFinite(reserve) && reserve > 0 && funds <= reserve;
@@ -2727,23 +2240,7 @@ export async function main(ns) {
             return '0';
         }
     }
-    function tryUpgradeWarehouseTo(div, city, targetLevel) {
-        try {
-            while (c.getWarehouse(div, city).level < targetLevel) {
-                const cost = c.getUpgradeWarehouseCost(div, city, 1);
-                if (c.getCorporation().funds < cost)
-                    break;
-                c.upgradeWarehouse(div, city, 1);
-            }
-        }
-        catch { }
-    }
-    function tryFillOffice(div, city, targetSize, jobs) {
-        try {
-            fillOffice(div, city, targetSize, jobs);
-        }
-        catch { }
-    }
+
     function tobaccoProducts() {
         try {
             return [...c.getDivision(C.DIV_TOBACCO).products];
@@ -3595,42 +3092,7 @@ export async function main(ns) {
             return { ops: 2, eng: 2, biz: 1, mgmt: 1, rnd: Math.max(0, size - 6) };
         return { ops: 2, eng: 3, biz: 1, mgmt: 1, rnd: Math.max(0, size - 7) };
     }
-    function isLeanTobSpikeUnlocked() {
-        if (!useBn3LeanTobRound2() || !hasDiv(C.DIV_AGRI) || !hasDiv(C.DIV_TOBACCO))
-            return false;
-        if (bn3LeanTobSpikeUnlocked)
-            return true;
-        if (!isBn3Round2MaterialTargetSetFilled(getBn3BaseMaterialTargets()))
-            return false;
-        if (!isBn3LateThroughputReady())
-            return false;
-        if (getHighestTobaccoProductVersion() < 5)
-            return false;
-        try {
-            const { finishedProducts } = getTobaccoProductStats();
-            if (finishedProducts <= 0)
-                return false;
-            if (c.getUpgradeLevel('Wilson Analytics') < C.ROUND2_BN3_LATE_WILSON_TARGET)
-                return false;
-            if (c.getHireAdVertCount(C.DIV_TOBACCO) < C.ROUND2_BN3_LATE_TOB_ADVERT_TARGET)
-                return false;
-            if (c.getUpgradeLevel('Smart Storage') < C.ROUND2_BN3_LEAN_TOB_SPIKE_SMART_STORAGE)
-                return false;
-            const divNames = c.getCorporation().divisions;
-            for (let i = 1; i <= C.ROUND2_BN3_LEAN_TOB_SPIKE_DUMMY_TARGET; i++) {
-                if (!divNames.includes(`Dummy-${i}`))
-                    return false;
-            }
-        }
-        catch {
-            return false;
-        }
-        if (bn3LeanTobPreSpikeDummySettleCounter > 0)
-            return false;
-        bn3LeanTobSpikeUnlocked = true;
-        log(ns, `INFO: Lean-tob spike unlocked ${C.ROUND2_BN3_LEAN_TOB_SPIKE_DUMMY_TARGET} dummies settled, switching to spike targets with debt fill up to ${formatMoney(C.ROUND2_BN3_LEAN_TOB_SPIKE_DEBT_MAX)}.`, true, 'info');
-        return true;
-    }
+
     function isBn3Round2OfficeBuiltOut() {
         for (const city of C.CITIES) {
             try {
@@ -3846,6 +3308,16 @@ export async function main(ns) {
     // Docs: "Focus on Smart Storage and warehouse upgrade. Buy 2 Advert levels."
     // 
     if (phase <= 2) {
+        // A restart clears stale boost orders first. Immediately restore the
+        // operating inputs (also in debt) before waiting for a full cycle.
+        // This is the existing supply policy, not additional speculative debt.
+        for (const city of C.CITIES) {
+            try { assignJobs(C.DIV_AGRI,city,{ops:1,eng:1,biz:1,mgmt:1});
+                c.sellMaterial(C.DIV_AGRI,city,'Food','MAX','MP');
+                c.sellMaterial(C.DIV_AGRI,city,'Plants','MAX','MP');
+            } catch {}
+        }
+        maintainRound1AgriSupply(C.CITIES,0,C.CYCLE_SECS,'startup');
         if (c.getInvestmentOffer().round === 1 && c.getDivision(C.DIV_AGRI).researchPoints >= 55 && c.getCorporation().funds >= 0) {
             advanceRound1Prep(getRound1SmartStorageTarget(),getRound1WarehouseTarget(),getRound1AdvertTarget());
             if (await fillPrivateAgriculture('recovery'))

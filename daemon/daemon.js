@@ -1,3 +1,4 @@
+import { readCorpRamGap } from "../corp/ram-policy.js";
 import { readLease, sensitiveScript } from '../Infil/ui-lease.js';
 import { position } from '../hacking/hwgw-plan.js';
 import {
@@ -677,6 +678,7 @@ export async function main(ns) {
             !tool.name.endsWith('Tasks/ram-manager.js')) scratch+=16;
 
         if (tool.name.endsWith('fleet.js') && homeServer.ramAvailable(true) < tool.cost) return false;
+        if(!tool.name.endsWith("Tasks/ram-manager.js")) scratch=Math.max(scratch,readCorpRamGap(ns));
         if (scratch && !fitsHome(homeServer.ramAvailable(true), tool.cost, scratch)) return false;
         // If all criteria pass, launch the script on home, or wherever we have space for it.
         const args = funcResultOrValue(tool.args) || []; // Support either a static args array, or a function returning the args.
@@ -1354,7 +1356,7 @@ export async function main(ns) {
             // Complete HACK: but for most planning purposes, we want to pretend home has less ram to leave room for temp scripts to run
             if (!ignoreReservedRam && (this.name == "home" ||
                 (this.name == backupServerName && dictServerMaxRam["home"] <= 16))) // Double-hack: When home RAM sucks (start of BN 1.1) reserve a server for helpers.
-                maxRam = Math.max(0, maxRam - homeReservedRam);
+                maxRam = Math.max(0, maxRam - Math.max(homeReservedRam,readCorpRamGap(this.ns)));
             return maxRam;
         }
         usedRam() { return this.ns.getServerUsedRam(this.name); }

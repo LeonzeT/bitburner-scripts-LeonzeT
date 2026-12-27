@@ -1,3 +1,4 @@
+import { readCorpRamGap } from "../corp/ram-policy.js";
 import { runningTargetControllers } from './hwgw-lifecycle.js';
 // Resolve registered script paths via script-paths.json (0 GB — ns.read only)
 let _scriptPaths = null;
@@ -167,7 +168,7 @@ export async function main(ns) {
 
     function getTotalFreeRam(hosts) {
         return hosts.reduce((sum, h) => {
-            const reserve = h === 'home' ? reserveRam : 0;
+            const reserve = h === 'home' ? Math.max(reserveRam,readCorpRamGap(ns)) : 0;
             return sum + Math.max(0, ns.getServerMaxRam(h) - ns.getServerUsedRam(h) - reserve);
         }, 0);
     }
@@ -212,7 +213,7 @@ export async function main(ns) {
 
         for (const host of hosts) {
             if (remaining <= 0) break;
-            const reserve = host === 'home' ? reserveRam : 0;
+            const reserve = host === 'home' ? Math.max(reserveRam,readCorpRamGap(ns)) : 0;
             const free = Math.max(0, ns.getServerMaxRam(host) - ns.getServerUsedRam(host) - reserve);
             const canRun = Math.floor(free / scriptRam);
             if (canRun <= 0) continue;

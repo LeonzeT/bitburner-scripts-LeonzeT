@@ -1,3 +1,4 @@
+import { workerLease } from "/corp/lifecycle.js";
 import { buyback, payout, readProfile } from '/corp/economics.js';
 import {
     clamp,
@@ -8,6 +9,10 @@ import {
 
 /** @param {NS} ns **/
 export async function main(ns) {
+    const lease=workerLease(ns,'/Temp/corp-autopilot.lock.txt');
+    if(!lease.acquireLock())return;
+    ns.atExit(()=>{try{lease.releaseLock();}catch{}},'corp-lease');
+
     const flags = ns.flags([
         ["no-tail",   false],
         ["income-mode", false],
@@ -1912,8 +1917,7 @@ export async function main(ns) {
                 log(notice);
             }
             writeSnapshot(null);
-            await ns.sleep(UPDATE_MS);
-            continue;
+            return; // AP can now route to the private setup.
         }
 
         const corp = getCorp();
@@ -1930,8 +1934,7 @@ export async function main(ns) {
                 log(notice);
             }
             writeSnapshot(corp);
-            await ns.sleep(UPDATE_MS);
-            continue;
+            return; // do not occupy RAM or prevent setup from starting.
         }
         state.lastModeNotice = "";
         updateEconomicMode(corp);

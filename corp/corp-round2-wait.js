@@ -1,3 +1,4 @@
+import { handoff } from "/corp/lifecycle.js";
 import { readProfile, privateLimit, target as offerGoal, accept as confirmOffer } from '/corp/economics.js';
 /**
 * Corporation round-2 bootstrap.
@@ -25,6 +26,8 @@ function resolveRuntimePath(ns, key, fallbackFile) {
     return `corp/${fallbackFile}`;
 }
 export async function main(ns) {
+    let nextHandoff = null;
+    const queueHandoff = (target,args) => {nextHandoff={target,args};};
     const opts = parseOptions(ns, R2W.argsSchema, R2W.ARG_ALIASES);
     ns.disableLog('ALL');
     ns.clearLog();
@@ -1215,12 +1218,7 @@ export async function main(ns) {
             const message = reason || 'Handing control back to /corp/corp-setup.js.';
             log(ns, `INFO: ${message}`, true, 'info');
             ns.tprint(`INFO: ${message}`);
-            const pid = ns.run(resolvePath('corp-setup', 'corp-setup.js'), 1, ...ns.args);
-            if (pid === 0) {
-                const error = 'ERROR: Failed to launch /corp/corp-setup.js during corporation handoff.';
-                log(ns, error, true, 'warning');
-                ns.tprint(error);
-            }
+            queueHandoff(resolvePath('corp-setup','corp-setup.js'),ns.args);
         }
         const AGRI_BOOST = getBoostConfig(c, C.IND_AGRI, C.AGRI_FACTORS, C.AGRI_SIZES, C.AGRI_MATS);
         const CHEM_BOOST = getBoostConfig(c, C.IND_CHEM, C.CHEM_FACTORS, C.CHEM_SIZES, C.CHEM_MATS);
@@ -1266,7 +1264,7 @@ export async function main(ns) {
         const round1ExperimentalBoostTrimSellRates = {};
         //  Lock
         const WORKER_LOCK = '/Temp/corp-round2-wait.lock.txt';
-        const { readLock, lockValid, acquireLock, readPhase, writePhase, readDoneFlag, corpIsPublic, hasRes } = makeCorpHelpers(ns, c, { lockFile: WORKER_LOCK, phaseFile: C.SETUP_PHASE_FILE, doneFlagFile: C.SETUP_DONE_FLAG });
+        const { readLock, lockValid, acquireLock, releaseLock, readPhase, writePhase, readDoneFlag, corpIsPublic, hasRes } = makeCorpHelpers(ns, c, { lockFile: WORKER_LOCK, phaseFile: C.SETUP_PHASE_FILE, doneFlagFile: C.SETUP_DONE_FLAG });
         if (!acquireLock()) {
             const heldBy = readLock();
             traceStartup(`WARNING: Duplicate worker lock detected for ${ns.getScriptName()} - ` +
@@ -1274,10 +1272,7 @@ export async function main(ns) {
             return;
         }
         traceStartup(`INFO: Worker lock acquired - lock=${WORKER_LOCK} pid=${ns.pid}`, true);
-        ns.atExit(() => { try {
-            ns.rm(WORKER_LOCK, 'home');
-        }
-        catch { } });
+        ns.atExit(() => { try { releaseLock(); } catch { } });
         function isPilotRunning() {
             const pilot = resolvePath('corp-autopilot', 'corp-autopilot.js');
             try {
@@ -1477,7 +1472,7 @@ export async function main(ns) {
             ns.write(C.SETUP_DONE_FLAG, 'true', 'w');
             const pilot = resolvePath('corp-autopilot', 'corp-autopilot.js');
             if (!ns.ps('home').some(p => p.filename === pilot))
-                ns.run(pilot, 1, ...(useIncomeMode() ? ['--income-mode'] : []));
+                queueHandoff(pilot,useIncomeMode() ? ['--income-mode'] : []);
             return;
         }
         if (!c.hasCorporation() && phase !== 0) {
@@ -7958,4 +7953,5 @@ export async function main(ns) {
         reportFatal('main', error);
         throw error;
     });
+    if (nextHandoff) handoff(ns,nextHandoff.target,nextHandoff.args);
 }

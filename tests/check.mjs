@@ -46,19 +46,19 @@ for(const [raw,n] of [['[]',0],['bad',0],['["a","a"]',1]]) {
 assert.equal(claims(70000),0);
 assert.equal(claims(200,9),0);
 const corp = await load('corp/corp.js');
-for(const [phase,done,expected] of [[6,'false','setup'],[9,'','setup'],[10,'','autopilot'],[6,'true','autopilot']]) {
+for(const [phase,done,expected] of [[6,'false','setup'],[9,'','setup'],[10,'','setup'],[6,'true','setup']]) {
     disk.set('/corp-setup-phase.txt',String(phase));disk.set('/corp-setup-done.txt',done);
     let launched;
     await corp.main({...ns,corporation:{hasCorporation:()=>true},isRunning:()=>false,getScriptRam:()=>5,
-        getServerMaxRam:()=>128,getServerUsedRam:()=>0,run:f=>launched=f});
+        args:[],pid:99,ps:()=>[],getScriptName:()=>'/corp/corp.js',getServerMaxRam:()=>128,getServerUsedRam:()=>0,spawn:f=>launched=f});
     assert.equal(launched,'/corp/corp-'+expected+'.js');
 }
 const batch = await load('hacking/hwgw-batcher.js');
 const killed = [], ids = [21,0,23,24];
-const mock = {...ns, serverExists:()=>true,getServerMaxRam:()=>64,getServerUsedRam:()=>0,
+const mock = {...ns, serverExists:()=>true,getServerMaxRam:()=>64,getServerUsedRam:()=>0,getWeakenTime:()=>1000,
     getScriptRam:()=>2,exec:()=>ids.shift(),kill:id=>killed.push(id)};
 batch.resolveScripts(mock);
-assert.equal(batch.scheduleBatch(mock,'n00dles',1,0,Date.now(),{ramPerBatch:8,baseDelays:{w1:0,w2:0,g:0,h:0},
+assert.equal(batch.scheduleBatch(mock,'n00dles',1,0,Date.now()+1000,{weakenTime:1000,ramPerBatch:8,baseDelays:{w1:0,w2:0,g:0,h:0},
     w1Threads:1,w2Threads:1,hackThreads:1,growThreads:1},0,new Set(['node']),0,noop),false);
 assert.deepEqual(killed,[21]);
 assert.deepEqual(ids,[23,24]);

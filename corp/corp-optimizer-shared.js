@@ -1,3 +1,4 @@
+import { workerLease } from "./lifecycle.js";
 export function clamp(value, min, max) {
     return Math.min(Math.max(value, min), max);
 }
@@ -291,19 +292,7 @@ export function makeMaterialHelpers({ c, boostMap, matSizeFallbacks, CITIES, DIV
  * @param {string}   ctx.doneFlagFile - done-flag file path (C.SETUP_DONE_FLAG)
  */
 export function makeCorpHelpers(ns, c, { lockFile, phaseFile, doneFlagFile }) {
-    function readLock() {
-        try { return JSON.parse(ns.read(lockFile) || 'null'); } catch { return null; }
-    }
-    function lockValid(lock) {
-        if (!lock || typeof lock !== 'object') return false;
-        if (lock.host !== ns.getHostname()) return false;
-        return ns.ps(lock.host).some(p => p.pid === lock.pid && p.filename === ns.getScriptName());
-    }
-    function acquireLock() {
-        if (lockValid(readLock())) return false;
-        ns.write(lockFile, JSON.stringify({ pid: ns.pid, host: ns.getHostname(), file: ns.getScriptName(), started: Date.now() }), 'w');
-        return true;
-    }
+    const {readLock, lockValid, acquireLock, releaseLock} = workerLease(ns, lockFile);
     function readPhase() {
         try {
             const n = parseInt(ns.read(phaseFile).trim(), 10);
@@ -320,7 +309,7 @@ export function makeCorpHelpers(ns, c, { lockFile, phaseFile, doneFlagFile }) {
     function hasRes(div, name) {
         try { return c.hasResearched(div, name); } catch { return false; }
     }
-    return { readLock, lockValid, acquireLock, readPhase, writePhase, readDoneFlag, corpIsPublic, hasRes };
+    return { readLock, lockValid, acquireLock, releaseLock, readPhase, writePhase, readDoneFlag, corpIsPublic, hasRes };
 }
 
 export function getPrivateOfferThreshold(round, funds, revenue, incomeMode = false) {

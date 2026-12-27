@@ -1,3 +1,4 @@
+import { handoff, workerLease, otherStage } from "/corp/lifecycle.js";
 import { setupComplete as isComplete } from "/corp/setup-state.js";
 const SETUP_PHASE_FILE = '/corp-setup-phase.txt';
 const SETUP_DONE_FLAG = '/corp-setup-done.txt';
@@ -92,6 +93,11 @@ function isRunning(ns, target) {
 }
 
 export async function main(ns) {
+    if(otherStage(ns))return;
+    const lease=workerLease(ns,'/Temp/corp-orchestrator.lock.txt');
+    if(!lease.acquireLock())return;
+    ns.atExit(()=>{try{lease.releaseLock();}catch{}});
+
     // Resolve script paths once — all routing decisions use these.
     const ROUND1_SCRIPT = getRound1Script(ns);
     const ROUND2_BUILDOUT_SCRIPT = getRound2BuildoutScript(ns);
@@ -145,9 +151,9 @@ export async function main(ns) {
             return info;
         }
 
-        if (info.public || isComplete(phase, done)) {
+        if (info.public) {
             info.target = AUTOPILOT_SCRIPT;
-            info.reason = info.public ? 'corporation is public' : (done ? 'setup marked done' : `saved phase ${phase} >= 10`);
+            info.reason = 'corporation is public';
             return info;
         }
 
@@ -318,17 +324,24 @@ export async function main(ns) {
 
     traceLauncher(`INFO: Launcher startup - ${getLauncherSnapshot('entry')}`);
 
+    let nextTarget=null;
     try {
         const hasCorp = (() => {
             try { return ns.corporation?.hasCorporation?.() ?? false; } catch { return false; }
         })();
         if (!hasCorp) resetSetupState(ns);
+        // Liquidating and founding manually can leave phase files behind.
+        // A private corporation cannot have completed the IPO.
+        else {
+            const corp=ns.corporation.getCorporation();
+            if (!corp.public && (isSetupDone(ns) || readPhase(ns)>=10 || !corp.divisions?.length)) resetSetupState(ns);
+        }
 
         const phase = readPhase(ns);
         const done = isSetupDone(ns);
         let inference = inferTargetFromCorpState(phase, done);
         let bestInference = inference;
-        for (let attempt = 0; attempt < 12 && shouldRetryInference(inference, phase, done); attempt++) {
+        for (let inferenceTry = 0; inferenceTry < 12 && shouldRetryInference(inference, phase, done); inferenceTry++) {
             await ns.sleep(500);
             inference = inferTargetFromCorpState(phase, done);
             if (getTargetPriority(inference.target) >= getTargetPriority(bestInference.target)) {
@@ -352,17 +365,10 @@ export async function main(ns) {
             return;
         }
 
-        const pid = ns.run(target, 1, ...ns.args);
-        if (pid === 0) {
-            ns.tprint(
-                `ERROR: Failed to launch ${target}. Saved phase ${phase}${offerRoundText}${earlyDiag}; ` +
-                `reason: ${inference.reason}. ${getLaunchDiagnostics(target)}`,
-            );
-        } else {
-            ns.tprint(`INFO: Corporation orchestrator launched ${target}. Saved phase ${phase}${offerRoundText}${earlyDiag}; reason: ${inference.reason}.`);
-        }
+        nextTarget=target;
     } catch (error) {
         reportLauncherFatal('main', error);
         throw error;
     }
+    if(nextTarget) handoff(ns,nextTarget,ns.args);
 }

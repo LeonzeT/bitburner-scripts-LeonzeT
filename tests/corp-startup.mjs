@@ -3,10 +3,17 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 const url = s => 'data:text/javascript;base64,' + Buffer.from(s).toString('base64');
 const read = path => readFileSync(new URL('..'+path,import.meta.url),'utf8');
-async function script(path) {
-    return (await import(url(read(path).replace(/(?<=from )(['"])(\/[^'"]+\.js)\1/g,(match,q,file) =>
-        q+url(file==='/helpers.js' ? 'export const formatMoney=String' : read(file))+q)))).main;
+const moduleSources=new Map();
+function bundle(path) {
+    if(moduleSources.has(path))return moduleSources.get(path);
+    const code=path==='/helpers.js' ? 'export const formatMoney=String' : read(path);
+    const result=url(code.replace(/(?<=from )(['"])([./][^'"]+\.js)\1/g,(match,q,file) => {
+        const child=file.startsWith('/')?file:new URL(file,'https://test'+path).pathname;
+        return q+bundle(child)+q;
+    }));
+    moduleSources.set(path,result);return result;
 }
+async function script(path) {return (await import(bundle(path))).main;}
 const setup=await script('/corp/corp-setup.js'), round1=await script('/corp/corp-round1.js');
 for (const mode of ['self','seed','declined','cash-drop','existing']) {
     let owned=mode==='existing', calls=[], invalid=[], materials=[], launched=false,routed=false;
@@ -31,8 +38,8 @@ for (const mode of ['self','seed','declined','cash-drop','existing']) {
         getResetInfo:()=>({currentNode:node}),getServerMoneyAvailable:()=>mode==='cash-drop'?100e9:180e9,
         read:k=>files[k]||'',write:(k,v)=>files[k]=v,rm:k=>delete files[k],
         tprint:noop,print:s=>{if(s.includes('" active. Funds:'))throw stop},
-        getScriptName:()=>'corp/corp-setup.js',getHostname:()=>'home',atExit:noop,disableLog:noop,clearLog:noop,sleep:noop,ps:()=>[],isRunning:()=>false,
-        run:(p,t,...args)=>{assert.ok(p.endsWith('corp-round1.js'));routed=true;ns.args=args;return 1}};
+        getScriptName:()=>'corp/corp-setup.js',getHostname:()=>'home',getScriptRam:()=>50,getServerMaxRam:()=>1024,getServerUsedRam:()=>0,atExit:noop,disableLog:noop,clearLog:noop,sleep:noop,ps:()=>[],isRunning:()=>false,
+        spawn:(p,t,...args)=>{assert.ok(p.endsWith('corp-round1.js'));routed=true;ns.args=args;return 1}};
     await setup(ns);
     assert.ok(routed);
     try {await round1(ns)} catch(e){if(e!==stop)throw e;launched=true}
@@ -74,8 +81,8 @@ for(const quote of [0,440e9]) {
     const noop=()=>{};
     const ns={corporation:c,args:[],getResetInfo:()=>({currentNode:2}),
         read:k=>k.endsWith('phase.txt')?'2':'',write:noop,rm:noop,
-        run:p=>{routed=p.endsWith('corp-round1.js');return 1},
-        ui:{openTail:noop},getScriptName:()=>'corp/corp-setup.js',getHostname:()=>'home',
+        spawn:p=>{routed=p.endsWith('corp-round1.js');return 1},
+        ui:{openTail:noop},getScriptName:()=>'corp/corp-setup.js',getHostname:()=>'home',getScriptRam:()=>50,getServerMaxRam:()=>1024,getServerUsedRam:()=>0,
         tprint:noop,print:s=>{if(s.includes('Waiting for round-1 offer'))throw end},
         disableLog:noop,atExit:noop,clearLog:noop,ps:()=>[],sleep:noop,isRunning:()=>false};
     await setup(ns);
@@ -86,3 +93,21 @@ for(const quote of [0,440e9]) {
     else assert.ok(funds<0 && funds>=-50e9);
     console.log('Phase 2 recovery',quote,funds,updates);
 }
+
+// Real router: manually re-created private corporation with stale IPO flags,
+// and legitimate public corporation with stale early phase. Routes from live state.
+for(const [pub,phase,done,divisions,expected] of [
+ [false,10,true,[],'corp-round1.js'],
+ [false,10,true,['Agriculture'],'corp-round1.js'],
+ [true,1,false,['Agriculture'],'corp-autopilot.js']]){
+ let files={'/corp-setup-phase.txt':String(phase),'/corp-setup-done.txt':String(done),'/corp-setup-route.txt':'old'},next;
+ const ns={pid:7,args:[],getHostname:()=> 'home',getScriptName:()=> 'corp/corp-setup.js',
+  getServerMaxRam:()=>1024,getServerUsedRam:()=>50,getScriptRam:()=>50,ps:()=>[],atExit:()=>{},tprint:()=>{},print:()=>{},
+  corporation:{hasCorporation:()=>true,getCorporation:()=>({public:pub,divisions,funds:1e11}),hasUnlock:()=>false,getInvestmentOffer:()=>({round:pub?5:1})},
+  read:k=>files[k]||'',fileExists:k=>k in files,write:(k,v)=>files[k]=v,rm:k=>delete files[k],
+  spawn:f=>next=f,sleep:()=>{}};
+ await setup(ns);
+ assert.ok(next.endsWith(expected));
+ if(!pub)assert.equal(files['/corp-setup-done.txt'],undefined);
+}
+console.log('Live router rejects stale IPO flags and recognizes actual public corp.');

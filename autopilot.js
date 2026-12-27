@@ -1,3 +1,4 @@
+import { stageRamNeed, phaseWorker, reserveGap, corpRamFile } from "./corp/ram-policy.js";
 import { countdownWindow, fitsCountdown, planCountdownRaid } from "./Infil/countdown-policy.js";
 import { NMI, PRIORITY_AUGS, AUG_RESERVE, managedMode, chooseAugGoal, extraAugTargets, chooseRaid, isManagedFactionWorker, inactiveBladeburner, safeBackgroundWork, readAugReserve, selectFactionWorkType, extendNmiPriority } from "./Infil/reputation-policy.js";
 import { installThresholds, readyToInstall, validInstallSnapshot, measureInstallIncome, raidChoices, planNextInstall, raidCompanyKey, markRejectedCompany, companyRejected, companySpecificRaidFailure, gameplayRaidFailure, forecastTraining } from './Infil/install-eta-policy.js';
@@ -858,15 +859,7 @@ export async function main(ns) {
     function getScriptRamSafe(baseScriptName) {
         return Math.max(0, safe(() => ns.getScriptRam(resolveScript(baseScriptName), "home"), 0));
     }
-    function corpRam(stage) {
-        const ram = getScriptRamSafe(stage);
-        if (!ram) return Infinity;
-        if (stage === 'corp-autopilot') return ram + CORP_LAUNCH_BUFFER;
-        const setup = getScriptRamSafe('corp-setup'), launcher = getScriptRamSafe('corp');
-        if (!setup || !launcher) return Infinity;
-        // Allow both ends of a handoff to overlap briefly.
-        return launcher + setup + ram + CORP_LAUNCH_BUFFER;
-    }
+    function corpRam(stage) { return stageRamNeed(stage,getScriptRamSafe,CORP_LAUNCH_BUFFER); }
     function corporationBudget(player, stocks, floor) {
         if (safe(() => ns.corporation.hasCorporation(), false)) {
             corpSaved = 0;
@@ -923,29 +916,17 @@ export async function main(ns) {
             return !!launchScriptHelper(ns,'corp-setup',corpPlan.seed ? [] : ['--self-fund','--auto-funded']);
         }
 
-        const corpLauncher = findScriptHelper('corp', runningScripts);
-        const corpSetup = findScriptHelper('corp-setup', runningScripts);
-        const corpAutopilot = findScriptHelper('corp-autopilot', runningScripts);
-        const { setupComplete } = getCorpSetupState();
-
-        if (!setupComplete) {
-            if (corpLauncher || corpSetup || corpAutopilot) return false;
-            const requiredFreeRam = corpRam(corpStages[Math.max(0, Math.min(3, getCorpSetupState().setupPhase - 2))]);
-            if (getFreeHomeRam() + 1e-9 < requiredFreeRam) {
-                log_once(ns, `INFO: Waiting for ${formatNumber(requiredFreeRam)} GB free home RAM before relaunching corp setup.`);
-                return false;
-            }
-            return !!launchScriptHelper(ns, 'corp');
-        }
-
-        if (corpAutopilot || corpSetup || corpLauncher) return false;
-        const requiredFreeRam = getScriptRamSafe('corp-autopilot') + CORP_LAUNCH_BUFFER;
-        if (getFreeHomeRam() + 1e-9 < requiredFreeRam) {
-            log_once(ns, `INFO: Waiting for ${formatNumber(requiredFreeRam)} GB free home RAM before relaunching corporation autopilot.`);
+        if (['corp','corp-setup','corp-autopilot'].some(name=>findScriptHelper(name,runningScripts))) return false;
+        const state=getCorpSetupState(), stage=phaseWorker(state.setupPhase,state.setupComplete);
+        const requiredFreeRam=corpRam(stage);
+        if(getFreeHomeRam()+1e-9<requiredFreeRam){
+            log_once(ns,`INFO: Waiting for ${formatNumber(requiredFreeRam)} GB free home RAM before relaunching corporation ${stage}.`);
             return false;
         }
-        const corpAutopilotArgs = options['no-tail-windows'] ? ['--no-tail'] : [];
-        return !!launchScriptHelper(ns, 'corp-autopilot', corpAutopilotArgs);
+        // Always route from actual game state. A stale completion flag must not
+        // send a newly founded private corporation directly to mature autopilot.
+        return !!launchScriptHelper(ns,'corp-setup',options['no-tail-windows']?['--no-tail']:[]);
+
     }
     /** Helper to kill a running script instance by name
      * @param {NS} ns
@@ -977,11 +958,21 @@ export async function main(ns) {
         // See if home ram has improved. We hold back on launching certain scripts if we are low on home RAM
         homeRam = await getNsDataThroughFile(ns, `ns.getServerMaxRam(ns.args[0])`, null, ["home"]);
         const setupState = getCorpSetupState();
-        const activeStage = setupState.setupComplete ? 'corp-autopilot' :
-            corpStages[Math.max(0, Math.min(3,setupState.setupPhase - 2))];
-        const corpReserve = safe(() => ns.corporation.hasCorporation(),false)
-            ? Math.min(homeRam,corpRam(activeStage)) : 0;
-        const effectiveHomeRam = Math.max(0, homeRam - corpReserve);
+        const activeStage = phaseWorker(setupState.setupPhase,setupState.setupComplete);
+        const hasCorp=safe(() => ns.corporation.hasCorporation(),false);
+        // Protect a seed startup once the installed RAM is actually sufficient;
+        // never starve a fresh small home while it still needs to grow.
+        const wantSeed=!hasCorp && resetInfo.currentNode===3 && options['corp-mode']!=='off' &&
+            options['corp-mode']!=='self' && (ranCasino||options['disable-casino']) &&
+            safe(() => ns.corporation.canCreateCorporation(false)==='Success',false);
+        const corpRequired=(hasCorp||wantSeed)?corpRam(hasCorp?activeStage:'corp-round1'):0;
+        const corpActiveRam=[...corpStages,'corp','corp-setup','corp-autopilot'].reduce((sum,name)=>
+            sum+(findScriptHelper(name,runningScripts)?getScriptRamSafe(name):0),0);
+        const corpGap=reserveGap(corpRequired,corpActiveRam,homeRam,nmiCampaignActive(ns)?64:16);
+        ns.write(corpRamFile,JSON.stringify({time:Date.now(),stage:activeStage,gap:corpGap,
+            required:Number.isFinite(corpRequired)?corpRequired:null,active:corpActiveRam,free:getFreeHomeRam()}),'w');
+        const corpReserve=Math.min(homeRam,corpActiveRam+corpGap);
+        const effectiveHomeRam=Math.max(0,homeRam-corpReserve);
         openCorpScriptTails(runningScripts);
         if (manageCorporationScripts(runningScripts)) return;
         // Buy darkweb programs BEFORE stockmaster launches so crack programs get bought
@@ -1056,7 +1047,7 @@ export async function main(ns) {
         if (!hasController && findScript(resolveScript('daemon')) && xpCyclePhase !== 'grinding' &&
             !findScript(resolveScript('xp-grind')) && ns.fileExists(hwgwScript, 'home') &&
             ((bitNodeMults.ScriptHackMoney ?? 1) * (bitNodeMults.ScriptHackMoneyGain ?? 1) > 0 || trading)) {
-            const required = getScriptRamSafe('hwgw-manager') + hwgwChild + (trading ? stockRam(ns) : 0)
+            const required = corpGap + getScriptRamSafe('hwgw-manager') + hwgwChild + (trading ? stockRam(ns) : 0)
                 + (preparingNmi?factionBudget()+priorityScratch:(working ? factionRam(ns) : 0));
             const free = getFreeHomeRam();
             if (free >= required && hwgwChild > 0 && getAllRootedHosts_autopilot(ns).some(h =>
@@ -1069,13 +1060,13 @@ export async function main(ns) {
         // A new launch is missing from this pass's process snapshot. Track successes locally.
         const launchOptional = (ns, name, args = [], convert = true) => {
             const file = convert ? resolveScript(name) : name;
-            const scratch = hwgwReserve + factionBudget() + (trading ? stockRam(ns) : 0) + priorityScratch;
+            const scratch = corpGap + hwgwReserve + factionBudget() + (trading ? stockRam(ns) : 0) + priorityScratch;
             if (!fitsHome(getFreeHomeRam(), ns.getScriptRam(file, 'home'), scratch)) return 0;
             return launchScriptHelper(ns, name, args, convert);
         };
         if (!seedActive && !trading && !disableStockmasterForDaedalus && effectiveHomeRam >= 32
                 && (stockFirst || effectiveHomeRam >= 64 || findScript(resolveScript('daemon')))
-                && fitsHome(getFreeHomeRam(), getScriptRamSafe('stockmaster'), hwgwReserve + factionBudget() + stockRam(ns) + priorityScratch))
+                && fitsHome(getFreeHomeRam(), getScriptRamSafe('stockmaster'), corpGap + hwgwReserve + factionBudget() + stockRam(ns) + priorityScratch))
             trading = !!launchScriptHelper(ns, resolveScript('stockmaster'), [
                 // When hack earns $0 (ScriptHackMoneyGain=0), keep nearly everything invested.
                 // fracH/fracB of 0.001 means 99.9% invested — cash is useless in these BNs.
@@ -1335,7 +1326,7 @@ export async function main(ns) {
         if (!seedActive && !nmiCampaignActive(ns) && (4 in unlockedSFs) &&
                 !backgroundHolding(ns,resetInfo.lastAugReset) && !findScript(resolveScript('work-for-factions')) && Date.now() - daemonStartTime > 30000
                 && fitsHome(getFreeHomeRam(), getScriptRamSafe('work-for-factions'),
-                    hwgwReserve + factionRam(ns) + (trading ? stockRam(ns) : 0) + priorityScratch)) {
+                    corpGap + hwgwReserve + factionRam(ns) + (trading ? stockRam(ns) : 0) + priorityScratch)) {
             // If we're trying to rush gangs, run in such a way that we will spend most of our time doing crime, reducing Karma (also okay early income)
             // NOTE: Default work-for-factions behaviour is to spend hashes on coding contracts, which suits us fine
             working = !!launchScriptHelper(ns, resolveScript('work-for-factions'), rushGang ? rushGangsArgs : workForFactionsArgs);

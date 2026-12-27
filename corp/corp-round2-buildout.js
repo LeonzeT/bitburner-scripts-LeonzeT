@@ -1,3 +1,4 @@
+import { workerLease, handoff } from "/corp/lifecycle.js";
 import { readProfile, privateLimit, target as offerGoal, accept as confirmOffer } from '/corp/economics.js';
 /**
 * Corporation round-2 bootstrap.
@@ -37,6 +38,8 @@ function parseOptions(ns) {
     return opts;
 }
 export async function main(ns) {
+    let nextHandoff = null;
+    const queueHandoff = (target,args) => {nextHandoff={target,args};};
     const opts = parseOptions(ns);
     ns.disableLog('ALL');
     ns.clearLog();
@@ -52,12 +55,7 @@ export async function main(ns) {
         const message = reason || 'Handing control back to /corp/corp-setup.js.';
         log(ns, `INFO: ${message}`, true, 'info');
         ns.tprint(`INFO: ${message}`);
-        const pid = ns.run(resolvePath('corp-setup', 'corp-setup.js'), 1, ...ns.args);
-        if (pid === 0) {
-            const error = 'ERROR: Failed to launch /corp/corp-setup.js during corporation handoff.';
-            log(ns, error, true, 'warning');
-            ns.tprint(error);
-        }
+        queueHandoff(resolvePath('corp-setup','corp-setup.js'),ns.args);
     }
     //  Debug mode 
     // Usage: run corp/corp-setup.js --debug
@@ -848,30 +846,7 @@ export async function main(ns) {
         const partyCooldownByOffice = {};
         //  Lock 
         const WORKER_LOCK = '/Temp/corp-round2-buildout.lock.txt';
-        function readLock() {
-            try {
-                return JSON.parse(ns.read(WORKER_LOCK) || 'null');
-            }
-            catch {
-                return null;
-            }
-        }
-        function lockValid(lock) {
-            if (!lock || typeof lock !== 'object')
-                return false;
-            if (lock.host !== ns.getHostname())
-                return false;
-            return ns.ps(lock.host).some(p => p.pid === lock.pid && p.filename === ns.getScriptName());
-        }
-        function acquireLock() {
-            if (lockValid(readLock()))
-                return false;
-            ns.write(WORKER_LOCK, JSON.stringify({
-                pid: ns.pid, host: ns.getHostname(),
-                file: ns.getScriptName(), started: Date.now(),
-            }), 'w');
-            return true;
-        }
+        const {readLock, acquireLock, releaseLock} = workerLease(ns, WORKER_LOCK);
         if (!acquireLock()) {
             const heldBy = readLock();
             traceStartup(`WARNING: Duplicate worker lock detected for ${ns.getScriptName()} - ` +
@@ -879,10 +854,7 @@ export async function main(ns) {
             return;
         }
         traceStartup(`INFO: Worker lock acquired - lock=${WORKER_LOCK} pid=${ns.pid}`, true);
-        ns.atExit(() => { try {
-            ns.rm(WORKER_LOCK, 'home');
-        }
-        catch { } });
+        ns.atExit(() => { try { releaseLock(); } catch { } });
         //  Phase tracking 
         function readPhase() {
             try {
@@ -1080,7 +1052,7 @@ export async function main(ns) {
             ns.write(C.SETUP_DONE_FLAG, 'true', 'w');
             const pilot = resolvePath('corp-autopilot', 'corp-autopilot.js');
             if (!ns.ps('home').some(p => p.filename === pilot))
-                ns.run(pilot, 1, ...(useIncomeMode() ? ['--income-mode'] : []));
+                queueHandoff(pilot,useIncomeMode() ? ['--income-mode'] : []);
             return;
         }
         if (!c.hasCorporation() && phase !== 0) {
@@ -6837,4 +6809,5 @@ export async function main(ns) {
         reportFatal('main', error);
         throw error;
     });
+    if (nextHandoff) handoff(ns,nextHandoff.target,nextHandoff.args);
 }
