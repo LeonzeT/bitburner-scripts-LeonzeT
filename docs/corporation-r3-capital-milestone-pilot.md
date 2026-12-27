@@ -58,3 +58,28 @@ All five existing corporation offline suites pass. No merge into main
 or live game changes. Run the paired native benchmark from independent
 R2 states before selecting defaults; an absolute goal that cannot be
 reached must be reported as a censored run rather than auto-reduced.
+
+## Holdout fresh-R1-derived end-to-end validation
+
+Two different native R2 market sequences with the RAM-reduced pricing
+worker were completed, then the same 35% reserve and $11.1159083T absolute
+R3 minimum policy and guarded early public scaling were applied. Each
+path includes its actual R2, R3 and uninterrupted public elapsed
+game time. R1 input was held constant; market RNG offset applies
+after native R1 settlement. No extra manual capital was added.
+
+| R2 future RNG offset | R2 funding $T | R3 funding $T | $1T game h | $1q game h | $1Q game h |
+|---|---:|---:|---:|---:|---:|
+| 0 | 7.507373 | 11.214791 | 42.378 | 44.289 | 47.620 |
+| 1 | 7.506932 | 11.404018 | 41.406 | 43.339 | 46.864 |
+| 42 | 7.551867 | 11.131040 | 42.795 | 44.884 | 47.937 |
+
+All exact R2/R3 goal assertions, actual native share counts, full public
+milestones and RAM-admission checks passed. All three public paths have
+zero loss cycles, 18/18 routes ready and zero observed Tobacco
+underselling; sampled max warehouse utilization 82.42–84.98%.
+These results establish the robust tested preferred compromise:
+target floor retained, Q reached in ~47h from fresh compared with
+the original lower R3 offer path's single-seed 46.69h. It is not yet
+a universal optimum for other BN modifiers or autonomous whole-game
+progression. Live deployment remains untested.
