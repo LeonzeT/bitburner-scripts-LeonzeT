@@ -11,6 +11,7 @@ export CORP_R3_START="$(realpath "$1")" CORP_EXPECTED_R3_SHA="$2"
 [[ "$(sha256sum "$CORP_R3_START" | cut -d' ' -f1)" == "$CORP_EXPECTED_R3_SHA" ]]
 baseline="$(realpath "$3")"; private="$(realpath "$4")"; public="$(realpath "$5")"
 [[ -z "${CORP_LATE_CHECKOUT:-}" ]] || CORP_LATE_CHECKOUT="$(realpath "$CORP_LATE_CHECKOUT")"
+[[ -z "${CORP_EARLY_CHECKOUT:-}" ]] || CORP_EARLY_CHECKOUT="$(realpath "$CORP_EARLY_CHECKOUT")"
 work="$(mktemp -d "${CORP_WORK_PARENT:-/tmp}/corp-milestones.XXXXXXXX")"
 engine="$work/bitburner"
 echo "Isolated milestone benchmark: $work"
@@ -31,6 +32,11 @@ if [[ -n "${CORP_LATE_CHECKOUT:-}" ]]; then
   mkdir -p test/jest/late-scripts
   cp -r "$late/corp" test/jest/late-scripts/
   cp "$late/helpers.js" test/jest/late-scripts/
+fi
+if [[ -n "${CORP_EARLY_CHECKOUT:-}" ]]; then
+  mkdir -p test/jest/early-scripts
+  cp -r "$CORP_EARLY_CHECKOUT/corp" test/jest/early-scripts/
+  cp "$CORP_EARLY_CHECKOUT/helpers.js" test/jest/early-scripts/
 fi
 export CORP_PATHS="$private/script-paths.json"
 export NODE_OPTIONS="${NODE_OPTIONS:---max-old-space-size=4096}"

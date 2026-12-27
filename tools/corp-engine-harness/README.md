@@ -346,3 +346,54 @@ checkpoints. Do not share the checkpoint outside authorized private
 storage or import it into the browser. Resume from it using the
 public test's `CORP_IPO_STATE` and checked digest, with prior milestone
 history retained and restart boundary explicitly documented.
+
+## R2 matched native stage benchmark
+
+Run a fresh R1 and capture the native R2 buildout entry:
+```bash
+CORP_FRESH_STOP_BEFORE_R2=1 ./tools/corp-engine-harness/run-fresh.sh /private/sourcefile-profile-save.json.gz <sha256>
+```
+The resulting `r2-start.json` contains the fresh native $435.837B R1
+settlement, $390.674B funds after, initial elapsed states 266, and
+the actual next-stage launch arguments. It is not a browser save.
+Hash and retain the fixture privately, then compare two code checkouts:
+```bash
+./tools/corp-engine-harness/run-r2.sh /private/r2-start.json <sha256> /path/reference /path/candidate
+```
+Both run the real R2 buildout and wait scripts, including auxiliary
+workers and native script RAM admission, until R3 entry. The test
+assertion requires $7.5T or more, 350M shares surrendered in R2, and
+no unexpected worker-admission failures. It records native actual
+minimum cash, funding, time, and sampled division/office data.
+The default 150,000-state limit is approximately 83.33 game hours
+beyond the R1 fixture; failure to meet $7.5T by that point is a
+censored/failed strategy trial, never a reason to lower the goal.
+The reference exactly reproduced $7.506639T R2 at native state 92,586.
+A first experiment changing nominal high-budget HQ full target from
+15 to 24 produced **identical** results; later post-v1/late office
+rules already override the nominal target. Do not ship that change.
+
+## Fresh R2 pricing and earlier public scaling
+
+The `corp-r2-price-pilot` branch implements adaptive, pre-TA.II city
+product price feedback only in R2 phases. All three repaired native
+trials met $7.5T at 26.91–28.61h from fresh, zero auxiliary RAM
+admission failures; same seed 0 as the original 51.44h path. Source
+R2 native price RAM 111.60GB reference, 132.60GB first prototype,
+122.60GB revised. Existing strict funding targets were not lowered.
+The original reference seed42 took 83.46h and settled $9.736T,
+which is higher than the faster candidate $7.552T; compare the
+whole path and capital per equity rather than concealing that tradeoff.
+Reference seed1 executor stopped (exit 137).
+See `docs/corporation-r2-price-pilot.md` on that experimental branch.
+
+The `corp-early-scale-pilot` branch allows the optional existing growth
+rules earlier after IPO when cash, profit margin and full-throughput
+TA.II evidence qualify. Set `CORP_EARLY_CHECKOUT=/path/to/corp-early-scale-pilot`
+and `CORP_MILESTONE_COMBOS="baseline:early"` for baseline private + early
+public strategy. Same native initial IPO: Q at 65.031, 65.073, 65.226h
+across future RNG offsets 0,1,42 vs late-only 137.509/155.803/177.651h.
+Faster R2 + original R3 + early public reached $1Q at 46.687h; faster R2
++ protected 65% R3 reached $1Q at 51.670h with $11.116T R3 accepted,
+versus original R3 $6.015T. Actual milestone and native route results
+are recorded in `docs/corporation-early-scale-pilot.md`.

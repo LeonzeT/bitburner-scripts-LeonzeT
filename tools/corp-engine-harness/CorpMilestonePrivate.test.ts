@@ -161,7 +161,7 @@ test("fresh BN3 ownership-max funding benchmark using actual stage scripts", asy
   }
   const realStarted=performance.now();
   let next={target:"corp/corp-round3.js",args:["--no-tail"] as (string|number)[]};
-  if(variant==="candidate")for(const [env,flag] of [["CORP_R3_RESERVE_PCT","--r3-capital-reserve-pct"],["CORP_R3_PEAK_PCT","--r3-offer-peak-pct"],["CORP_R3_READY_STAGNATION","--r3-ready-stagnation"]])if(process.env[env])next.args.push(flag,Number(process.env[env]));
+  if(variant==="candidate")for(const [env,flag] of [["CORP_R3_RESERVE_PCT","--r3-capital-reserve-pct"],["CORP_R3_PEAK_PCT","--r3-offer-peak-pct"],["CORP_R3_READY_STAGNATION","--r3-ready-stagnation"],["CORP_R3_PRODUCT_MULT","--r3-post-funding-product-mult"],["CORP_R3_MIN_OFFER","--r3-min-offer"]])if(process.env[env])next.args.push(flag,Number(process.env[env]));
   let reason="complete";
   try{
     for(let i=0;i<20;i++){
@@ -188,6 +188,7 @@ test("fresh BN3 ownership-max funding benchmark using actual stage scripts", asy
   expect(c?.numShares).toBe(300_000_000);
   expect(c?.divisions.get("Tobacco")?.researched.has("Market-TA.II" as any)).toBe(true);
   expect(offers.length).toBe(3);
+  if(process.env.CORP_R3_MIN_OFFER)expect(offers.find(x=>x.round===3)?.funds).toBeGreaterThanOrEqual(Number(process.env.CORP_R3_MIN_OFFER));
   expect(offers.find(x=>x.round===2)?.funds).toBeGreaterThanOrEqual(7.5e12);
   expect(auxLaunchFailures).toBe(0);
   if(process.env.CORP_IPO_STATE_OUT)writeFileSync(process.env.CORP_IPO_STATE_OUT,JSON.stringify({

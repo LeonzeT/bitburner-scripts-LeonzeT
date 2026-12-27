@@ -25,6 +25,7 @@ cp -r "$root/corp" test/jest/fresh-scripts/
 cp "$root/helpers.js" test/jest/fresh-scripts/
 export CORP_PATHS="$root/script-paths.json" CORP_FRESH_RESULT="$work/fresh-result.json"
 export CORP_R3_START_OUT="$work/r3-start.json"
+export CORP_R2_START_OUT="${CORP_R2_START_OUT:-$work/r2-start.json}"
 export NODE_OPTIONS="${NODE_OPTIONS:---max-old-space-size=4096}"
 ./node_modules/.bin/jest --config jest.corp-fresh.config.cjs --runInBand test/jest/CorpFreshBNPilot.test.ts 2>&1 | tee "$work/fresh.log"
 echo "Fresh-game evidence: $work"

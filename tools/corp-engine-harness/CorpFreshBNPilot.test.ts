@@ -170,6 +170,14 @@ test("fresh BN3 ownership-max funding benchmark using actual stage scripts", asy
     for(let i=0;i<20;i++){
       const name=next.target.replace(/^\//,"");
       if(name==="corp/corp-autopilot.js")break;
+      if(name==="corp/corp-round2-buildout.js" && process.env.CORP_R2_START_OUT){
+        writeFileSync(process.env.CORP_R2_START_OUT,JSON.stringify({
+          role:"official-engine-derived-r2-start",playerSave:JSON.stringify(Player,Replacer),
+          allServersSave:saveAllServers(),virtualNow:now,seed,initialStates:states,
+          offers,minFunds,peaks,sourceProfile:start,next
+        }));
+        if(process.env.CORP_FRESH_STOP_BEFORE_R2==="1"){reason="R2 start fixture saved";break;}
+      }
       if(name==="corp/corp-round3.js" && process.env.CORP_R3_START_OUT){
         writeFileSync(process.env.CORP_R3_START_OUT,JSON.stringify({
           role:"official-engine-derived-r3-start",playerSave:JSON.stringify(Player,Replacer),allServersSave:saveAllServers(),virtualNow:now,seed,
@@ -194,9 +202,11 @@ test("fresh BN3 ownership-max funding benchmark using actual stage scripts", asy
   expect(createdFunds).toBeGreaterThan(0);
   expect(reason).not.toMatch(/Error:/);
   const beforeR3=process.env.CORP_FRESH_STOP_BEFORE_R3==="1";
-  const required=beforeR3?2:stopRound||3;
+  const beforeR2=process.env.CORP_FRESH_STOP_BEFORE_R2==="1";
+  const required=beforeR2?1:beforeR3?2:stopRound||3;
   expect(offers.length).toBeGreaterThanOrEqual(required);
   if(required>=2)expect(offers.find(x=>x.round===2)?.funds).toBeGreaterThanOrEqual(Number(process.env.CORP_FRESH_R2_GOAL||7.5e12));
-  if(!stopRound&&!beforeR3)expect(c?.public).toBe(true);
+  if(!stopRound&&!beforeR3&&!beforeR2)expect(c?.public).toBe(true);
+  if(beforeR2)expect(reason).toBe("R2 start fixture saved");
   if(beforeR3)expect(reason).toBe("R3 start fixture saved");
 },300000);
