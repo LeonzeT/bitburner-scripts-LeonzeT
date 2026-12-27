@@ -122,3 +122,44 @@ corporation test suites also pass.
 6. Keep native UI/autopilot validation separate from isolated engine
    evidence. Compare full fresh paths with BN-specific multipliers,
    and do not conflate corporation proceeds with other automation income.
+
+## Integrated validation (one uninterrupted public run)
+
+Original private IPO from the verified fresh-derived path, late scaling
+enabled in auto-hybrid mode throughout the public stage (no intermediate
+script restart at either player-income threshold):
+
+| Player income | Game hours from fresh |
+|---|---:|
+| $1T | 81.1256 |
+| $1q | 134.8144 |
+| $1Q | 137.5089 |
+
+Actual complete 144,510 public native states. 28,902 route samples,
+zero failed samples, no Tobacco undersell observations, zero loss
+market cycles, max sampled warehouse use 80.998%, RAM 707.25GB.
+The original cycle-safe public policy reached $1Q at 311.184h in
+the previously described segmented control, and forced income at
+322.837h, so the new integrated trajectory is approximately 55.8%
+faster than that segmented auto-hybrid comparator. A same-q-start
+matched 7005-state controlled run and three future-seed comparisons
+establish the direction independently of strategy-resume overhead.
+The original/original public strategy was still below $1q at the
+235.189h horizon (native player income $125.943T).
+
+Uninterrupted public-stage holdout market seeds from the identical
+original IPO state also completed all milestones:
+
+| Future RNG offset | $1T game h | $1q game h | $1Q game h |
+|---|---:|---:|---:|
+| 0 | 81.126 | 134.814 | 137.509 |
+| 1 | 82.395 | 152.887 | 155.803 |
+| 42 | 83.134 | 171.862 | 177.651 |
+
+All three had zero failed route samples and no observed product
+underselling; max sampled warehouse utilization 81.24%, one loss
+cycle in total. These are independent future market sequences
+from the same native IPO, not independent fresh-R1/R2 seeds.
+The original/original private/public R2 and IPO path remains the
+reference for stage-specific comparisons; no claim that the 137.5h
+path is globally optimal.
