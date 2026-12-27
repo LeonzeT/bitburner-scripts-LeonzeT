@@ -26,6 +26,12 @@ function resolveRuntimePath(ns, key, fallbackFile) {
     catch { }
     return `corp/${fallbackFile}`;
 }
+// The routine price refresh remains rate-limited, but a new completed product or
+// sales city must be configured before the next SALE. In bonus time 60 wall
+// seconds can span many corporation cycles.
+export function priceWorkerDue(signature, lastSignature, now, lastKick, interval = 60000) {
+    return Boolean(signature) && (signature !== lastSignature || now - lastKick >= interval);
+}
 export async function main(ns) {
     let nextHandoff = null;
     const queueHandoff = (target,args) => {nextHandoff={target,args};};
@@ -124,6 +130,7 @@ export async function main(ns) {
         let bn3HighBudgetRound2Locked = false;
         let bn3HighBudgetRound2StartFunds = 0;
         let lastCorpPriceWorkerKick = 0;
+        let lastCorpPriceSignature = '';
         let lastCorpResearchWorkerKick = 0;
         let lastCorpMoraleWorkerKick = 0;
         let lastCorpDebugWorkerKick = 0;
@@ -136,14 +143,25 @@ export async function main(ns) {
         let lastTobaccoProductError = '';
         let lastResearchWorkerError = '';
         let lastTobaccoProductNoop = '';
-        function kickCorpPriceWorker(force = false) {
+        function kickCorpPriceWorker() {
             const now = Date.now();
-            if (!force && now - lastCorpPriceWorkerKick < CORP_PRICE_WORKER_INTERVAL_MS)
-                return;
-            lastCorpPriceWorkerKick = now;
             try {
-                if (!ns.isRunning(CORP_PRICE_WORKER, 'home'))
-                    ns.run(CORP_PRICE_WORKER, 1);
+                if (!hasDiv(C.DIV_TOBACCO))
+                    return;
+                const div = c.getDivision(C.DIV_TOBACCO);
+                const complete = (div.products ?? []).filter(name =>
+                    Number(c.getProduct(C.DIV_TOBACCO, C.HQ_CITY, name).developmentProgress ?? 0) >= 100).sort();
+                const signature = complete.length
+                    ? JSON.stringify([complete, [...div.cities].sort()])
+                    : '';
+                if (!priceWorkerDue(signature, lastCorpPriceSignature, now, lastCorpPriceWorkerKick, CORP_PRICE_WORKER_INTERVAL_MS))
+                    return;
+                if (!ns.isRunning(CORP_PRICE_WORKER, 'home') && ns.run(CORP_PRICE_WORKER, 1) > 0) {
+                    // A failed launch (e.g. temporarily insufficient RAM) must not
+                    // consume the cooldown or mark a new product as configured.
+                    lastCorpPriceWorkerKick = now;
+                    lastCorpPriceSignature = signature;
+                }
             }
             catch { }
         }

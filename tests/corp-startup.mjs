@@ -134,3 +134,18 @@ console.log('Live router rejects stale IPO flags and recognizes actual public co
     assert.ok(reached,'round 2 actual main reached its worker lock');
 }
 console.log('Round 2 live private entrypoint regression passed.');
+
+// A newly mature product or a new sales city bypasses the wall-time refresh
+// interval; a failed launch must leave the prior signature unchanged.
+const {priceWorkerDue}=await import(bundle('/corp/corp-round2-wait.js'));
+const sig1=JSON.stringify([['Tobac-v1'],['Sector-12']]);
+const sig2=JSON.stringify([['Tobac-v1'],['Aevum','Sector-12']]);
+const sig3=JSON.stringify([['Tobac-v1','Tobac-v2'],['Aevum','Sector-12']]);
+assert.equal(priceWorkerDue('', '', 100000, 0),false);
+assert.equal(priceWorkerDue(sig1,'',100001,100000),true);
+assert.equal(priceWorkerDue(sig1,sig1,100001,100000),false);
+assert.equal(priceWorkerDue(sig2,sig1,100001,100000),true);
+assert.equal(priceWorkerDue(sig3,sig2,100002,100001),true);
+assert.equal(priceWorkerDue(sig3,sig2,100003,100001),true);
+assert.equal(priceWorkerDue(sig3,sig3,160001,100001),true);
+console.log('Round 2 price worker completion, new-city, retry and periodic refresh passed.');
