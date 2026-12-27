@@ -40,7 +40,10 @@ export async function main(ns) {
             if (hasTa2) c.setProductMarketTA2(DIV_TOBACCO, productName, true);
             else if (hasTa1) c.setProductMarketTA1(DIV_TOBACCO, productName, true);
             for (const city of division.cities ?? []) {
-                c.sellProduct(DIV_TOBACCO, city, productName, 'MAX', 'MP', true);
+                try {
+                    if (c.hasWarehouse(DIV_TOBACCO, city))
+                        c.sellProduct(DIV_TOBACCO, city, productName, 'MAX', 'MP', true);
+                } catch { } // A newly expanded city may not have its warehouse yet.
             }
         } catch { }
     }

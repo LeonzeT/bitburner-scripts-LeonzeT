@@ -173,3 +173,21 @@ assert.equal(prioritizeProductHQ([generic,{...hq,waitSeconds:Infinity}],true),nu
 assert.equal(prioritizeProductHQ([generic,{...hq,waitSeconds:1500}],true),null);
 assert.equal(prioritizeProductHQ([generic,{...hq,affordable:true}],true).candidate.id,'tob-hq-office');
 console.log('Round 2 bounded export, incremental HQ growth and protected savings passed.');
+
+// Newly opened city without warehouse must not prevent another city from
+// getting its price/sale order. Once the warehouse exists it becomes eligible.
+const priceWorker=await script('/corp/corp-price-worker.js');
+const priceCalls=[];let openWarehouse=false;
+const mockPrice={disableLog(){},corporation:{
+    hasCorporation:()=>true,getCorporation:()=>({divisions:['Tobacco']}),
+    getDivision:()=>({products:['Tobac-v1'],cities:['Aevum','Sector-12']}),
+    hasResearched:()=>false,getProduct:()=>({developmentProgress:100}),
+    hasWarehouse:(_div,city)=>city==='Sector-12'||openWarehouse,
+    sellProduct:(_div,city,name,amount)=>priceCalls.push([city,name,amount]),
+}};
+await priceWorker(mockPrice);
+assert.deepEqual(priceCalls,[['Sector-12','Tobac-v1','MAX']]);
+openWarehouse=true;priceCalls.length=0;
+await priceWorker(mockPrice);
+assert.deepEqual(priceCalls,[['Aevum','Tobac-v1','MAX'],['Sector-12','Tobac-v1','MAX']]);
+console.log('Price worker handles a newly built warehouse independently.');

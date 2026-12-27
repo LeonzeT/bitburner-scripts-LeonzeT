@@ -176,7 +176,7 @@ export async function main(ns) {
                 const complete = (div.products ?? []).filter(name =>
                     Number(c.getProduct(C.DIV_TOBACCO, C.HQ_CITY, name).developmentProgress ?? 0) >= 100).sort();
                 const signature = complete.length
-                    ? JSON.stringify([complete, [...div.cities].sort()])
+                    ? JSON.stringify([complete, div.cities.filter(city => c.hasWarehouse(C.DIV_TOBACCO, city)).sort()])
                     : '';
                 if (!priceWorkerDue(signature, lastCorpPriceSignature, now, lastCorpPriceWorkerKick, CORP_PRICE_WORKER_INTERVAL_MS))
                     return;
@@ -4434,7 +4434,17 @@ export async function main(ns) {
         function tryRound2TobaccoStep(reserve, allowSupportCities = false, allowAdvert = true) {
             if (!hasDiv(C.DIV_TOBACCO))
                 return null;
-            const tobHQTarget = getRound2TobaccoHQTargetSize();
+            const fullHQTarget = getRound2TobaccoHQTargetSize();
+            const hqOffice = c.getOffice(C.DIV_TOBACCO, C.HQ_CITY);
+            const protectHQ = useBn3HighBudgetRound2() &&
+                isBn3HighBudgetBuildoutMode() &&
+                getTobaccoProductStats().finishedProducts > 0 &&
+                hqOffice.size < fullHQTarget &&
+                !getBn3AgriPressureSnapshot().moderate &&
+                !getBn3AgriPressureSnapshot().severe;
+            const tobHQTarget = protectHQ
+                ? Math.min(fullHQTarget, stepLateOffice(hqOffice.size, fullHQTarget, getBn3HighBudgetLateOfficeGrowthStep(hqOffice.size)))
+                : fullHQTarget;
             const tobHQJobs = getRound2TobaccoHQJobs(tobHQTarget);
             const tobSupportTarget = getRound2TobaccoSupportTargetSize();
             const tobSupportJobs = getRound2TobaccoSupportJobs();
@@ -4466,6 +4476,16 @@ export async function main(ns) {
                     if (canSpend(cost, reserve) && canSupportBn3Expansion(additionalEmployees, additionalMoraleOffices)) {
                         fillOffice(C.DIV_TOBACCO, C.HQ_CITY, tobHQTarget, tobHQJobs);
                         return `Tobacco HQ office -> ${tobHQTarget}`;
+                    }
+                    if (protectHQ && canSupportBn3Expansion(additionalEmployees, additionalMoraleOffices)) {
+                        const finance = getRound2FinanceSnapshot();
+                        const eta = estimateFundsWaitSeconds(cost + reserve, finance.funds, finance.profit);
+                        if (Number.isFinite(eta) && eta <= 1200) {
+                            // The bootstrap path runs before dynamic late selection.
+                            // Do not buy another support warehouse just before the
+                            // HQ step becomes affordable, resetting the savings clock.
+                            return null;
+                        }
                     }
                 }
                 else {
@@ -6843,7 +6863,8 @@ export async function main(ns) {
             const finance = getBn3LateFinanceProfile(bestOffer);
             const hqNeeded = useBn3HighBudgetRound2() &&
                 shouldPrioritizeBn3LateTobaccoExpansion(bestOffer, stagnantChecks) &&
-                getBn3LateTobaccoHeadcountDeficit(bestOffer, stagnantChecks).hqDeficit >= 3;
+                Number(c.getOffice(C.DIV_TOBACCO, C.HQ_CITY).size ?? 0) <
+                    getRound2TobaccoHQTargetSize();
             const decision = prioritizeProductHQ(candidates, hqNeeded) ??
                 chooseBn3DynamicLateCandidate(candidates, finance);
             if (decision.mode === 'bundle' && decision.packageNow?.picked?.length) {
