@@ -54,3 +54,10 @@ export function agriProductionPotential(jobs,divisionMult=1,factories=0){
     const total=ops+eng+management;
     return total>0 ? .05*(ops**.4+eng**.3)*(1+management/(1.2*total))*Math.max(1,divisionMult)*(1+.03*Math.max(0,factories)) : 0;
 }
+
+// The PURCHASE step follows START. Wait for a newly completed START so
+// the measured inventory is after the prior production/sale, regardless
+// of when the worker resumed or how long a reinvest action took.
+export async function awaitSupplyWindow(nextUpdate){
+    while(await nextUpdate()!=='START') { /* observe actual market state */ }
+}

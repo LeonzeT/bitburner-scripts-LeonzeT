@@ -1,4 +1,4 @@
-import { planAgriSupply, boundedSellOrder, agriProductionPotential } from "./round1-supply.js";
+import { planAgriSupply, boundedSellOrder, agriProductionPotential, awaitSupplyWindow } from "./round1-supply.js";
 import { workerLease, handoff } from "/corp/lifecycle.js";
 import { readProfile, privateLimit, target as offerGoal, accept as confirmOffer } from '/corp/economics.js';
 /**
@@ -3352,7 +3352,8 @@ export async function main(ns) {
         while (true) {
             const lateRound1Window = spendingFrozen ||
                 bestOffer >= round1SoftFloor * C.ROUND1_ROUTE_LATE_WINDOW_SOFT_FLOOR_PCT;
-            await waitCycles(1);
+            printCorpDebugDump();
+            await awaitSupplyWindow(()=>c.nextUpdate());
             let round1ActionState = '';
             const startupSupplyProfile = !spendingFrozen && bestOffer < C.ROUND1_REINVEST_TRIGGER
                 ? 'startup'

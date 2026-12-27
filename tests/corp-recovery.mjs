@@ -85,3 +85,23 @@ const {agriProductionPotential}=await import('../corp/round1-supply.js');
 assert.equal(agriProductionPotential({},10,4),0);
 assert.ok(agriProductionPotential({Operations:100,Engineer:100,Management:100},100,0)>40);
 assert.ok(agriProductionPotential({Operations:100,Engineer:100,Management:100},100,4)>agriProductionPotential({Operations:100,Engineer:100,Management:100},100,0));
+
+// Test each resume state, including after PURCHASE. Only a fresh START
+// is a valid inventory sampling window for the following purchase.
+const {awaitSupplyWindow}=await import('../corp/round1-supply.js');
+const cycleStates=['START','PURCHASE','PRODUCTION','EXPORT','SALE'];
+for(let start=0;start<cycleStates.length;start++){
+    let index=start, count=0;
+    await awaitSupplyWindow(async()=>{assert.ok(++count<=5);return cycleStates[index++%5];});
+    assert.equal(cycleStates[(index-1)%5],'START');
+}
+// If a post-purchase inventory of 100 units is sampled for the next order,
+// current-cycle consumption makes that subtraction stale. Aligning with
+// START instead sees zero and supplies a full cycle rather than alternation.
+let stateIndex=2, stored=100;
+await awaitSupplyWindow(async()=>{const state=cycleStates[stateIndex++%5];if(state==='PRODUCTION')stored=0;return state});
+assert.equal(stored,0);
+const aligned=planAgriSupply({capacity:840,used:660,prod:20,inputs:[{name:'Water',coeff:.5,size:.05,stored,target:100},{name:'Chemicals',coeff:.2,size:.05,stored,target:40}],outputSize:.08});
+assert.equal(aligned.orders[0].buy,10);
+assert.equal(aligned.orders[1].buy,4);
+console.log('Purchase-aligned supply sampling passes every restart-state test.');
