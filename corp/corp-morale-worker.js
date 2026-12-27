@@ -90,10 +90,10 @@ function getMoraleUpkeepFloor(c) {
 // Native prices are PER employee; use a budget for the whole game cycle.
 // Keep at least 60 seconds' operating expenses and cap upkeep by profit,
 // with a small bounded recovery allocation for productive crisis offices.
-export function planCycleUpkeep(offices, funds, revenue, expenses) {
+export function planCycleUpkeep(offices, funds, revenue, expenses, {recoverAll=false, recoveryThreshold=75}={}) {
     const profit = Math.max(0, revenue - expenses);
     const floor = Math.max(50e6, expenses * 60);
-    const critical = offices.some(o => o.div === 'Agriculture' && o.n >= 9 && (o.energy < 75 || o.morale < 75));
+    const critical = offices.some(o => (recoverAll || o.div === 'Agriculture') && o.n >= 9 && (o.energy < recoveryThreshold || o.morale < recoveryThreshold));
     const budget = Math.max(0, Math.min(funds - floor,
         profit * 10 * .70 + (critical ? Math.max(0, funds) * .005 : 0)));
     const actions = [];

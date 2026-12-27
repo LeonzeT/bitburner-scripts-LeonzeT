@@ -294,3 +294,16 @@ assert.equal(recoveredAgriTrial(liveJobs,sample).level,2);
 assert.equal(recoveredAgriTrial(liveJobs,{...sample,stock:6000}),null);
 assert.equal(recoveredAgriTrial(liveJobs,{...sample,sold:0}),null);
 console.log('Forced-spike stage latches and healthy native office resume verified.');
+
+// Round 3 must size plans for actual hired staff, not an unfilled future target.
+const {getPrivateStageOfficeJobs}=await import(bundle('/corp/corp-round3.js'));
+assert.deepEqual(getPrivateStageOfficeJobs('Agriculture','Sector-12',20),{ops:6,eng:8,biz:1,mgmt:3,rnd:2});
+assert.deepEqual(getPrivateStageOfficeJobs('Tobacco','Aevum',20),{ops:2,eng:2,biz:0,mgmt:0,rnd:16});
+const tobaccoRecovery=[{div:'Tobacco',city:'Sector-12',n:90,energy:82,morale:89}];
+assert.equal(planCycleUpkeep(tobaccoRecovery,1e12,1e6,2e6).actions.length,0);
+const r3Plan=planCycleUpkeep(tobaccoRecovery,1e12,1e6,2e6,{recoverAll:true,recoveryThreshold:95});
+assert.equal(r3Plan.actions.length,2);
+assert.equal(r3Plan.actions.find(a=>a.type==='tea').cost,45e6);
+assert.ok(r3Plan.actions.reduce((n,a)=>n+a.cost,0)<=r3Plan.budget);
+assert.equal(planCycleUpkeep(tobaccoRecovery,1e6,1e6,2e6,{recoverAll:true,recoveryThreshold:95}).actions.length,0);
+console.log('R3 actual-staff plans and all-division bounded recovery verified.');

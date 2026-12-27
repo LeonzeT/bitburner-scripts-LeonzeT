@@ -1,3 +1,4 @@
+import { planCycleUpkeep } from '/corp/corp-morale-worker.js';
 import { handoff } from "/corp/lifecycle.js";
 import { readProfile, privateLimit, target as offerGoal, accept as confirmOffer } from '/corp/economics.js';
 /**
@@ -12,6 +13,30 @@ import { makeWarehouseReliefFunctions } from '/corp/corp-warehouse-relief.js';
 import { shouldBuyUpgrade } from '/corp/corp-upgrade-advisor.js';
 import { COMMON as C, ROUND3_CONSTANTS as R3} from '/corp/corp-constants.js';
 //
+export function getPrivateStageOfficeJobs(div, city, size) {
+        if (size <= 0)
+            return { ops: 0, eng: 0, biz: 0, mgmt: 0, rnd: 0 };
+        if (div === C.DIV_TOBACCO) {
+            if (city === C.HQ_CITY) {
+                const eng = Math.max(1, Math.floor(size * 0.40));
+                const mgmt = Math.max(1, Math.floor(size * 0.25));
+                const ops = Math.max(1, Math.floor(size * 0.15));
+                const biz = Math.max(1, Math.floor(size * 0.10));
+                const rnd = Math.max(0, size - eng - mgmt - ops - biz);
+                return { ops, eng, biz, mgmt, rnd };
+            }
+            const rnd = Math.max(1, Math.floor(size * 0.80));
+            const eng = Math.max(1, Math.floor(size * 0.10));
+            const ops = Math.max(0, size - rnd - eng);
+            return { ops, eng, biz: 0, mgmt: 0, rnd };
+        }
+        const eng = Math.max(1, Math.floor(size * 0.40));
+        const ops = Math.max(1, Math.floor(size * 0.30));
+        const mgmt = Math.max(1, Math.floor(size * 0.15));
+        const rnd = Math.max(1, Math.floor(size * 0.10));
+        const biz = Math.max(0, size - eng - ops - mgmt - rnd);
+        return { ops, eng, biz, mgmt, rnd };
+    }
 export async function main(ns) {
     const opts = parseOptions(ns, R3.argsSchema, R3.ARG_ALIASES);
     ns.disableLog('ALL');
@@ -976,9 +1001,14 @@ export async function main(ns) {
     if (phase >= 3) {
         lockBn3HighBudgetRound2Profile();
     }
+    async function nextCorpUpdate() {
+        const completed = await c.nextUpdate();
+        if (completed === 'START') boostMorale(C.DIV_TOBACCO, C.DIV_AGRI, C.DIV_CHEM);
+        return completed;
+    }
     async function waitCycles(n = 1) {
         printCorpDebugDump();
-        await ns.sleep(C.CYCLE_MS * n);
+        for (let i = 0; i < n; i++) while (await nextCorpUpdate() !== 'START') { /* actual cycle */ }
     }
     function getCorpStateName() {
         try {
@@ -990,7 +1020,7 @@ export async function main(ns) {
     }
     async function waitForFreshPurchasePass() {
         // nextUpdate resolves with the state that just completed, including during bonus time.
-        while (await c.nextUpdate() !== "PURCHASE") { /* wait */ }
+        while (await nextCorpUpdate() !== "PURCHASE") { /* wait */ }
         return true;
     }
     async function waitUntilNotPurchase(timeoutMs = C.CYCLE_MS + 5000) {
@@ -1179,7 +1209,7 @@ export async function main(ns) {
         } finally {
             for (const mat of Object.keys(targets)) c.buyMaterial(div,city,mat,0);
         }
-        if (anyNeeded) while (await c.nextUpdate() !== 'START') { /* settle before next city */ }
+        if (anyNeeded) while (await nextCorpUpdate() !== 'START') { /* settle before next city */ }
     }
     async function applyBoostMaterialsBatch(div, cityTargets, reserve = 0) {
         const targetsByCity = Object.fromEntries(Object.entries(cityTargets ?? {}).filter(([, targets]) => targets && Object.keys(targets).length > 0));
@@ -2865,36 +2895,26 @@ export async function main(ns) {
     function boostMorale(...divs) {
         latestTeaSpend = 0;
         latestPartySpend = 0;
-        const upkeepFloor = getMoraleUpkeepFloor();
-        const now = Date.now();
-        for (const div of divs)
-            for (const city of C.CITIES) {
-                try {
-                    const office = c.getOffice(div, city);
-                    if (office.numEmployees < 9)
-                        continue;
-                    const key = getOfficeSpendKey(div, city);
-                    if ((office.avgEnergy ?? 100) < C.CORP_ENERGY_THRESHOLD &&
-                        now >= Number(teaCooldownByOffice[key] ?? 0) &&
-                        c.getCorporation().funds - C.CORP_TEA_COST >= upkeepFloor) {
-                        c.buyTea(div, city);
-                        teaCooldownByOffice[key] = now + C.CORP_MORALE_ACTION_COOLDOWN_MS;
-                        latestTeaSpend += C.CORP_TEA_COST;
-                    }
-                    const moraleGap = Math.max(0, C.CORP_MORALE_THRESHOLD - Number(office.avgMorale ?? 100));
-                    if (moraleGap <= 0)
-                        continue;
-                    if (now < Number(partyCooldownByOffice[key] ?? 0))
-                        continue;
-                    const partySpend = clamp(Math.round(office.numEmployees * moraleGap * 15e3), C.CORP_MORALE_PARTY_SPEND_MIN, C.CORP_MORALE_PARTY_SPEND_MAX);
-                    if (c.getCorporation().funds - partySpend < upkeepFloor)
-                        continue;
-                    c.throwParty(div, city, partySpend);
-                    partyCooldownByOffice[key] = now + C.CORP_MORALE_ACTION_COOLDOWN_MS;
-                    latestPartySpend += partySpend;
-                }
-                catch { }
-            }
+        const offices = [];
+        for (const div of divs) for (const city of C.CITIES) {
+            try {
+                const o = c.getOffice(div, city);
+                offices.push({div, city, n:Number(o.numEmployees), energy:Number(o.avgEnergy),
+                    morale:Number(o.avgMorale), autoTea:o.autoTea, autoParty:o.autoParty});
+            } catch { }
+        }
+        const corp = c.getCorporation();
+        // R3/R4 has working capital and productive Tobacco offices, so recover
+        // all divisions before waiting for 75% crisis; per-head prices still apply.
+        const plan = planCycleUpkeep(offices, Number(corp.funds), Number(corp.revenue),
+            Number(corp.expenses), {recoverAll:true, recoveryThreshold:95});
+        for (const a of plan.actions) {
+            if (Number(c.getCorporation().funds) - a.cost < plan.floor) continue;
+            try {
+                if (a.type === 'tea' && c.buyTea(a.div,a.city)) latestTeaSpend += a.cost;
+                else if (a.type === 'party' && c.throwParty(a.div,a.city,a.unit)>0) latestPartySpend += a.cost;
+            } catch { }
+        }
     }
     // Spike-mode morale management: bypasses the upkeep floor check entirely.
     // During debt-spike, funds are deeply negative but tea ($500k) and minimum
@@ -3071,30 +3091,6 @@ export async function main(ns) {
             return 0;
         return targets.tobAdvert;
     }
-    function getPrivateStageOfficeJobs(div, city, size) {
-        if (size <= 0)
-            return { ops: 0, eng: 0, biz: 0, mgmt: 0, rnd: 0 };
-        if (div === C.DIV_TOBACCO) {
-            if (city === C.HQ_CITY) {
-                const eng = Math.max(1, Math.floor(size * 0.40));
-                const mgmt = Math.max(1, Math.floor(size * 0.25));
-                const ops = Math.max(1, Math.floor(size * 0.15));
-                const biz = Math.max(1, Math.floor(size * 0.10));
-                const rnd = Math.max(0, size - eng - mgmt - ops - biz);
-                return { ops, eng, biz, mgmt, rnd };
-            }
-            const rnd = Math.max(1, Math.floor(size * 0.80));
-            const eng = Math.max(1, Math.floor(size * 0.10));
-            const ops = Math.max(0, size - rnd - eng);
-            return { ops, eng, biz: 0, mgmt: 0, rnd };
-        }
-        const eng = Math.max(1, Math.floor(size * 0.40));
-        const ops = Math.max(1, Math.floor(size * 0.30));
-        const mgmt = Math.max(1, Math.floor(size * 0.15));
-        const rnd = Math.max(1, Math.floor(size * 0.10));
-        const biz = Math.max(0, size - eng - ops - mgmt - rnd);
-        return { ops, eng, biz, mgmt, rnd };
-    }
     function keepPrivateStageJobsCurrent(stageName) {
         for (const div of [C.DIV_AGRI, C.DIV_CHEM, C.DIV_TOBACCO]) {
             if (!hasDiv(div))
@@ -3102,9 +3098,10 @@ export async function main(ns) {
             for (const city of C.CITIES) {
                 try {
                     const office = c.getOffice(div, city);
-                    const targetSize = Math.max(Number(office.size ?? 0), getPrivateStageOfficeTarget(stageName, div, city));
-                    if ((office.numEmployees ?? 0) > 0) {
-                        assignJobs(div, city, getPrivateStageOfficeJobs(div, city, Math.max(targetSize, office.numEmployees ?? 0)));
+                    // Plan for actual hired staff; future office targets must not crowd out other roles.
+                    const staffed = Number(office.numEmployees ?? 0);
+                    if (staffed > 0) {
+                        assignJobs(div, city, getPrivateStageOfficeJobs(div, city, staffed));
                     }
                 }
                 catch { }
@@ -3655,7 +3652,6 @@ export async function main(ns) {
         }
         maintainChemTobPlantRelief();
         maintainChemicalsRelief();
-        boostMorale(C.DIV_TOBACCO, C.DIV_AGRI, C.DIV_CHEM);
         tryResearch(C.DIV_TOBACCO, C.TOB_RESEARCH);
         tryResearch(C.DIV_AGRI, C.MAT_RESEARCH);
         tryResearch(C.DIV_CHEM, C.MAT_RESEARCH);
@@ -3860,8 +3856,7 @@ export async function main(ns) {
         let idleRampChecks = 0;
         while (!isPostRound2BootstrapReady()) {
             await waitCycles(1);
-            boostMorale(C.DIV_TOBACCO, C.DIV_AGRI, C.DIV_CHEM);
-            if (c.hasUnlock(C.UNLOCKS.smartSupply)) {
+                if (c.hasUnlock(C.UNLOCKS.smartSupply)) {
                 stopRound1AgriSupply();
                 stopChemicalWaterSupply();
                 enableSmartSupply(C.DIV_AGRI);
@@ -3946,7 +3941,6 @@ export async function main(ns) {
                         c.upgradeWarehouse(div, city, 6 - wh.level);
                 }
                 catch { }
-        boostMorale(C.DIV_TOBACCO, C.DIV_AGRI, C.DIV_CHEM);
         // Top up boosts using Lagrange-optimal targets for the post-upgrade warehouse size.
         log(ns, 'INFO: Topping up boost materials...', true);
         for (const city of C.CITIES) {
