@@ -107,3 +107,15 @@ diagnostics per strategy, all 18 routes were verified and the minimum
 observed Tobacco effective/base rating was 1.0 (floating-point tolerance).
 The peak sampled warehouse utilization was 100.0% on baseline versus
 81.1% on candidate, not merely an ending snapshot.
+
+Extended stress (one matched seed, 5,000 market cycles, 50,000 game
+seconds): mean profit $611.3M/sec baseline versus $999.3M/sec candidate
+(+63.5%), player dividends $37.59B versus $123.08B (3.27x), final
+profit $707.4M/sec versus $1.332B/sec, final cash $275.9B versus $43.76T.
+Every one of 5,000 sampled route diagnostics per strategy was ready.
+Candidate had 0 product-city under-sell observations versus 13,640 for
+baseline, and 4 loss-making market cycles versus 106. Both strategies
+had a transient zero effective/base observation during the extended
+run; all ending product ratios were 1.0. These diagnostics are
+observations, not a proof of every API interaction outside the
+isolated harness.
