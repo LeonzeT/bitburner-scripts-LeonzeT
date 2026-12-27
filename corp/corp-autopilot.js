@@ -23,6 +23,8 @@ export async function main(ns) {
         ["income-mode", false],
         ["debug",     false],
         ["disable-material-pricing",false],
+        ["late-scale",false],
+        ["growth-mode",false],
     ]);
 
     ns.disableLog("ALL");
@@ -32,6 +34,8 @@ export async function main(ns) {
     const api = ns.corporation;
     const policy = readProfile(ns);
     const incomeMode = !!flags["income-mode"];
+    const growthMode = !!flags["growth-mode"];
+    const lateScale = !!flags["late-scale"];
 
     const SNAPSHOT_FILE = "/Temp/dashboard-corp.txt";
     const UPDATE_MS     = 5000;
@@ -533,7 +537,9 @@ export async function main(ns) {
     function updateEconomicMode(corp) {
         let nextMode = "growth";
         if (isPublic(corp)) {
-            if (incomeMode) {
+            if (growthMode) {
+                nextMode = "growth";
+            } else if (incomeMode) {
                 nextMode = "income-forced";
             } else if (state.economicMode === "income-auto") {
                 nextMode = shouldExitAutoIncome(corp) ? "growth" : "income-auto";
@@ -793,19 +799,24 @@ export async function main(ns) {
         return { mode: "buy", candidate: bestAffordable, packageNow, bestBlocked };
     }
 
+    function lateScaleActive(corp) {
+        return lateScale && isPublic(corp) && operatingProfit(corp)>0 &&
+            hasUnlock("Shady Accounting") && hasUnlock("Government Partnership") &&
+            Number(corp.revenue)>=1e12;
+    }
     function getDynamicSpendCandidates(corp) {
         if (!useDynamicOptimizer(corp)) return [];
         const candidates = [];
         const profile = getDynamicSpendingProfile(corp);
         const { funds, profit, margin } = profile;
         const throughputBias = margin < 0.45 ? 1.15 : 1.0;
+        const late=lateScaleActive(corp);
 
         for (const upg of [U.smartFactories, U.smartStorage, U.salesBots, U.insight, ...DYNAMIC_EMPLOYEE_UPGRADES]) {
             const target = Math.max(1, getStageUpgradeTarget(upg, corp));
             const level = safe(() => api.getUpgradeLevel(upg), 0);
             const cost = safe(() => api.getUpgradeLevelCost(upg), Infinity);
             const ta2Gain = upg===U.salesBots ? projectedTa2SalesGain(1+.01/getUpgradeMultiplierEstimate(U.salesBots,level)) : 0;
-            if(level>=target && !eligibleDiscretionary(cost,ta2Gain,profile.spendable))continue;
             let relGain = 0;
             if (upg === U.smartFactories) relGain = (0.03 / getUpgradeMultiplierEstimate(upg, level)) * throughputBias;
             else if (upg === U.smartStorage) relGain = (0.10 / getUpgradeMultiplierEstimate(upg, level)) * 0.8 * throughputBias;
@@ -826,6 +837,13 @@ export async function main(ns) {
             }
             else if (upg === U.insight) relGain = (0.05 / getUpgradeMultiplierEstimate(upg, level)) * 0.08;
             else relGain = (0.10 / getUpgradeMultiplierEstimate(upg, level)) * 0.12 * throughputBias;
+            // Above mandatory floors, keep proven TA2 sales gains and permit
+            // conservative growth estimates only after full dividend tax relief.
+            // Do not buy unlimited storage or research on a hypothetical return.
+            const estimatedGrowth=(upg===U.smartFactories||DYNAMIC_EMPLOYEE_UPGRADES.includes(upg))
+                ? Math.max(0,profit)*relGain*.30 : 0;
+            const additionalGain=upg===U.salesBots?ta2Gain:late?estimatedGrowth:0;
+            if(level>=target&&!eligibleDiscretionary(cost,additionalGain,profile.spendable))continue;
             const candidate = buildDynamicCandidate({
                 id: `upg-${upg}`,
                 label: upg,
@@ -833,7 +851,7 @@ export async function main(ns) {
                 relGain,
                 corp,
                 profile,
-                provenGain:level>=target ? ta2Gain : null,
+                provenGain:level>=target ? additionalGain : null,
                 perform: () => safe(() => api.levelUpgrade(upg), false) !== false ? `${upg} -> ${safe(() => api.getUpgradeLevel(upg), level)}` : null,
             });
             if (candidate) candidates.push(candidate);
@@ -1158,7 +1176,12 @@ export async function main(ns) {
             else baseTarget = city === HQ_CITY ? 90 : 45;
         }
 
-        return Math.max(baseTarget, getStageMinOfficeTarget(divName, city, corp));
+        const floor=Math.max(baseTarget, getStageMinOfficeTarget(divName, city, corp));
+        if(!lateScaleActive(corp))return floor;
+        // HQ development is the primary bottleneck; increase support more slowly.
+        const tier=clamp(1+Math.log10(Math.max(1e12,rev)/1e12),1,4);
+        const factor=divName===TOB?(city===HQ_CITY?2*tier:1.25*tier):divName===AGRI?Math.min(2,tier):1;
+        return Math.max(floor,Math.ceil(floor*factor/3)*3);
     }
 
     // Job distribution per division and role.
