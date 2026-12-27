@@ -105,3 +105,16 @@ const aligned=planAgriSupply({capacity:840,used:660,prod:20,inputs:[{name:'Water
 assert.equal(aligned.orders[0].buy,10);
 assert.equal(aligned.orders[1].buy,4);
 console.log('Purchase-aligned supply sampling passes every restart-state test.');
+
+// Phase 4 native telemetry: 96.2% average fill with 90,828 Water and
+// 25,769 Chemicals across 6 cities. Model a saturated city and ensure
+// inherited Round 1 supply logic sells only surplus and preserves inputs.
+const r2Inputs=[
+    {name:'Water',coeff:.5,size:.05,stored:90828/6,target:285*.5*10},
+    {name:'Chemicals',coeff:.2,size:.05,stored:25769/6,target:285*.2*10},
+];
+const r2Plan=planAgriSupply({capacity:2000,used:2000,prod:285,cycle:10,refresh:10,inputs:r2Inputs,outputSize:.08});
+assert.ok(r2Plan.pressured && r2Plan.orders.every(o=>o.buy===0));
+assert.ok(r2Plan.orders.some(o=>o.sell));
+assert.ok(r2Plan.orders.every((o,i)=>o.keep>=285*r2Inputs[i].coeff*10));
+console.log('Phase 4 saturated Agriculture input recovery passed.');
