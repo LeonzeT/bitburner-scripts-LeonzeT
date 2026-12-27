@@ -7,9 +7,9 @@ const moduleSources=new Map();
 function bundle(path) {
     if(moduleSources.has(path))return moduleSources.get(path);
     const code=path==='/helpers.js' ? 'export const formatMoney=String' : read(path);
-    const result=url(code.replace(/(?<=from )(['"])([./][^'"]+\.js)\1/g,(match,q,file) => {
+    const result=url(code.replace(/^(import .*? from )(['"])([./][^'"]+\.js)\2/gm,(match,prefix,q,file) => {
         const child=file.startsWith('/')?file:new URL(file,'https://test'+path).pathname;
-        return q+bundle(child)+q;
+        return prefix+q+bundle(child)+q;
     }));
     moduleSources.set(path,result);return result;
 }
@@ -111,3 +111,26 @@ for(const [pub,phase,done,divisions,expected] of [
  if(!pub)assert.equal(files['/corp-setup-done.txt'],undefined);
 }
 console.log('Live router rejects stale IPO flags and recognizes actual public corp.');
+
+// Real phase-4 entrypoint: regress the live ReferenceError before lock acquisition.
+// The warehouse-relief and product callbacks must share the strategy scope.
+{
+    const round2Wait=await script('/corp/corp-round2-wait.js');
+    const stop=Error('round 2 worker reached live lock');
+    let reached=false,files={'/Temp/corp-setup-phase.txt':'4'};
+    const noop=()=>{};
+    const corporation={
+        hasCorporation:()=>true,
+        getCorporation:()=>({name:'Test',funds:105e9,divisions:['Agriculture','Chemical','Tobacco'],public:false}),
+        getInvestmentOffer:()=>({round:2,funds:1.47e12}),
+        getIndustryData:()=>({}),getMaterialData:()=>({size:.05})
+    };
+    const ns={corporation,pid:17,args:['--no-tail'],ui:{openTail:noop},
+        getResetInfo:()=>({currentNode:3}),read:k=>files[k]||'',write:(k,v)=>files[k]=v,
+        rm:k=>delete files[k],fileExists:k=>k in files,ps:()=>[],atExit:noop,
+        tprint:s=>{if(s.includes('Worker lock acquired')){reached=true;throw stop;}},
+        print:noop,getScriptName:()=>'corp/corp-round2-wait.js',getHostname:()=>'home',disableLog:noop,clearLog:noop};
+    try{await round2Wait(ns)}catch(e){if(e!==stop)throw e;}
+    assert.ok(reached,'round 2 actual main reached its worker lock');
+}
+console.log('Round 2 live private entrypoint regression passed.');
