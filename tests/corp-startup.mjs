@@ -260,3 +260,18 @@ for(let i=0;i<5;i++)blocked=stepAgriJobs(blocked,{...sample,production:780,sold:
 assert.equal(blocked.level,0);assert.equal(blocked.done,true);
 assert.ok(AGRI_JOB_TRIALS.every(j=>Object.values(j).reduce((a,b)=>a+b,0)===9));
 console.log('Phase4 workforce trials increase realized sales or roll back; delayed samples, backlog, and fixed staffing verified.');
+
+// Actual BN3 phase4 prices and base inventories show large unrealized
+// productivity in cash-funded Hardware/AI/Robots, not expensive RE.
+const {planProductiveBoost}=await import(bundle('/corp/corp-round2-wait.js'));
+const mats=[{name:'Hardware',stored:2520,price:7910,size:.06,factor:.20,cap:6300},
+    {name:'Robots',stored:86,price:74609,size:.50,factor:.30,cap:600},
+    {name:'AI Cores',stored:2268,price:16104,size:.10,factor:.30,cap:5670}];
+const boost=planProductiveBoost(mats,2750*.62-1064,1e8);
+assert.ok(boost.cost<=1e8+1&&boost.space<=2750*.62-1064+1e-6);
+assert.ok(boost.gain>.30,'native formula predicts useful productive gain at observed prices');
+for(const o of boost.orders){const m=mats.find(m=>m.name===o.name);assert.ok(o.qty+m.stored<=m.cap);}
+assert.equal(planProductiveBoost(mats,0,1e8).orders.length,0);
+assert.equal(planProductiveBoost(mats,1000,0).orders.length,0);
+assert.equal(planProductiveBoost(mats.map(m=>({...m,price:0})),1000,1e8).orders.length,0);
+console.log('Cash/space constrained native production multiplier planner:',JSON.stringify(boost));

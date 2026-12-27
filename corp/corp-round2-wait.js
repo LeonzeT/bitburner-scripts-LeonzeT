@@ -93,6 +93,32 @@ export function stepAgriJobs(previous, sample, offset = 0) {
     return {...state,accepted:state.level,level:state.level+1,base:avg,ticks:0,sum:0,count:0,
         reason:state.level===0?'begin trial':'advance trial'};
 }
+// v3.0.2 Division.ts sums city multipliers: (product((1+.002*q)^factor))^.73.
+// A cash-financed productive boost need not use the expensive real-estate
+// portion of the original late debt-spike package. Maximize marginal log
+// production per dollar, keeping a hard space/cash ceiling.
+export function planProductiveBoost(mats, space, budget) {
+    if (![space,budget].every(Number.isFinite) || space<=0 || budget<=0)
+        return {orders:[],cost:0,space:0,gain:0};
+    const eligible=mats.filter(m=>[m.stored,m.price,m.size,m.factor,m.cap].every(Number.isFinite)&&
+        m.stored>=0&&m.price>0&&m.size>0&&m.factor>0&&m.cap>m.stored).map(m=>({...m,qty:m.stored}));
+    let spent=0,used=0,logGain=0;
+    for(let iteration=0;iteration<2500;iteration++){
+        let best=null;
+        for(const m of eligible){
+            const n=Math.floor(Math.min(m.name==='Robots'?8:64,m.cap-m.qty,
+                (budget-spent)/m.price,(space-used)/m.size)+1e-9);
+            if(n<1)continue;
+            const gain=.73*m.factor*Math.log((1+.002*(m.qty+n))/(1+.002*m.qty));
+            const score=gain/(n*m.price);
+            if(!best||score>best.score)best={m,n,gain,score};
+        }
+        if(!best)break;
+        best.m.qty+=best.n;spent+=best.n*best.m.price;used+=best.n*best.m.size;logGain+=best.gain;
+    }
+    return {orders:eligible.filter(m=>m.qty>m.stored).map(m=>({name:m.name,qty:m.qty-m.stored,price:m.price})),
+        cost:spent,space:used,gain:Math.expm1(logGain)};
+}
 // Calibrate sale pricing only at completed START boundaries. At MP the
 // market can hide substantial unused demand: full sales tell us only that
 // capacity is AT LEAST production. Search for a premium with stock feedback.
@@ -5228,6 +5254,60 @@ export async function main(ns) {
             }
             return actions;
         }
+        function tryBn3ProductiveBoostStep(reserve, bestOffer) {
+            // Separate from the late-spike strategy, never add debt or
+            // spend toward this experiment once the forced-spike gate can
+            // bank cash. Actual API bulkPurchase is synchronous and doesn't
+            // interrupt the next input purchase or leave repeated orders.
+            if (!useBn3HighBudgetRound2() || !isBn3HighBudgetBuildoutMode() ||
+                !isBn3Round2MaterialFilled() || isBn3HighBudgetForceSpikeEligible(bestOffer) ||
+                C.CITIES.some(city=>!agriJobTrials.get(city)?.done)) return null;
+            const flow=getAgriFlowNumbers(), usage=getAgriWarehouseUsageSummary();
+            if (!(flow.production>0) || flow.sell<flow.production*.95 ||
+                flow.stored>Math.max(10,flow.production*C.CYCLE_SECS*.025) || usage.peak>=.72) return null;
+            const finance=getBn3LateFinanceProfile(bestOffer);
+            if (finance.profit<=0) return null;
+            const floor=Math.max(reserve,1.25e9,finance.expenses*60);
+            const budget=Math.min(1e8,Math.max(0,finance.funds-floor)*.10,finance.profit*C.CYCLE_SECS*.85);
+            if(budget<5e6)return null;
+            const base=getBn3BaseMaterialTargets(), candidates=[];
+            for(const city of C.CITIES){
+                try{
+                    const wh=c.getWarehouse(C.DIV_AGRI,city);
+                    const office=c.getOffice(C.DIV_AGRI,city);
+                    if(office.avgMorale<95||office.avgEnergy<95)continue;
+                    const space=wh.size*.62-wh.sizeUsed;
+                    const mats=AGRI_BOOST.mats.filter(name=>name!=='Real Estate').map(name=>{
+                        const index=AGRI_BOOST.mats.indexOf(name);
+                        const data=c.getMaterial(C.DIV_AGRI,city,name);
+                        return {name,stored:Number(data.stored),price:Number(data.marketPrice),
+                            size:AGRI_BOOST.sizes[index],factor:AGRI_BOOST.factors[index],
+                            cap:name==='Robots'?Math.max(600,base[name]):base[name]*2.5};
+                    });
+                    const plan=planProductiveBoost(mats,space,budget);
+                    // Division-wide improvement is about one-sixth of the
+                    // city multiplier gain. Don't spend for tiny top-ups.
+                    if(plan.gain<.025||plan.cost<2e6)continue;
+                    candidates.push({city,plan,score:plan.gain/plan.cost});
+                }catch{}
+            }
+            candidates.sort((a,b)=>b.score-a.score||a.city.localeCompare(b.city));
+            const chosen=candidates[0];
+            if(!chosen)return null;
+            let actual=0;
+            for(const o of chosen.plan.orders){
+                try{
+                    const current=c.getMaterial(C.DIV_AGRI,chosen.city,o.name);
+                    const cost=Number(current.marketPrice)*o.qty;
+                    if(!Number.isFinite(cost)||cost<=0||actual+cost>budget+1||
+                        c.getCorporation().funds-cost<floor)continue;
+                    c.bulkPurchase(C.DIV_AGRI,chosen.city,o.name,o.qty);
+                    actual+=cost;
+                }catch{}
+            }
+            if(!actual)return null;
+            return `Agriculture ${chosen.city} productive boosts (${formatMoney(actual)}, modeled city multiplier +${(chosen.plan.gain*100).toFixed(1)}%)`;
+        }
         async function tryBn3Round2MaterialStep(reserve) {
             const targets = getBn3MaterialTargets();
             const targetProfile = getBn3MaterialTargetProfileLabel();
@@ -7437,6 +7517,8 @@ export async function main(ns) {
                     return ret('bn3-smart-supply', 'Purchased Smart Supply');
                 }
             }
+            const productiveBoostAction=tryBn3ProductiveBoostStep(reserve,bestOffer);
+            if(productiveBoostAction)return ret('bn3-productive-boost',productiveBoostAction);
             const bootstrapActions = runBn3Round2BootstrapBatch(reserve, bestOffer, stagnantChecks, postfillActive);
             if (bootstrapActions.length > 0)
                 return ret('bn3-bootstrap', bootstrapActions.join(', '));
