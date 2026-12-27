@@ -119,6 +119,23 @@ export function planProductiveBoost(mats, space, budget) {
     return {orders:eligible.filter(m=>m.qty>m.stored).map(m=>({name:m.name,qty:m.qty-m.stored,price:m.price})),
         cost:spent,space:used,gain:Math.expm1(logGain)};
 }
+// The forced-spike cash gate is a one-time admission condition, not
+// a requirement to keep $25B after purchasing materials. Persist the
+// qualified/armed stages across worker reloads within this corporation.
+export function advanceRound2Spike(previous, identity, {round,offer,funds,trigger,cashTarget,ready}) {
+    const prior=previous?.identity===identity&&round===2?previous:{identity,qualified:false,armed:false};
+    const qualified=round===2&&Boolean(prior.qualified||(ready&&offer>=trigger));
+    const armed=qualified&&Boolean(prior.armed||(ready&&funds>=cashTarget));
+    return {identity,qualified,armed};
+}
+export function recoveredAgriTrial(jobs,sample) {
+    const level=AGRI_JOB_TRIALS.findIndex(j=>j.ops===jobs?.Operations&&j.eng===jobs?.Engineer&&
+        j.biz===jobs?.Business&&j.mgmt===jobs?.Management);
+    if(level<=0||sample.production<=0||sample.sold<sample.production*.95||
+        sample.stock>Math.max(10,sample.production*10*.025)||sample.capacityUsed>=.72||
+        sample.energy<95||sample.morale<95)return null;
+    return {level,accepted:level,base:sample.sold,ticks:0,sum:0,count:0,done:true,reason:'recovered live mix'};
+}
 // Calibrate sale pricing only at completed START boundaries. At MP the
 // market can hide substantial unused demand: full sales tell us only that
 // capacity is AT LEAST production. Search for a premium with stock feedback.
@@ -1079,7 +1096,7 @@ export async function main(ns) {
         function isBn3HighBudgetForceSpikeEligible(offerFunds = latestRound2Offer) {
             if (!useBn3HighBudgetRound2())
                 return false;
-            if (Number(offerFunds ?? 0) < R2W.ROUND2_BN3_HIGH_BUDGET_FORCE_SPIKE_TRIGGER)
+            if (!forceSpikeState?.qualified && Number(offerFunds ?? 0) < R2W.ROUND2_BN3_HIGH_BUDGET_FORCE_SPIKE_TRIGGER)
                 return false;
             if (!hasDiv(C.DIV_AGRI) || !hasDiv(C.DIV_CHEM) || !hasDiv(C.DIV_TOBACCO))
                 return false;
@@ -1091,7 +1108,7 @@ export async function main(ns) {
             if (!isBn3HighBudgetForceSpikeEligible(offerFunds))
                 return false;
             try {
-                return Number(c.getCorporation().funds ?? 0) >= R2W.ROUND2_BN3_HIGH_BUDGET_FORCE_SPIKE_CASH_TARGET;
+                return Boolean(forceSpikeState?.armed) || Number(c.getCorporation().funds ?? 0) >= R2W.ROUND2_BN3_HIGH_BUDGET_FORCE_SPIKE_CASH_TARGET;
             }
             catch {
                 return false;
@@ -1265,6 +1282,13 @@ export async function main(ns) {
                 bn3HighBudgetLateSpikeHoldChecks = 0;
             }
             if (!bn3HighBudgetLateSpikeSeen) {
+                // Bank toward the already-qualified cash gate before
+                // considering acceptance. Ordinary stagnation is expected
+                // while saving and must not end the strategy early.
+                if(forceSpikeEligible && !isBn3HighBudgetForceSpikeReady(offerFunds)){
+                    noteBn3Gate('post-5t-hold', `BN3 qualified spike banking ${formatMoney(c.getCorporation().funds)}/${formatMoney(R2W.ROUND2_BN3_HIGH_BUDGET_FORCE_SPIKE_CASH_TARGET)} before the ${formatMoney(acceptTarget)} acceptance goal.`);
+                    return {hold:true,acceptTarget};
+                }
                 bn3HighBudgetPostTargetHoldChecks += 1;
                 const blockerSummary = formatBn3HighBudgetLateSpikeBlockers(getBn3HighBudgetLateSpikeBlockers());
                 const holdCheckLimit = forceSpikeEligible
@@ -1406,6 +1430,27 @@ export async function main(ns) {
         let bn3DynamicLateRecoveryLabel = '';
         let bn3DynamicLateRecoveryRatio = C.ROUND2_BN3_DYNAMIC_RECOVERY_RATIO;
         let bn3DynamicLateRecoveryStagnation = C.ROUND2_BN3_DYNAMIC_RECOVERY_STAGNATION;
+        const forceSpikeFile='/Temp/corp-round2-spike-state.txt';
+        const forceSpikeIdentity=(()=>{
+            try {const r=ns.getResetInfo();return JSON.stringify([r.currentNode,r.lastNodeReset,c.getCorporation().name]);}
+            catch{return '';}
+        })();
+        let forceSpikeState=forceSpikeIdentity?readJsonFile(forceSpikeFile,null):null;
+        if(forceSpikeState?.identity!==forceSpikeIdentity)forceSpikeState=null;
+        function observeForceSpike(offer) {
+            if(!useBn3HighBudgetRound2())return;
+            const next=advanceRound2Spike(forceSpikeState,forceSpikeIdentity,{
+                round:offer.round,offer:offer.funds,funds:Number(c.getCorporation().funds),
+                trigger:R2W.ROUND2_BN3_HIGH_BUDGET_FORCE_SPIKE_TRIGGER,
+                cashTarget:R2W.ROUND2_BN3_HIGH_BUDGET_FORCE_SPIKE_CASH_TARGET,
+                ready:isBn3HighBudgetPostfillUnlocked(),
+            });
+            if(JSON.stringify(next)!==JSON.stringify(forceSpikeState)){
+                forceSpikeState=next;
+                if(forceSpikeIdentity)try{ns.write(forceSpikeFile,JSON.stringify(next),'w');}catch{}
+                if(next.armed)log(ns,'INFO: Forced Round 2 spike cash gate reached; material-fill authorization latched until settlement.',true,'info');
+            }
+        }
         let bn3HighBudgetPostTargetHoldActive = false;
         let bn3HighBudgetPostTargetHoldChecks = 0;
         let bn3HighBudgetLateSpikeSeen = false;
@@ -4301,21 +4346,26 @@ export async function main(ns) {
                                             : getRound2AgriJobs(office.size);
                         let selectedJobs = agriJobs;
                         if (adaptivePrice && !preserveOffer && !stabilizeOffer && !pressureRelief &&
-                            !postfillRelief && bn3PostfillSalesMode === 'balanced' && office.size === 9 && office.numEmployees === 9 &&
-                            isBn3HighBudgetBuildoutMode()) {
+                            !postfillRelief && bn3PostfillSalesMode === 'balanced' && office.size === 9 && office.numEmployees === 9) {
                             const food=c.getMaterial(C.DIV_AGRI,city,'Food'), plants=c.getMaterial(C.DIV_AGRI,city,'Plants');
-                            const prev=agriJobTrials.get(city);
-                            const next=stepAgriJobs(prev,{
+                            const sample={
                                 production:Number(food.productionAmount)+Number(plants.productionAmount),
                                 sold:Number(food.actualSellAmount)+Number(plants.actualSellAmount),
                                 stock:Number(food.stored)+Number(plants.stored),
                                 capacityUsed:warehouse.sizeUsed/warehouse.size,
                                 morale:Number(office.avgMorale),energy:Number(office.avgEnergy),
-                            },C.CITIES.indexOf(city)*3);
-                            agriJobTrials.set(city,next);
-                            selectedJobs=AGRI_JOB_TRIALS[next.level];
-                            if (prev && (prev.level!==next.level || prev.done!==next.done))
-                                log(ns,`INFO: Agriculture ${city} job mix ${next.level} (${next.reason}); baseline sold ${next.base.toFixed(1)}/s.`,false);
+                            };
+                            const prev=agriJobTrials.get(city)??recoveredAgriTrial(office.employeeJobs,sample);
+                            // During the spike, retain verified mixes and
+                            // roll back pressure, but do not initiate trials.
+                            const next=isBn3HighBudgetBuildoutMode()||prev?.done?
+                                stepAgriJobs(prev,sample,C.CITIES.indexOf(city)*3):null;
+                            if(next){
+                                agriJobTrials.set(city,next);
+                                selectedJobs=AGRI_JOB_TRIALS[next.level];
+                                if (prev && (prev.level!==next.level || prev.done!==next.done))
+                                    log(ns,`INFO: Agriculture ${city} job mix ${next.level} (${next.reason}); baseline sold ${next.base.toFixed(1)}/s.`,false);
+                            }
                         } else agriJobTrials.delete(city);
                         fillOffice(C.DIV_AGRI, city, office.size, selectedJobs);
                     }
@@ -8136,6 +8186,7 @@ export async function main(ns) {
                     bestRound2Offer = offer.funds;
                 }
                 latestRound2Offer = offer.funds;
+                observeForceSpike(offer);
                 const meaningfulGain = Math.max(C.ROUND2_STAGNATION_ABS, lastMeaningfulRound2Offer * C.ROUND2_STAGNATION_PCT);
                 if (offer.funds >= lastMeaningfulRound2Offer + meaningfulGain) {
                     lastMeaningfulRound2Offer = offer.funds;
@@ -8186,8 +8237,8 @@ export async function main(ns) {
                 const highBudgetAcceptTarget = highBudgetAcceptDecision?.acceptTarget ?? (useBn3Hard5tGoal() ? C.MIN_ROUND2 : offerGoal(policy,2,C.MIN_ROUND2));
                 if (offer.round === 2 &&
                     !highBudgetAcceptDecision?.hold &&
-                    (offer.funds >= highBudgetAcceptTarget || highBudgetAcceptDecision?.forceAccept)) {
-                    if (!confirmOffer(c,2,Math.max(offer.funds,300e9-c.getCorporation().funds))) { await ns.sleep(1000); continue; }
+                    (offer.funds >= highBudgetAcceptTarget || (!useBn3HighBudgetRound2() && highBudgetAcceptDecision?.forceAccept))) {
+                    if (!confirmOffer(c,2,Math.max(offer.funds,highBudgetAcceptTarget,300e9-c.getCorporation().funds))) { await ns.sleep(1000); continue; }
                     log(ns, highBudgetAcceptDecision?.acceptReason
                         ? `INFO: Accepted Round 2 BN3 ${highBudgetAcceptDecision.acceptReason} - received ${formatMoney(offer.funds)} (best ${formatMoney(bestRound2Offer)}).`
                         : `INFO: Accepted Round 2 received ${formatMoney(offer.funds)}!`, true, 'success');

@@ -275,3 +275,22 @@ assert.equal(planProductiveBoost(mats,0,1e8).orders.length,0);
 assert.equal(planProductiveBoost(mats,1000,0).orders.length,0);
 assert.equal(planProductiveBoost(mats.map(m=>({...m,price:0})),1000,1e8).orders.length,0);
 console.log('Cash/space constrained native production multiplier planner:',JSON.stringify(boost));
+
+// Force-spike qualification and cash admission remain valid after market
+// dips/actual material spending and restart, without transferring to a
+// different corporation or investment round.
+const {advanceRound2Spike,recoveredAgriTrial}=await import(bundle('/corp/corp-round2-wait.js'));
+const spikeInput={round:2,offer:4.6e12,funds:8e9,trigger:4.5e12,cashTarget:25e9,ready:true};
+let sp=advanceRound2Spike(null,'node/corp',spikeInput);
+assert.equal(sp.qualified,true);assert.equal(sp.armed,false);
+sp=advanceRound2Spike(JSON.parse(JSON.stringify(sp)),'node/corp',{...spikeInput,offer:4.4e12,funds:25e9});
+assert.equal(sp.armed,true);
+sp=advanceRound2Spike(sp,'node/corp',{...spikeInput,offer:4e12,funds:-15e9});
+assert.equal(sp.armed,true);
+assert.equal(advanceRound2Spike(sp,'other',{...spikeInput,offer:4e12,funds:1e9}).qualified,false);
+assert.equal(advanceRound2Spike(sp,'node/corp',{...spikeInput,round:3}).armed,false);
+const liveJobs={Operations:3,Engineer:2,Business:1,Management:3};
+assert.equal(recoveredAgriTrial(liveJobs,sample).level,2);
+assert.equal(recoveredAgriTrial(liveJobs,{...sample,stock:6000}),null);
+assert.equal(recoveredAgriTrial(liveJobs,{...sample,sold:0}),null);
+console.log('Forced-spike stage latches and healthy native office resume verified.');
