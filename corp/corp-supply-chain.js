@@ -18,14 +18,17 @@ export function boundExportRate(stored, consumption, targetStock, requestedRate,
 }
 export function planBufferedImport({stored, consumption, floor=0, seed=0, maturity=0, baseBufferCycles=2,
     matureBufferCycles=4, baseWarehousePct=.10, matureWarehousePct=.18, capacity, freeUnits=Infinity,
-    cycle=10, refillCycles=4, headroom=1.1}) {
+    cycle=10, refillCycles=4, headroom=1.1, pressureStock=Infinity}) {
     const observed=n(consumption), demand=Math.max(observed,n(floor));
     const lerp=(a,b)=>a+(b-a)*clamp01(maturity);
     const configured=Math.max(n(seed), demand*n(headroom)*cycle*lerp(baseBufferCycles,matureBufferCycles));
     const storageCap=n(capacity)*lerp(baseWarehousePct,matureWarehousePct);
     // Missing capacity is not unlimited storage. Preserve one-cycle demand first,
     // but do not use all spare warehouse space for optional input inventory.
-    const target=Math.min(configured,storageCap,n(stored)+n(freeUnits===Infinity?capacity:freeUnits)*.8+observed*cycle);
+    // Do not refill toward a target that conflicts with the warehouse-relief trigger.
+    // Where possible, retain at least one complete next production batch.
+    const pressureCap=pressureStock===Infinity?Infinity:Math.max(demand*cycle*1.05,n(pressureStock));
+    const target=Math.min(configured,storageCap,pressureCap,n(stored)+n(freeUnits===Infinity?capacity:freeUnits)*.8+observed*cycle);
     const request=demand*n(headroom)+Math.max(0,target-n(stored))/Math.max(cycle*refillCycles,1);
     const rate=boundExportRate(stored,observed,target,request,cycle);
     return {rate,demand,core:Math.min(rate,demand),target,observed};
@@ -106,6 +109,11 @@ export function makeSupplyChain({c,C,log=()=>{},demandFloor,maturity=()=>1,finis
                 const obs=n(-Number(input.productionAmount??0));
                 const size=sizeOf(spec.material);
                 const floor=n(read(()=>demandFloor(spec.to,city),0));
+                // Leave headroom for water, other required inputs and output. Use
+                // the same trigger thresholds as relief, with a small hysteresis.
+                const targetUsage=spec.to===C.DIV_CHEM?.75:spec.to===C.DIV_TOBACCO?.81:.78;
+                const nonInputSpace=Math.max(0,n(wh.sizeUsed)-n(input.stored)*size);
+                const pressureStock=Math.max(0,n(wh.size)*targetUsage-nonInputSpace)/size;
                 const active=spec.to!==C.DIV_TOBACCO || productCount>0;
                 let qualityTarget=0,qualityWeight=1,productMetrics=[];
                 if(spec.to===C.DIV_TOBACCO&&active) {
@@ -113,7 +121,7 @@ export function makeSupplyChain({c,C,log=()=>{},demandFloor,maturity=()=>1,finis
                     for(const name of products) {const p=read(()=>c.getProduct(spec.to,city,name));if(p&&p.developmentProgress>=100){qualityTarget=Math.max(qualityTarget,productInputQualityTarget(p.rating));productMetrics.push({name,baseRating:p.rating,effectiveRating:p.effectiveRating,produced:p.productionAmount,sold:p.actualSellAmount,stock:p.stored,productionCost:p.productionCost,desiredSellPrice:p.desiredSellPrice});}}
                     if(qualityTarget>0&&n(source.quality)>n(input.quality))qualityWeight+=clamp01((qualityTarget-n(input.quality))/qualityTarget);
                 }
-                const plan=active?planBufferedImport({...spec,stored:input.stored,consumption:obs,floor,maturity:read(()=>maturity(spec.to,city),0),capacity:n(wh.size)/size,freeUnits:Math.max(0,n(wh.size)-n(wh.sizeUsed))/size,cycle:C.CYCLE_SECS,refillCycles:C.EXPORT_DYNAMIC_REFILL_CYCLES,headroom:C.EXPORT_DYNAMIC_HEADROOM_MULT}):{rate:0,core:0,target:0,observed:obs,demand:0};
+                const plan=active?planBufferedImport({...spec,stored:input.stored,consumption:obs,floor,maturity:read(()=>maturity(spec.to,city),0),capacity:n(wh.size)/size,pressureStock,freeUnits:Math.max(0,n(wh.size)-n(wh.sizeUsed))/size,cycle:C.CYCLE_SECS,refillCycles:C.EXPORT_DYNAMIC_REFILL_CYCLES,headroom:C.EXPORT_DYNAMIC_HEADROOM_MULT}):{rate:0,core:0,target:0,observed:obs,demand:0};
                 return {spec,city,input,source,wh,qualityTarget,qualityWeight,productMetrics,...plan};
             });
             const plantPlans=plans.slice(0,2).filter(p=>p&&!p.unreadable);

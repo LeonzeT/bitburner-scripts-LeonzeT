@@ -16,6 +16,11 @@
 //   maintainChemTobPlantRelief(); maintainChemicalsRelief();
 
 // ── Plant relief constants ────────────────────────────────────────────────────
+export function protectedInputBuffer(configured, productionAmount, cycle=10) {
+    // productionAmount is negative for consumed inputs. One complete next cycle
+    // is essential even when a large buffer would otherwise cause overstock.
+    return Math.max(configured, Math.max(0,-Number(productionAmount)||0)*cycle*1.05);
+}
 export const WR_PLANT_CHEM_TRIGGER_PCT = 0.82;
 export const WR_PLANT_CHEM_TRIGGER_PCT_PRESSURE = 0.80;
 export const WR_PLANT_CHEM_TRIGGER_PCT_WATER_PROTECT = 0.78;
@@ -89,11 +94,12 @@ export function makeWarehouseReliefFunctions({ c, hasDiv, CITIES, DIV_CHEM, DIV_
                         const wh = c.getWarehouse(div, city);
                         const usage = Number(wh.sizeUsed ?? 0) / Math.max(Number(wh.size ?? 1), 1);
                         const freePct = Math.max(0, 1 - usage);
-                        const stored = Number(c.getMaterial(div, city, 'Plants').stored ?? 0);
+                        const input = c.getMaterial(div, city, 'Plants');
+                        const stored = Number(input.stored ?? 0);
                         const waterStored = div === DIV_CHEM
                             ? Number(c.getMaterial(div, city, 'Water').stored ?? 0)
                             : 0;
-                        const excess = stored - buffer;
+                        const excess = stored - protectedInputBuffer(buffer, input.productionAmount);
                         const waterProtect = div === DIV_CHEM &&
                             (freePct <= WR_PLANT_CHEM_WATER_PROTECT_FREE_PCT ||
                                 waterStored < WR_PLANT_CHEM_WATER_BUFFER);
@@ -157,8 +163,9 @@ export function makeWarehouseReliefFunctions({ c, hasDiv, CITIES, DIV_CHEM, DIV_
                     if (!c.hasWarehouse(DIV_AGRI, city)) continue;
                     const wh = c.getWarehouse(DIV_AGRI, city);
                     const usage = Number(wh.sizeUsed ?? 0) / Math.max(Number(wh.size ?? 1), 1);
-                    const stored = Number(c.getMaterial(DIV_AGRI, city, 'Chemicals').stored ?? 0);
-                    const excess = stored - WR_CHEM_AGRI_BUFFER;
+                    const input = c.getMaterial(DIV_AGRI, city, 'Chemicals');
+                    const stored = Number(input.stored ?? 0);
+                    const excess = stored - protectedInputBuffer(WR_CHEM_AGRI_BUFFER, input.productionAmount);
                     if (usage >= WR_CHEM_TRIGGER_PCT && excess > 0) {
                         c.sellMaterial(DIV_AGRI, city, 'Chemicals', Math.ceil(excess / WR_CHEM_DRAIN_CYCLES), 'MP');
                     } else {

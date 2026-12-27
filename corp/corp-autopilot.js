@@ -1418,6 +1418,7 @@ export async function main(ns) {
         return products.length?Math.max(products.reduce((sum,p)=>sum+Math.max(0,p.productionAmount??0),0)*.9,staff*.8):0;
     }
     const configureSupply = makeSupplyChain({c:api,C,log,demandFloor:publicInputDemand,finishedProducts:()=>productStats(HQ_CITY).length,publicStage:true});
+    let lastSupplySnapshot=0;
     function setupExports() {
         const report=configureSupply();
         if(report.ready!==state.exportsSetUp)log(report.ready?'All 18 live export routes verified.':'Export routes incomplete; retrying on next update.');
@@ -1425,7 +1426,7 @@ export async function main(ns) {
         // Clear inherited relief sell orders and then resume the shared policy.
         relief.maintainChemTobPlantRelief();
         relief.maintainChemicalsRelief();
-        ns.write('/Temp/corp-supply-chain.txt',JSON.stringify({time:Date.now(),stage:"corp-autopilot",...report}),'w');
+        if(Date.now()-lastSupplySnapshot>=UPDATE_MS){lastSupplySnapshot=Date.now();ns.write('/Temp/corp-supply-chain.txt',JSON.stringify({time:lastSupplySnapshot,stage:"corp-autopilot",...report}),'w');}
     }
     // ─────────────────────────────────────────────────────────────────────────
     // Material sales
@@ -1964,6 +1965,12 @@ export async function main(ns) {
         manageDividends(corp);
         logDebugStatus(corp, { agri: agriBoostRefill, chem: chemBoostRefill, tob: tobBoostRefill });
         writeSnapshot(corp);
-        await ns.sleep(UPDATE_MS);
+        // Supply orders track actual completed START cycles, including bonus-time
+        // acceleration. Keep the heavier investment/product loop wall-throttled.
+        const nextEconomicUpdate=Date.now()+UPDATE_MS;
+        try {
+            do { if(await api.nextUpdate()==='START')setupExports(); }
+            while(Date.now()<nextEconomicUpdate);
+        } catch(e) { log(`Supply cycle wait: ${e?.message??e}`); await ns.sleep(UPDATE_MS); }
     }
 }
