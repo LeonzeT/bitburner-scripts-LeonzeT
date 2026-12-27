@@ -52,6 +52,17 @@ export async function main(ns) {
     function log(ns, message, _terminal = false, _level = 'info') {
         ns.print(String(message));
     }
+    function resolvePath(key, fallbackFile) {
+        try {
+            const p = JSON.parse(ns.read('/script-paths.json') || '{}');
+            if (typeof p[key] === 'string' && p[key].length > 0)
+                return p[key];
+        }
+        catch { }
+        const script = ns.getScriptName();
+        const slash = script.lastIndexOf('/');
+        return slash === -1 ? fallbackFile : `${script.slice(0, slash)}/${fallbackFile}`;
+    }
     function handoffToOrchestrator(reason) {
         const message = reason || 'Handing control back to /corp/corp-setup.js.';
         log(ns, `INFO: ${message}`, true, 'info');
@@ -892,17 +903,6 @@ export async function main(ns) {
             catch {
                 return false;
             }
-        }
-        function resolvePath(key, fallbackFile) {
-            try {
-                const p = JSON.parse(ns.read('/script-paths.json') || '{}');
-                if (typeof p[key] === 'string' && p[key].length > 0)
-                    return p[key];
-            }
-            catch { }
-            const script = ns.getScriptName();
-            const slash = script.lastIndexOf('/');
-            return slash === -1 ? fallbackFile : `${script.slice(0, slash)}/${fallbackFile}`;
         }
         function isPilotRunning() {
             const pilot = resolvePath('corp-autopilot', 'corp-autopilot.js');

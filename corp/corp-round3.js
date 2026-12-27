@@ -45,7 +45,14 @@ export function privateStageRequiredUpgrade(stageName, name) {
     return targets?.[keys[name]] ?? 0;
 }
 export async function main(ns) {
-    const opts = parseOptions(ns, R3.argsSchema, R3.ARG_ALIASES);
+    const opts = parseOptions(ns, [...R3.argsSchema, ['r3-capital-reserve-pct', 65], ['r3-offer-peak-pct', 98.5], ['r3-ready-stagnation', 6]], R3.ARG_ALIASES);
+    const validRange = (value, lo, hi, fallback) => {
+        const n = Number(value);
+        return Number.isFinite(n) && n >= lo && n <= hi ? n : fallback;
+    };
+    const r3ReserveFraction = validRange(opts['r3-capital-reserve-pct'], 10, 75, 65) / 100;
+    const r3PeakFraction = validRange(opts['r3-offer-peak-pct'], 90, 100, 98.5) / 100;
+    const r3ReadyStagnation = Math.ceil(validRange(opts['r3-ready-stagnation'], 0, 100, 6));
     ns.disableLog('ALL');
     ns.clearLog();
     ns.ui.openTail();
@@ -981,6 +988,33 @@ export async function main(ns) {
     else
         restorePersistedBn3Round2State();
     let phase = reconcilePhase();
+    // Preserve a portion of the actual net R2 proceeds until the next equity
+    // transaction. Anchor once, before the post-R2 ramp; a reconnect must not
+    // silently shrink the reserve to a percentage of what remains.
+    const capitalFile = '/corp-round3-capital.txt';
+    const capitalIdentity = (() => {
+        try {
+            const r = ns.getResetInfo();
+            return JSON.stringify([r.currentNode, r.lastNodeReset, c.getCorporation().name]);
+        } catch { return ''; }
+    })();
+    let capitalPlan = null;
+    try {
+        const saved = JSON.parse(ns.read(capitalFile) || 'null');
+        if (saved?.identity === capitalIdentity && Number.isFinite(saved?.floor) && saved.floor >= 0)
+            capitalPlan = saved;
+    } catch { }
+    if (!capitalPlan && capitalIdentity && phase <= 5 && c.getInvestmentOffer().round === 3) {
+        const startingFunds = Math.max(0, Number(c.getCorporation().funds ?? 0));
+        capitalPlan = { identity: capitalIdentity, startingFunds, floor: startingFunds * r3ReserveFraction };
+        ns.write(capitalFile, JSON.stringify(capitalPlan), 'w');
+        log(ns, `INFO: Protected R3 capital reserve: ${formatMoney(capitalPlan.floor)} of ${formatMoney(startingFunds)} net funds.`);
+    }
+    function getR3CapitalFloor() {
+        try {
+            return c.getInvestmentOffer().round === 3 ? (capitalPlan?.floor ?? 0) : 0;
+        } catch { return 0; }
+    }
     clearLingeringMaterialBuys();
     let round1HighReinvestDebtSettleChecks = 0;
     if (phase >= 10) {
@@ -1185,6 +1219,8 @@ export async function main(ns) {
         }
     }
     async function applyBoostMaterials(div, city, targets, reserve = 0) {
+        const protectedFloor = getR3CapitalFloor();
+        if (protectedFloor > 0) reserve = Math.max(reserve, protectedFloor);
         let scale = 1;
         if (Number.isFinite(reserve)) {
             const spend = estimateMaterialTargetSpend(div, city, targets);
@@ -2451,7 +2487,7 @@ export async function main(ns) {
     }
     function getPostRound2BootstrapReserve() {
         const funds = c.getCorporation().funds;
-        return Math.max(C.ROUND2_POST_ACCEPT_BOOTSTRAP_RESERVE, funds * C.ROUND2_POST_ACCEPT_BOOTSTRAP_RESERVE_PCT);
+        return Math.max(C.ROUND2_POST_ACCEPT_BOOTSTRAP_RESERVE, funds * C.ROUND2_POST_ACCEPT_BOOTSTRAP_RESERVE_PCT, getR3CapitalFloor());
     }
     function getPostRound2TobaccoOfficeTarget(city) {
         return city === C.HQ_CITY ? C.ROUND2_POST_ACCEPT_TOB_HQ_OFFICE : C.ROUND2_POST_ACCEPT_TOB_SUPPORT_OFFICE;
@@ -2839,7 +2875,7 @@ export async function main(ns) {
         let reserve = Math.max(minReserve, funds * (margin < 0.15 ? C.PRIVATE_STAGE_NEGATIVE_MARGIN_RESERVE_PCT : C.PRIVATE_STAGE_RESERVE_PCT));
         if (profit < 0)
             reserve = Math.max(reserve, expenses * 180);
-        return reserve;
+        return Math.max(reserve, getR3CapitalFloor());
     }
     function getPrivateStageSpendingThreshold(stageName, threshold) {
         if (!Number.isFinite(threshold) || threshold <= 0)
@@ -3542,7 +3578,7 @@ export async function main(ns) {
             return 0;
         return stagnantChecks + 1;
     }
-    function shouldAcceptPrivateOffer({ offerFunds, bestOffer, readyBestOffer, threshold, missing, readyChecks, stagnantChecks, actionsTaken }) {
+    function shouldAcceptPrivateOffer({ round, offerFunds, bestOffer, readyBestOffer, threshold, missing, readyChecks, stagnantChecks, readyStagnantChecks, actionsTaken }) {
         if (actionsTaken > 0)
             return false;
         if ((missing?.length ?? 0) > 0)
@@ -3550,6 +3586,12 @@ export async function main(ns) {
         if (!Number.isFinite(threshold) || offerFunds < threshold)
             return false;
         if (readyChecks < C.PRIVATE_STAGE_ACCEPT_READY_CHECKS)
+            return false;
+        // A newly ready trough is not a good reason to surrender fixed R3
+        // equity. Preserve the observed high-water mark across spending and
+        // readiness resets; require a short stable observation window.
+        if (round === 3 && (readyChecks < 8 || readyStagnantChecks < r3ReadyStagnation ||
+                offerFunds < Math.max(threshold, bestOffer * r3PeakFraction)))
             return false;
         const readyBest = Math.max(0, Number(readyBestOffer ?? 0));
         const baselineBest = readyBest > 0 ? readyBest : Math.max(0, Number(bestOffer ?? 0));
@@ -3571,6 +3613,7 @@ export async function main(ns) {
         let waitChecks = 0;
         let readyChecks = 0;
         let stagnantChecks = 0;
+        let readyStagnantChecks = 0;
         let lastMissing = '';
         while (true) {
             await waitCycles(1);
@@ -3594,10 +3637,12 @@ export async function main(ns) {
             const stageReady = missing.length === 0 && scaling.actions.length === 0;
             if (stageReady) {
                 readyChecks++;
+                readyStagnantChecks = updatePrivateStageStagnation(offer.funds, bestReadyOffer, readyStagnantChecks);
                 bestReadyOffer = Math.max(bestReadyOffer, offer.funds ?? 0);
             }
             else {
                 readyChecks = 0;
+                readyStagnantChecks = 0;
                 bestReadyOffer = 0;
             }
             // One-shot spike fill: fire as soon as the stage is ready to give the
@@ -3613,6 +3658,7 @@ export async function main(ns) {
                 break;
             }
             if ((offer.round ?? 0) === round && shouldAcceptPrivateOffer({
+                round,
                 offerFunds: offer.funds ?? 0,
                 bestOffer,
                 readyBestOffer: bestReadyOffer,
@@ -3620,6 +3666,7 @@ export async function main(ns) {
                 missing,
                 readyChecks,
                 stagnantChecks,
+                readyStagnantChecks,
                 actionsTaken: scaling.actions.length,
             })) {
                 if (!confirmOffer(c,round,threshold)) { await ns.sleep(1000); continue; }
@@ -3724,12 +3771,27 @@ export async function main(ns) {
                         c.upgradeWarehouse(div, city, 6 - wh.level);
                 }
                 catch { }
-        // Top up boosts using Lagrange-optimal targets for the post-upgrade warehouse size.
-        log(ns, 'INFO: Topping up boost materials...', true);
-        for (const city of C.CITIES) {
-            await applyBoostMaterials(C.DIV_TOBACCO, city, getBoostTargets(C.DIV_TOBACCO, city, TOB_BOOST.factors, TOB_BOOST.sizes, TOB_BOOST.mats));
-            await applyBoostMaterials(C.DIV_AGRI, city, getBoostTargets(C.DIV_AGRI, city, AGRI_BOOST.factors, AGRI_BOOST.sizes, AGRI_BOOST.mats));
-            await applyBoostMaterials(C.DIV_CHEM, city, getBoostTargets(C.DIV_CHEM, city, CHEM_BOOST.factors, CHEM_BOOST.sizes, CHEM_BOOST.mats));
+        // Share the phase-6 boost budget across all warehouses instead of
+        // filling the earliest city at the expense of the rest of the company.
+        log(ns, 'INFO: Topping up boost materials with a shared R3 capital budget...', true);
+        const plans = [];
+        for (const city of C.CITIES) for (const [div, boost] of [
+            [C.DIV_TOBACCO, TOB_BOOST], [C.DIV_AGRI, AGRI_BOOST], [C.DIV_CHEM, CHEM_BOOST],
+        ]) {
+            const target = getBoostTargets(div, city, boost.factors, boost.sizes, boost.mats);
+            plans.push({div, city, target, need:estimateMaterialTargetSpend(div,city,target)});
+        }
+        const reserve = getPostRound2BootstrapReserve();
+        const totalNeed = plans.reduce((sum,p)=>sum+Math.max(0,Number(p.need)||0),0);
+        const budget = Math.max(0, Number(c.getCorporation().funds ?? 0)-reserve)*0.90;
+        const share = totalNeed>0 ? Math.min(1,budget/totalNeed) : 0;
+        for (const {div,city,target} of plans) {
+            const scaled = {};
+            for (const [mat,qty] of Object.entries(target)) {
+                const stored = c.getMaterial(div,city,mat).stored;
+                scaled[mat] = stored + Math.max(0,qty-stored)*share;
+            }
+            await applyBoostMaterials(div,city,scaled,reserve);
         }
         writePhase(7);
         phase = 7;
