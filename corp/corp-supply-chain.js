@@ -58,6 +58,9 @@ export function allocateTransfers(budget, demands) {
     }
     return result;
 }
+// getWarehouse throws for a missing warehouse. Use a single already-required
+// API for presence and data instead of paying a second Netscript RAM charge.
+export function warehouseExists(c,div,city) {try{return !!c.getWarehouse(div,city)}catch{return false}}
 // Duplicate exports throw in BB 3.0.2. Read before modifying and verify afterward;
 // if a replacement fails, restore the previous route if possible rather than dropping it.
 export function reconcileExport(c, source, city, target, targetCity, material, amount) {
@@ -68,7 +71,7 @@ export function reconcileExport(c, source, city, target, targetCity, material, a
     };
     let previous;
     try {
-        if(!c.hasWarehouse(source,city)||!c.hasWarehouse(target,targetCity))return {ok:false,reason:'warehouse unavailable'};
+        if(!warehouseExists(c,source,city)||!warehouseExists(c,target,targetCity))return {ok:false,reason:'warehouse unavailable'};
         c.getMaterial(target,targetCity,material);
         previous=find();
         if(previous && String(previous.amount)===String(amount))return {ok:true,changed:false};
@@ -100,7 +103,7 @@ export function makeSupplyChain({c,C,log=()=>{},demandFloor,maturity=()=>1,finis
         const productCount=n(read(()=>finishedProducts(),0));
         for(const city of C.CITIES) {
             const plans=specs.map(spec=>{
-                if(!read(()=>c.hasWarehouse(spec.from,city)&&c.hasWarehouse(spec.to,city),false))return null;
+                if(!read(()=>warehouseExists(c,spec.from,city)&&warehouseExists(c,spec.to,city),false))return null;
                 expected++;
                 const input=read(()=>c.getMaterial(spec.to,city,spec.material));
                 const source=read(()=>c.getMaterial(spec.from,city,spec.material));
@@ -140,11 +143,11 @@ export function makeSupplyChain({c,C,log=()=>{},demandFloor,maturity=()=>1,finis
                 else failed.delete(key);
                 rows.push({city,from:spec.from,to:spec.to,material:spec.material,ok:result.ok,changed:!!result.changed,requested:Number(formatRate(p.rate)),consumption:p.observed??null,demand:p.demand??null,targetStock:p.target??null,stock:p.input?.stored??null,imported:p.input?.importAmount??null,marketBuy:p.input?.buyAmount??null,inputQuality:p.input?.quality??null,sourceQuality:p.source?.quality??null,qualityTarget:p.qualityTarget||null,products:p.productMetrics??[],sourceProduction:p.source?.productionAmount??null,sourceStored:p.source?.stored??null,warehousePct:p.wh?n(p.wh.sizeUsed)/Math.max(1,n(p.wh.size)):null});
             }
-            if(read(()=>c.hasUnlock(C.UNLOCKS.smartSupply),false))for(const [div,mats] of [[C.DIV_AGRI,['Chemicals','Water']],[C.DIV_CHEM,['Plants','Water']],[C.DIV_TOBACCO,['Plants']]])if(read(()=>c.hasWarehouse(div,city),false))for(const material of mats)read(()=>c.setSmartSupplyOption(div,city,material,'leftovers'));
+            if(read(()=>c.hasUnlock(C.UNLOCKS.smartSupply),false))for(const [div,mats] of [[C.DIV_AGRI,['Chemicals','Water']],[C.DIV_CHEM,['Plants','Water']],[C.DIV_TOBACCO,['Plants']]])if(read(()=>warehouseExists(c,div,city),false))for(const material of mats)read(()=>c.setSmartSupplyOption(div,city,material,'leftovers'));
             // Keep the existing private Chemical protection and market-sell Agri
             // surplus *after* export in public. Do not reset unrelated sale orders.
-            if(read(()=>c.hasWarehouse(C.DIV_CHEM,city),false))read(()=>c.sellMaterial(C.DIV_CHEM,city,'Chemicals',0,'MP'));
-            if(publicStage&&read(()=>c.hasWarehouse(C.DIV_AGRI,city),false))read(()=>c.sellMaterial(C.DIV_AGRI,city,'Plants','MAX','MP'));
+            if(read(()=>warehouseExists(c,C.DIV_CHEM,city),false))read(()=>c.sellMaterial(C.DIV_CHEM,city,'Chemicals',0,'MP'));
+            if(publicStage&&read(()=>warehouseExists(c,C.DIV_AGRI,city),false))read(()=>c.sellMaterial(C.DIV_AGRI,city,'Plants','MAX','MP'));
         }
         return {ready:expected===C.CITIES.length*specs.length && rows.every(r=>r.ok),expected,rows};
     };

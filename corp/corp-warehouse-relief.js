@@ -89,9 +89,9 @@ export function makeWarehouseReliefFunctions({ c, hasDiv, CITIES, DIV_CHEM, DIV_
             try {
                 const cities = c.getDivision(div).cities;
                 for (const city of cities) {
-                    if (!c.hasWarehouse(div, city)) continue;
                     try {
                         const wh = c.getWarehouse(div, city);
+                        if (!wh) continue;
                         const usage = Number(wh.sizeUsed ?? 0) / Math.max(Number(wh.size ?? 1), 1);
                         const freePct = Math.max(0, 1 - usage);
                         const input = c.getMaterial(div, city, 'Plants');
@@ -139,8 +139,8 @@ export function makeWarehouseReliefFunctions({ c, hasDiv, CITIES, DIV_CHEM, DIV_
         if (hasDiv(DIV_CHEM)) {
             for (const city of CITIES) {
                 try {
-                    if (!c.hasWarehouse(DIV_CHEM, city)) continue;
                     const wh = c.getWarehouse(DIV_CHEM, city);
+                    if (!wh) continue;
                     const usage = Number(wh.sizeUsed ?? 0) / Math.max(Number(wh.size ?? 1), 1);
                     const stored = Number(c.getMaterial(DIV_CHEM, city, 'Chemicals').stored ?? 0);
                     const prodRate = Number(c.getMaterial(DIV_CHEM, city, 'Chemicals').productionAmount ?? 0);
@@ -160,8 +160,8 @@ export function makeWarehouseReliefFunctions({ c, hasDiv, CITIES, DIV_CHEM, DIV_
         if (hasDiv(DIV_AGRI)) {
             for (const city of CITIES) {
                 try {
-                    if (!c.hasWarehouse(DIV_AGRI, city)) continue;
                     const wh = c.getWarehouse(DIV_AGRI, city);
+                    if (!wh) continue;
                     const usage = Number(wh.sizeUsed ?? 0) / Math.max(Number(wh.size ?? 1), 1);
                     const input = c.getMaterial(DIV_AGRI, city, 'Chemicals');
                     const stored = Number(input.stored ?? 0);

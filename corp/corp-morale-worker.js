@@ -93,7 +93,7 @@ function getMoraleUpkeepFloor(c) {
 export function planCycleUpkeep(offices, funds, revenue, expenses, {recoverAll=false, recoveryThreshold=75}={}) {
     const profit = Math.max(0, revenue - expenses);
     const floor = Math.max(50e6, expenses * 60);
-    const critical = offices.some(o => (recoverAll || o.div === 'Agriculture') && o.n >= 9 && (o.energy < recoveryThreshold || o.morale < recoveryThreshold));
+    const critical = offices.some(o => (recoverAll || o.div === 'Agriculture') && o.n >= 9 && (o.energy < (o.maxEnergy??100)-(100-recoveryThreshold) || o.morale < (o.maxMorale??100)-(100-recoveryThreshold)));
     const budget = Math.max(0, Math.min(funds - floor,
         profit * 10 * .70 + (critical ? Math.max(0, funds) * .005 : 0)));
     const actions = [];
@@ -102,16 +102,17 @@ export function planCycleUpkeep(offices, funds, revenue, expenses, {recoverAll=f
     for (const o of offices) {
         if (!Number.isFinite(o.n) || o.n < 9) continue;
         const weight = o.div === 'Agriculture' ? 2 : o.city === 'Sector-12' ? 1.25 : 1;
-        if (!o.autoTea && o.energy < 98) actions.push({
+        const maxEnergy=o.maxEnergy??100, maxMorale=o.maxMorale??100;
+        if (!o.autoTea && o.energy < maxEnergy-2) actions.push({
             ...o, type:'tea', cost:CORP_TEA_COST * o.n,
-            score:weight * Math.min(2, 100-o.energy)/Math.max(1,o.energy)/(CORP_TEA_COST * o.n)
+            score:weight * Math.min(2, maxEnergy-o.energy)/Math.max(1,o.energy)/(CORP_TEA_COST * o.n)
         });
-        if (!o.autoParty && o.morale < 98) {
+        if (!o.autoParty && o.morale < maxMorale-2) {
             // A small party gives multiplicative and flat recovery.
             // Near cap, reduce spending instead of wasting a full party.
             const unit = Math.max(100e3, Math.min(o.morale < 75 ? 500e3 : 250e3,
-                (100-o.morale)*10e6/(Math.max(1,o.morale)+10)));
-            const gain = Math.min(100-o.morale, (o.morale+10)*unit/10e6);
+                (maxMorale-o.morale)*10e6/(Math.max(1,o.morale)+10)));
+            const gain = Math.min(maxMorale-o.morale, (o.morale+10)*unit/10e6);
             actions.push({...o,type:'party', unit, cost:unit*o.n,
                 score:weight*gain/Math.max(1,o.morale)/(unit*o.n)});
         }
