@@ -54,7 +54,7 @@ const {planAgriSupply}=await import('../corp/round1-supply.js');
 const inputs=[{name:'Water',coeff:.5,size:.05,stored:3908,target:4000},
               {name:'Chemicals',coeff:.2,size:.05,stored:1425,target:1600}];
 const blocked=planAgriSupply({capacity:840,used:840,prod:114,cycle:10,refresh:20,inputs,outputSize:.08});
-assert.ok(blocked.pressured&&blocked.reserve>=100);
+assert.ok(blocked.pressured&&blocked.reserve>=114*10*(.08-(.5*.05+.2*.05)));
 assert.ok(blocked.orders.every(x=>x.buy===0&&x.sell));
 assert.ok(blocked.orders[0].keep>=114*.5*10);
 assert.ok(blocked.orders[1].keep>=114*.2*10);
@@ -66,3 +66,22 @@ assert.ok(healthy.orders.reduce((s,x,i)=>s+x.buy*20*inputs[i].size,0)<=healthy.b
 const tiny=planAgriSupply({capacity:100,used:90,prod:1000,cycle:10,refresh:20,inputs:inputs.map(x=>({...x,stored:1})),outputSize:.08});
 assert.ok(tiny.orders.every(x=>Number.isFinite(x.buy)&&x.buy>=0&&x.keep>=0));
 console.log('Full warehouse recovery and input reservation regression passed.');
+
+const {boundedSellOrder}=await import('../corp/round1-supply.js');
+assert.deepEqual(boundedSellOrder(1000,250,10),{amount:'MAX-75',keep:750});
+assert.equal(boundedSellOrder(750,0,10).amount,'0');
+// 84% boost-only saturation: observed 49/s per product/city vs earlier
+// about 122/s; calculate the actual input and NET growth budget.
+const liveInputs=inputs.map(x=>({...x,stored:0,target:122*x.coeff*10}));
+const live=planAgriSupply({capacity:840,used:706,prod:122,cycle:10,refresh:10,inputs:liveInputs,outputSize:.08});
+const rates=live.orders.map((x,i)=>x.buy/liveInputs[i].coeff);
+assert.ok(Math.min(...rates)>100,'supply should support over 100 units/s per product');
+const purchase=live.orders.reduce((s,x,i)=>s+x.buy*10*liveInputs[i].size,0);
+const netGrowth=Math.min(...rates)*10*(.08-(.5*.05+.2*.05));
+assert.ok(purchase+netGrowth<=840-706+1e-6,'one purchase plus production must fit');
+console.log('Round 1 net-space and bounded boost trimming tests passed.');
+
+const {agriProductionPotential}=await import('../corp/round1-supply.js');
+assert.equal(agriProductionPotential({},10,4),0);
+assert.ok(agriProductionPotential({Operations:100,Engineer:100,Management:100},100,0)>40);
+assert.ok(agriProductionPotential({Operations:100,Engineer:100,Management:100},100,4)>agriProductionPotential({Operations:100,Engineer:100,Management:100},100,0));

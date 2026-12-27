@@ -1,4 +1,4 @@
-import { planAgriSupply } from "./round1-supply.js";
+import { planAgriSupply, boundedSellOrder, agriProductionPotential } from "./round1-supply.js";
 import { workerLease, handoff } from "/corp/lifecycle.js";
 import { readProfile, privateLimit, target as offerGoal, accept as confirmOffer } from '/corp/economics.js';
 /**
@@ -1208,7 +1208,8 @@ export async function main(ns) {
             const officeSize = Math.max(1, Number(c.getOffice(C.DIV_AGRI, city).size ?? 0));
             const bootstrapProd = Math.max(8, officeSize * (useBn3Round2() ? 3 : 2));
             const hintedProd = Math.max(Number(agriSupplyProdHints[city] ?? 0) * 0.9, bootstrapProd);
-            const perProduct = Math.max(Number(flow.foodProduction ?? 0), Number(flow.plantsProduction ?? 0), hintedProd);
+            const potential=agriProductionPotential(c.getOffice(C.DIV_AGRI,city).employeeProductionByJob,c.getDivision(C.DIV_AGRI).productionMult,c.getUpgradeLevel('Smart Factories'));
+            const perProduct = Math.max(Number(flow.foodProduction ?? 0), Number(flow.plantsProduction ?? 0), potential || hintedProd);
             return {
                 perProduct,
                 food: Math.max(Number(flow.foodProduction ?? 0), perProduct),
@@ -1844,13 +1845,13 @@ export async function main(ns) {
                     return stored + 1 < target;
                 });
                 const nearBest = bestOffer <= 0 || currentOffer >= bestOffer * C.ROUND1_ROUTE_BOOST_REFILL_NEAR_BEST_PCT;
-                const lowUsageWindow = usage <= C.ROUND1_ROUTE_BOOST_REFILL_START_PCT;
+                const lowUsageWindow = usage <= Math.min(.72,C.ROUND1_ROUTE_BOOST_REFILL_START_PCT) && predictedUsage < .90;
                 const stateAllowsRefill = corpState === 'START' || corpState === 'PURCHASE';
                 const shouldRefill = !wasActive && hasRefillNeed && lowUsageWindow && nearBest &&
                     stagnantChecks >= C.ROUND1_ROUTE_BOOST_REFILL_STAGNATION && stateAllowsRefill;
                 const wantsPretrim = !preserveOffer && hasTrimCapacity &&
                     (usage >= C.ROUND1_ROUTE_BOOST_PRETRIM_TRIGGER_USAGE_PCT ||
-                        (usage >= C.ROUND1_ROUTE_BOOST_PRETRIM_MIN_USAGE_FOR_PREDICTIVE_PCT &&
+                        (usage >= Math.min(.78,C.ROUND1_ROUTE_BOOST_PRETRIM_MIN_USAGE_FOR_PREDICTIVE_PCT) &&
                             predictedUsage >= C.ROUND1_ROUTE_BOOST_PRETRIM_TRIGGER_PREDICTIVE_PCT));
                 const wantsFullTrim = !preserveOffer && hasTrimCapacity &&
                     (usage >= C.ROUND1_ROUTE_BOOST_TRIM_PRESSURE_PCT ||
@@ -2038,9 +2039,11 @@ export async function main(ns) {
                         c.buyMaterial(C.DIV_AGRI, city, mat, 0);
                     }
                     catch { }
-                    const sellRate = 0;
+                    const stored = Math.max(0,Number(c.getMaterial(C.DIV_AGRI,city,mat).stored ?? 0));
+                    const order=boundedSellOrder(stored,sellUnits,C.CYCLE_SECS);
+                    const sellRate = Math.max(0,(stored-order.keep)/C.CYCLE_SECS);
                     try {
-                        c.sellMaterial(C.DIV_AGRI, city, mat, '0', 'MP');
+                        c.sellMaterial(C.DIV_AGRI, city, mat, order.amount, 'MP');
                     }
                     catch { }
                     round1ExperimentalBoostTrimSellRates[city] ??= {};
@@ -2150,7 +2153,8 @@ export async function main(ns) {
                 const officeSize = Math.max(1, Number(c.getOffice(C.DIV_AGRI, city).size ?? 0));
                 const bootstrapProd = Math.max(8, officeSize * (useBn3Round2() ? 3 : 2));
                 const hintedProd = Math.max(Number(agriSupplyProdHints[city] ?? 0) * 0.9, bootstrapProd);
-                const rawProd = Math.max(observedProd, hintedProd);
+                const potential=agriProductionPotential(c.getOffice(C.DIV_AGRI,city).employeeProductionByJob, c.getDivision(C.DIV_AGRI).productionMult, c.getUpgradeLevel('Smart Factories'));
+                const rawProd = Math.max(observedProd, potential || hintedProd);
                 agriSupplyProdHints[city] = Math.max(Number(agriSupplyProdHints[city] ?? 0), observedProd, bootstrapProd);
                 const inputs=[];
                 for (const [mat, coeff] of Object.entries(ROUND1_AGRI_REQUIRED)) {
@@ -3336,6 +3340,7 @@ export async function main(ns) {
         let bestOffer = 0;
         let stagnantChecks = 0;
         let spendingFrozen = false;
+        let offerCheckCycle=0;
         let phase2PrepDone = isRound1PrepBuiltOut();
         // Pre-seed warehouse capacity so refreshBoosts doesn't fire for all cities on the
         // first iteration after a script restart (prevWHCapacity starts empty each run).
@@ -3347,7 +3352,7 @@ export async function main(ns) {
         while (true) {
             const lateRound1Window = spendingFrozen ||
                 bestOffer >= round1SoftFloor * C.ROUND1_ROUTE_LATE_WINDOW_SOFT_FLOOR_PCT;
-            await waitCycles(lateRound1Window ? 1 : 2);
+            await waitCycles(1);
             let round1ActionState = '';
             const startupSupplyProfile = !spendingFrozen && bestOffer < C.ROUND1_REINVEST_TRIGGER
                 ? 'startup'
@@ -3370,7 +3375,8 @@ export async function main(ns) {
             if (!spendingFrozen && !phase2PrepDone) {
                 phase2PrepDone = advanceRound1Prep(round1SmartStorageTarget, round1WarehouseTarget, round1AdvertTarget);
             }
-            maintainRound1AgriSupply(C.CITIES, !phase2PrepDone ? getExperimentalRound1PrepCashReserve() : 0, lateRound1Window ? C.CYCLE_SECS : 2 * C.CYCLE_SECS, startupSupplyProfile);
+            maintainRound1AgriSupply(C.CITIES, !phase2PrepDone ? getExperimentalRound1PrepCashReserve() : 0, C.CYCLE_SECS, startupSupplyProfile);
+            if(!lateRound1Window && ++offerCheckCycle%2===1) continue;
             const offer = c.getInvestmentOffer();
             const offerBasis = (() => {
                 try {

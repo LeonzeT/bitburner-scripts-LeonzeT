@@ -7,10 +7,16 @@ export function planAgriSupply({capacity,used,prod,cycle=10,refresh=10,buffer=3,
     // Keep room for an entire production pass, capped to 30% of total
     // capacity so tiny warehouses can still bootstrap with partial output.
     const expected=Math.max(0,Number(prod)||0)*cycle;
-    const reserve=Math.min(capacity*.30,Math.max(capacity*.12,expected*outputSize*1.1));
-    const buySpace=Math.max(0,free-reserve);
-    const targets=inputs.map(x=>Math.max(0,x.target));
     const storedSpace=inputs.reduce((s,x)=>s+x.stored*x.size,0);
+    // v3.0.2 limits production on NET storage growth after consuming inputs.
+    // Allocate input purchases and net growth together; a fixed gross-output
+    // reserve is especially wasteful when boosts already occupy most space.
+    const safety=Math.min(capacity*.04,Math.max(1,(free+storedSpace)*.10));
+    const feasible=Math.max(0,(free+storedSpace-safety)/Math.max(inputPerUnit,outputSize,1e-9));
+    const net=Math.max(0,outputSize-inputPerUnit);
+    const reserve=Math.min(capacity*.30,Math.max(capacity*.04,Math.min(expected,feasible)*net+safety));
+    const buySpace=Math.max(0,free-reserve);
+    const targets=inputs.map(x=>Math.min(Math.max(0,x.target),Math.max(x.coeff*expected,x.coeff*cycle)));
     const storageBudget=Math.max(0,storedSpace+buySpace);
     const targetSpace=targets.reduce((s,x,i)=>s+x*inputs[i].size,0);
     // Preserve input ratios when desired buffers no longer fit.
@@ -31,4 +37,20 @@ export function planAgriSupply({capacity,used,prod,cycle=10,refresh=10,buffer=3,
         orders:inputs.map((x,i)=>({name:x.name,buy:pressured?0:needs[i]*scale/Math.max(cycle,refresh),
         keep:Math.max(0,x.stored-(x.stored-keeps[i])*fraction),
         sell:pressured&&fraction>0&&x.stored>keeps[i]+1e-6}))};
+}
+
+// SELL formula is evaluated anew at every SALE state, so an interrupted
+// worker cannot repeatedly liquidate the retained boost inventory.
+export function boundedSellOrder(stored,units,cycle=10){
+    const keep=Math.max(0,Math.ceil(stored-Math.max(0,units)));
+    return units>0&&stored>keep ? {amount:`MAX-${keep/cycle}`,keep} : {amount:'0',keep:Math.ceil(stored)};
+}
+
+// Unconstrained material production, per second, in game v3.0.2.
+export function agriProductionPotential(jobs,divisionMult=1,factories=0){
+    const ops=Math.max(0,Number(jobs?.Operations)||0);
+    const eng=Math.max(0,Number(jobs?.Engineer)||0);
+    const management=Math.max(0,Number(jobs?.Management)||0);
+    const total=ops+eng+management;
+    return total>0 ? .05*(ops**.4+eng**.3)*(1+management/(1.2*total))*Math.max(1,divisionMult)*(1+.03*Math.max(0,factories)) : 0;
 }
