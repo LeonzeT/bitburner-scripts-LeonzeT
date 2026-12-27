@@ -298,7 +298,7 @@ export async function main(ns) {
             const extra = purchases.length > 3 ? ` (+${purchases.length - 3} more)` : '';
             log(ns, `INFO: Research purchased ${summary}${extra}.`, true, 'info');
         }
-        function kickCorpMoraleWorker(divs, spike = false, force = false) {
+        function kickCorpMoraleWorker(divs, spike = false, force = false, cycleUpkeep = false) {
             const now = Date.now();
             if (!force && now - lastCorpMoraleWorkerKick < CORP_MORALE_WORKER_INTERVAL_MS) {
                 syncMoraleWorkerSnapshot();
@@ -310,6 +310,8 @@ export async function main(ns) {
                     const args = ['--phase', String(phase), '--source', WORKER_SOURCE];
                     if (spike)
                         args.push('--spike');
+                    if (cycleUpkeep)
+                        args.push('--cycle-upkeep');
                     for (const div of divs)
                         args.push('--div', div);
                     ns.run(CORP_MORALE_WORKER, 1, ...args);
@@ -4203,7 +4205,11 @@ export async function main(ns) {
                 const next = stepMaterialPrice(materialPriceStates.get(key), data, materialMarkupFactors.get(mat),
                     warehouse.sizeUsed / warehouse.size, C.CYCLE_SECS);
                 materialPriceStates.set(key, next);
-                return next.premium > 0 ? 'MP+' + next.premium.toFixed(2) : 'MP';
+                // Live BN3 materials have quality ~20, giving only $5-$7 in
+                // penalty-free premium at $3-5k market price. Do not sacrifice
+                // throughput to search beyond that limit during funding.
+                const safe = Math.min(next.premium, Math.max(0, Number(data.quality) / materialMarkupFactors.get(mat) * .95));
+                return Number.isFinite(safe) && safe > 0 ? 'MP+' + (Math.floor(safe*100)/100).toFixed(2) : 'MP';
             } catch { return 'MP'; }
         }
         function maintainRound2DivisionState(preserveOffer = false, stabilizeOffer = false) {
@@ -7894,7 +7900,9 @@ export async function main(ns) {
                     boostMoraleSpike(C.DIV_TOBACCO, C.DIV_AGRI);
                 }
                 else {
-                    boostMorale(C.DIV_TOBACCO, C.DIV_AGRI, C.DIV_CHEM);
+                    if (useBn3HighBudgetRound2() && isBn3HighBudgetPostfillUnlocked())
+                        kickCorpMoraleWorker([C.DIV_AGRI,C.DIV_TOBACCO,C.DIV_CHEM], false, true, true);
+                    else boostMorale(C.DIV_TOBACCO, C.DIV_AGRI, C.DIV_CHEM);
                 }
                 maintainPreRound2SupplyState();
                 configureExports();

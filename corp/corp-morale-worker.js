@@ -20,6 +20,7 @@ function parseOptions(args) {
         phase: 0,
         source: '',
         spike: false,
+        cycleUpkeep: false,
         divs: [],
     };
     for (let i = 0; i < args.length; i++) {
@@ -28,6 +29,8 @@ function parseOptions(args) {
             opts.phase = Number(args[++i]) || 0;
         } else if (arg === '--source' && i + 1 < args.length) {
             opts.source = String(args[++i]);
+        } else if (arg === '--cycle-upkeep') {
+            opts.cycleUpkeep = true;
         } else if (arg === '--spike') {
             opts.spike = true;
         } else if (arg === '--div' && i + 1 < args.length) {
@@ -83,6 +86,43 @@ function getMoraleUpkeepFloor(c) {
     return Math.min(raw, Math.max(0, funds - profitBudget));
 }
 
+// Phase 4 dispatches after an actual START, not wall-clock throttling.
+// Native prices are PER employee; use a budget for the whole game cycle.
+// Keep at least 60 seconds' operating expenses and cap upkeep by profit,
+// with a small bounded recovery allocation for productive crisis offices.
+export function planCycleUpkeep(offices, funds, revenue, expenses) {
+    const profit = Math.max(0, revenue - expenses);
+    const floor = Math.max(50e6, expenses * 60);
+    const critical = offices.some(o => o.div === 'Agriculture' && o.n >= 9 && (o.energy < 75 || o.morale < 75));
+    const budget = Math.max(0, Math.min(funds - floor,
+        profit * 10 * .70 + (critical ? Math.max(0, funds) * .005 : 0)));
+    const actions = [];
+    // Prioritize marginal productivity recovery per dollar, weighting
+    // Agriculture as the current operating-income engine and then HQs.
+    for (const o of offices) {
+        if (!Number.isFinite(o.n) || o.n < 9) continue;
+        const weight = o.div === 'Agriculture' ? 2 : o.city === 'Sector-12' ? 1.25 : 1;
+        if (!o.autoTea && o.energy < 98) actions.push({
+            ...o, type:'tea', cost:CORP_TEA_COST * o.n,
+            score:weight * Math.min(2, 100-o.energy)/Math.max(1,o.energy)/(CORP_TEA_COST * o.n)
+        });
+        if (!o.autoParty && o.morale < 98) {
+            // A small party gives multiplicative and flat recovery.
+            // Near cap, reduce spending instead of wasting a full party.
+            const unit = Math.max(100e3, Math.min(o.morale < 75 ? 500e3 : 250e3,
+                (100-o.morale)*10e6/(Math.max(1,o.morale)+10)));
+            const gain = Math.min(100-o.morale, (o.morale+10)*unit/10e6);
+            actions.push({...o,type:'party', unit, cost:unit*o.n,
+                score:weight*gain/Math.max(1,o.morale)/(unit*o.n)});
+        }
+    }
+    actions.sort((a,b)=>b.score-a.score || a.div.localeCompare(b.div) || a.city.localeCompare(b.city));
+    let remaining=budget;
+    return {budget,floor,actions:actions.filter(a=>{
+        if(a.cost>remaining)return false;
+        remaining-=a.cost;return true;
+    })};
+}
 export async function main(ns) {
     const opts = parseOptions(ns.args);
     const c = ns.corporation;
@@ -103,6 +143,29 @@ export async function main(ns) {
             return;
         }
 
+        if (opts.cycleUpkeep && !opts.spike) {
+            const offices = [];
+            for (const div of divs) for (const city of CITIES) {
+                try {
+                    const o = c.getOffice(div, city);
+                    offices.push({div,city,n:Number(o.numEmployees),energy:Number(o.avgEnergy),
+                        morale:Number(o.avgMorale),autoTea: o.autoTea,autoParty:o.autoParty});
+                } catch { }
+            }
+            const plan = planCycleUpkeep(offices, Number(corp.funds), Number(corp.revenue), Number(corp.expenses));
+            let tea = 0, party = 0;
+            for (const a of plan.actions) {
+                if (Number(c.getCorporation().funds)-a.cost<plan.floor) continue;
+                try {
+                    if (a.type==='tea' && c.buyTea(a.div,a.city)) tea+=a.cost;
+                    else if (a.type==='party' && c.throwParty(a.div,a.city,a.unit)>0) party+=a.cost;
+                } catch { }
+            }
+            writeJson(ns,SNAPSHOT_FILE,{time:Date.now(),source:opts.source,phase:opts.phase,
+                spike:false,cycleUpkeep:true,tea,party,budget:plan.budget,
+                agriMorale:offices.filter(o=>o.div==='Agriculture').map(o=>[o.city,o.morale,o.energy])});
+            return;
+        }
         const state = readJson(ns, STATE_FILE, {
             teaCooldownByOffice: {},
             partyCooldownByOffice: {},

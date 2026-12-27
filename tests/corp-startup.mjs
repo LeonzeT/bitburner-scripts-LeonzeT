@@ -213,3 +213,28 @@ assert.equal(stepMaterialPrice(priceState,{marketPrice:1000,quality:300,producti
 assert.equal(stepMaterialPrice(priceState,{marketPrice:1000,quality:300,productionAmount:100,actualSellAmount:0,stored:0},3,.46).premium,0);
 assert.equal(stepMaterialPrice(undefined,{marketPrice:1000,quality:300,productionAmount:100,actualSellAmount:100,stored:0},undefined,.46).premium,0);
 console.log('Round 2 adaptive material price finds premium, bounds stock, and restores MP under pressure.');
+
+// Real BN3 crisis: 9-person Agriculture offices have morale27.5 and energy43.
+// Budget actual per-employee fees and service fresh game cycles, not 30s
+// wall time. Check that crisis recovery receives a measured spend.
+const {planCycleUpkeep}=await import(bundle('/corp/corp-morale-worker.js'));
+const crisis=['Sector-12','Aevum','Chongqing','New Tokyo','Ishima','Volhaven'].map(city=>({div:'Agriculture',city,n:9,energy:43,morale:27.5}));
+const plan=planCycleUpkeep(crisis,1.35e9,8.3e6,2.45e6);
+assert.ok(plan.actions.length>=6);
+assert.equal(plan.actions.find(a=>a.type==='tea').cost,4.5e6);
+assert.ok(plan.actions.reduce((n,a)=>n+a.cost,0)<=plan.budget+1e-6);
+assert.ok(1.35e9-plan.budget>=plan.floor);
+assert.equal(planCycleUpkeep(crisis,100e6,8.3e6,2.45e6).actions.length,0);
+assert.equal(planCycleUpkeep(crisis.map(o=>({...o,energy:100,morale:100})),1.35e9,8.3e6,2.45e6).actions.length,0);
+const moraleWorker=await script('/corp/corp-morale-worker.js');
+let fund=1.35e9, snapshots={}, partyOps=0, teaOps=0;
+const cMock={hasCorporation:()=>true,getCorporation:()=>({funds:fund,revenue:8.3e6,expenses:2.45e6,divisions:['Agriculture']}),
+    getOffice:()=>({numEmployees:9,avgEnergy:43,avgMorale:27.5}),
+    buyTea:()=>{teaOps++;fund-=4.5e6;return true},
+    throwParty:(_div,_city,unit)=>{partyOps++;fund-=9*unit;return 1+unit/1e7}};
+const mock={args:['--phase','4','--cycle-upkeep','--div','Agriculture'],corporation:cMock,write:(f,v)=>snapshots[f]=v};
+await moraleWorker(mock);
+let report=JSON.parse(snapshots['/Temp/corp-morale-last.txt']);
+assert.ok(teaOps+partyOps>=6);
+assert.ok(Math.abs(1.35e9-fund-report.tea-report.party)<1);
+console.log('Phase4 cycle-based morale prioritization and exact per-head spend verified.');
