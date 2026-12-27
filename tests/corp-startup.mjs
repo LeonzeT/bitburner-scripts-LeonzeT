@@ -307,3 +307,12 @@ assert.equal(r3Plan.actions.find(a=>a.type==='tea').cost,45e6);
 assert.ok(r3Plan.actions.reduce((n,a)=>n+a.cost,0)<=r3Plan.budget);
 assert.equal(planCycleUpkeep(tobaccoRecovery,1e6,1e6,2e6,{recoverAll:true,recoveryThreshold:95}).actions.length,0);
 console.log('R3 actual-staff plans and all-division bounded recovery verified.');
+
+const {privateStageRequiredUpgrade}=await import(bundle('/corp/corp-round3.js'));
+assert.equal(privateStageRequiredUpgrade('post-r3','Smart Factories'),14);
+assert.equal(privateStageRequiredUpgrade('post-r3','Smart Storage'),16);
+assert.equal(privateStageRequiredUpgrade('post-r3','ABC SalesBots'),8);
+assert.equal(privateStageRequiredUpgrade('pre-ipo','Smart Factories'),16);
+assert.equal(privateStageRequiredUpgrade('pre-ipo','Smart Storage'),18);
+assert.equal(privateStageRequiredUpgrade('pre-ipo','Wilson Analytics'),4);
+console.log('R3 mandatory upgrade floors remain fixed even when optional ROI signals recommend more.');

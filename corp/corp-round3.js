@@ -37,6 +37,12 @@ export function getPrivateStageOfficeJobs(div, city, size) {
         const biz = Math.max(0, size - eng - ops - mgmt - rnd);
         return { ops, eng, biz, mgmt, rnd };
     }
+export function privateStageRequiredUpgrade(stageName, name) {
+    const targets = PRIVATE_STAGE_TARGETS[stageName];
+    const keys = {'Smart Factories':'smartFactories','Smart Storage':'smartStorage',
+        'ABC SalesBots':'salesBots','Wilson Analytics':'wilson'};
+    return targets?.[keys[name]] ?? 0;
+}
 export async function main(ns) {
     const opts = parseOptions(ns, R3.argsSchema, R3.ARG_ALIASES);
     ns.disableLog('ALL');
@@ -3053,37 +3059,11 @@ export async function main(ns) {
             return city === C.HQ_CITY ? targets.tobHqOffice : targets.tobSupportOffice;
         return 0;
     }
+    // Readiness gates are fixed configured requirements, not a moving ROI target.
+    // An optional upgrade must not prevent staffing/warehouses or keep the
+    // stage permanently unready as currentLevel+1 changes after every purchase.
     function getPrivateStageUpgradeTarget(stageName, name) {
-        const targets = PRIVATE_STAGE_TARGETS[stageName];
-        if (!targets)
-            return 0;
-        let staticTarget;
-        switch (name) {
-            case 'Smart Factories': staticTarget = targets.smartFactories; break;
-            case 'Smart Storage':   staticTarget = targets.smartStorage;   break;
-            case 'ABC SalesBots':   staticTarget = targets.salesBots;      break;
-            case 'Wilson Analytics': staticTarget = targets.wilson;        break;
-            default: return 0;
-        }
-        // Below the required floor — buy up to the static target unconditionally.
-        try {
-            const currentLevel = c.getUpgradeLevel(name);
-            if (currentLevel < staticTarget) return staticTarget;
-            // Above the floor — buy one more level only if ROI supports it.
-            // warehouseCheck covers all production divisions so SF/SS decisions
-            // reflect the actual constraint (any div with headroom = SF useful;
-            // any div under pressure = SS needed).
-            const warehouseCheck = (name === 'Smart Factories' || name === 'Smart Storage')
-                ? C.CITIES.flatMap(city => [
-                    ...(hasDiv(C.DIV_TOBACCO) ? [[C.DIV_TOBACCO, city]] : []),
-                    ...(hasDiv(C.DIV_AGRI)    ? [[C.DIV_AGRI, city]]    : []),
-                    ...(hasDiv(C.DIV_CHEM)    ? [[C.DIV_CHEM, city]]    : []),
-                ])
-                : [];
-            return shouldBuyUpgrade(c, name, { paybackHours: 48, warehouseCheck })
-                ? currentLevel + 1
-                : currentLevel;
-        } catch { return staticTarget; }
+        return privateStageRequiredUpgrade(stageName, name);
     }
     function getPrivateStageAdvertTarget(stageName, div) {
         const targets = PRIVATE_STAGE_TARGETS[stageName];
@@ -3195,10 +3175,10 @@ export async function main(ns) {
         return `${name} -> ${level + 1}`;
     }
     function tryPrivateStageEmployeeUpgrade(stageName, reserve) {
+        const target = Number(C.PRIVATE_STAGE_EMPLOYEE_UPGRADE_TARGETS[stageName] ?? 0);
         for (const name of C.ROUND2_BN3_LATE_EMPLOYEE_UPGRADES) {
-            if (!shouldBuyUpgrade(c, name, { paybackHours: 48 }))
-                continue;
             const level = c.getUpgradeLevel(name);
+            if (level >= target) continue;
             const cost = c.getUpgradeLevelCost(name);
             if (!canSpend(cost, reserve))
                 continue;
