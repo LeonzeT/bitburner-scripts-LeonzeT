@@ -32,6 +32,30 @@ function resolveRuntimePath(ns, key, fallbackFile) {
 export function priceWorkerDue(signature, lastSignature, now, lastKick, interval = 60000) {
     return Boolean(signature) && (signature !== lastSignature || now - lastKick >= interval);
 }
+// START inventory is sampled before consumption and EXPORT. Floors bootstrap
+// a stalled recipient, but must not turn into perpetual excess imports.
+export function boundExportRate(stored, consumption, targetStock, requestedRate, cycleSeconds) {
+    const cycle = Math.max(1, cycleSeconds);
+    const capacityRate = Math.max(0, consumption + (targetStock - stored) / cycle);
+    return Math.max(0, Math.min(requestedRate, capacityRate));
+}
+// A growth target is a destination, not an indivisible purchase. Buying one
+// affordable step can raise income and development speed before the next.
+export function stepLateOffice(currentSize, cap, step) {
+    return Math.min(cap, currentSize + Math.max(1, step));
+}
+// V1 has a low current revenue share precisely because the HQ is undersized.
+// Protect the next sustainable, affordable-or-near-term HQ step from repeated
+// low-return generic purchases while the product quality gate blocks V2.
+export function prioritizeProductHQ(candidates, needed, maxWaitSeconds = 1200) {
+    if (!needed) return null;
+    const candidate = candidates.find(c => c.id === 'tob-hq-office');
+    if (!candidate) return null;
+    if (candidate.affordable) return { mode: 'buy', candidate };
+    if (Number.isFinite(candidate.waitSeconds) && candidate.waitSeconds <= maxWaitSeconds)
+        return { mode: 'wait', bestBlocked: candidate };
+    return null;
+}
 export async function main(ns) {
     let nextHandoff = null;
     const queueHandoff = (target,args) => {nextHandoff={target,args};};
@@ -2521,7 +2545,8 @@ export async function main(ns) {
                     : uncappedTarget;
                 const deficit = Math.max(0, targetStock - stored);
                 const refillRate = deficit / Math.max(C.CYCLE_SECS * refillCycles, 1);
-                return formatExportRate(bufferedDemand + refillRate);
+                const requested = bufferedDemand + refillRate;
+                return formatExportRate(boundExportRate(stored, consumption, targetStock, requested, C.CYCLE_SECS));
             }
             catch {
                 return '0';
@@ -3937,6 +3962,8 @@ export async function main(ns) {
             if (cap <= currentSize)
                 return currentSize;
             const step = getBn3HighBudgetLateOfficeGrowthStep(currentSize);
+            if (div === C.DIV_TOBACCO && city === C.HQ_CITY && minTarget > currentSize + step)
+                return stepLateOffice(currentSize, cap, step);
             return Math.max(Math.min(cap, currentSize + step), Math.min(cap, minTarget));
         }
         function getRound2ChemTargetOffice() {
@@ -6814,7 +6841,11 @@ export async function main(ns) {
                 return null;
             }
             const finance = getBn3LateFinanceProfile(bestOffer);
-            const decision = chooseBn3DynamicLateCandidate(candidates, finance);
+            const hqNeeded = useBn3HighBudgetRound2() &&
+                shouldPrioritizeBn3LateTobaccoExpansion(bestOffer, stagnantChecks) &&
+                getBn3LateTobaccoHeadcountDeficit(bestOffer, stagnantChecks).hqDeficit >= 3;
+            const decision = prioritizeProductHQ(candidates, hqNeeded) ??
+                chooseBn3DynamicLateCandidate(candidates, finance);
             if (decision.mode === 'bundle' && decision.packageNow?.picked?.length) {
                 const actions = executeBn3DynamicLatePackage(decision.packageNow.picked);
                 if (actions.length <= 0)

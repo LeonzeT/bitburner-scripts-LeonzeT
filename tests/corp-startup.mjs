@@ -149,3 +149,27 @@ assert.equal(priceWorkerDue(sig3,sig2,100002,100001),true);
 assert.equal(priceWorkerDue(sig3,sig2,100003,100001),true);
 assert.equal(priceWorkerDue(sig3,sig3,160001,100001),true);
 console.log('Round 2 price worker completion, new-city, retry and periodic refresh passed.');
+
+// Live case: receiving seven Plants per second while consuming 0.5/s
+// filled the Tobacco warehouse. Once stocked, stop imports and drain
+// naturally; zero-production recipients still receive seed stock.
+const {boundExportRate,stepLateOffice,prioritizeProductHQ}=await import(bundle('/corp/corp-round2-wait.js'));
+assert.equal(boundExportRate(2799,0.5,400,7,10),0);
+assert.equal(boundExportRate(400,0.5,400,7,10),0.5);
+assert.equal(boundExportRate(0,0,400,10,10),10);
+let stock=395;
+for(let i=0;i<100;i++){
+    stock=Math.max(0,stock-5)+boundExportRate(stock,.5,400,7,10)*10;
+    assert.ok(stock<=400+1e-9);
+}
+assert.equal(stock,400);
+assert.equal(stepLateOffice(9,54,3),12);
+assert.equal(stepLateOffice(52,54,6),54);
+const generic={id:'employee-FocusWires',affordable:true,relGain:.006,cost:1e9};
+const hq={id:'tob-hq-office',affordable:false,waitSeconds:660,cost:5.646e9};
+assert.deepEqual(prioritizeProductHQ([generic,hq],true),{mode:'wait',bestBlocked:hq});
+assert.equal(prioritizeProductHQ([generic,hq],false),null);
+assert.equal(prioritizeProductHQ([generic,{...hq,waitSeconds:Infinity}],true),null);
+assert.equal(prioritizeProductHQ([generic,{...hq,waitSeconds:1500}],true),null);
+assert.equal(prioritizeProductHQ([generic,{...hq,affordable:true}],true).candidate.id,'tob-hq-office');
+console.log('Round 2 bounded export, incremental HQ growth and protected savings passed.');
