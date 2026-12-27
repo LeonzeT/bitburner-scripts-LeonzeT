@@ -52,40 +52,52 @@ export async function main(ns) {
 
         for (const file of files) {
             found++;
-            const type = ns.codingcontract.getContractType(file, host);
-            const data = ns.codingcontract.getData(file, host);
-            const triesLeft = ns.codingcontract.getNumTriesRemaining(file, host);
-
-            let answer;
+            let type;
             try {
-                answer = solve(type, data);
+                type = ns.codingcontract.getContractType(file, host);
+                const data = ns.codingcontract.getData(file, host);
+                const triesLeft = ns.codingcontract.getNumTriesRemaining(file, host);
+
+                let answer;
+                try {
+                    answer = solve(type, data);
+                } catch (e) {
+                    warn(`${host}/${file} [${type}] — solver threw: ${e.message ?? e}`);
+                    skipped++;
+                    continue;
+                }
+
+                if (answer === null || answer === undefined) {
+                    warn(`${host}/${file} [${type}] — no solver for this type, skipping.`);
+                    skipped++;
+                    continue;
+                }
+
+                // Safety: never attempt contracts with 1 try left unless we're confident
+                // (all solvers here are deterministic & verified against game source)
+                if (triesLeft < 1) {
+                    warn(`${host}/${file} [${type}] — 0 tries remaining, skipping.`);
+                    skipped++;
+                    continue;
+                }
+
+                const reward = ns.codingcontract.attempt(answer, file, host);
+                if (reward && reward !== "") {
+                    solved++;
+                    success(`${host}/${file} [${type}] → ${reward}`);
+                } else {
+                    failed++;
+                    warn(`${host}/${file} [${type}] — WRONG answer submitted: ${JSON.stringify(answer)} (${triesLeft - 1} tries left)`);
+                }
             } catch (e) {
-                warn(`${host}/${file} [${type}] — solver threw: ${e.message ?? e}`);
+                // A manual or legacy worker can remove a contract after discovery.
+                const error = typeof e === 'string' ? e : e?.message ?? String(e);
+                if (/Cannot find contract/i.test(error)) {
+                    log(`${host}/${file} — contract disappeared, skipping.`);
+                } else {
+                    warn(`${host}/${file}${type ? ' [' + type + ']' : ''} — contract operation failed: ${error}`);
+                }
                 skipped++;
-                continue;
-            }
-
-            if (answer === null || answer === undefined) {
-                warn(`${host}/${file} [${type}] — no solver for this type, skipping.`);
-                skipped++;
-                continue;
-            }
-
-            // Safety: never attempt contracts with 1 try left unless we're confident
-            // (all solvers here are deterministic & verified against game source)
-            if (triesLeft < 1) {
-                warn(`${host}/${file} [${type}] — 0 tries remaining, skipping.`);
-                skipped++;
-                continue;
-            }
-
-            const reward = ns.codingcontract.attempt(answer, file, host);
-            if (reward && reward !== "") {
-                solved++;
-                success(`${host}/${file} [${type}] → ${reward}`);
-            } else {
-                failed++;
-                warn(`${host}/${file} [${type}] — WRONG answer submitted: ${JSON.stringify(answer)} (${triesLeft - 1} tries left)`);
             }
         }
     }

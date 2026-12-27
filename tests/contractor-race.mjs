@@ -65,3 +65,23 @@ select={}; await main(ns); assert.equal(runs.length,0);
 select=files; active=2; calls.length=0; await main(ns); assert.equal(calls.length,0);
 active=1; invalid=true; await assert.rejects(main(ns),/Invalid contract type collection response/);
 console.log('PASS: stale type and data races, duplicate filenames across hosts, valid zero data, isolated unexpected error, empty and duplicate runs, malformed worker result');
+
+// The newer auto-solver is scheduled by autopilot; it must also tolerate races.
+const directSource = fs.readFileSync(new URL('../coding-contracts.js',import.meta.url),'utf8');
+const direct = new vm.SourceTextModule(directSource,{context:sandbox});
+await direct.link(()=>{throw Error('Unexpected import')}); await direct.evaluate();
+const directLogs=[], attempts=[];
+await direct.namespace.main({
+    disableLog(){}, print:m=>directLogs.push(m), tprint:m=>directLogs.push(m),
+    scan:()=>[], ls:()=>['gone-type.cct','gone-data.cct','gone-tries.cct','gone-attempt.cct','good.cct','unknown-error.cct','after.cct'],
+    codingcontract:{
+        getContractType(f){if(f==='gone-type.cct')throw 'Cannot find contract';return 'Find Largest Prime Factor'},
+        getData(f){if(f==='gone-data.cct')throw Error('Cannot find contract');if(f==='unknown-error.cct')throw Error('test API error');return 15},
+        getNumTriesRemaining(f){if(f==='gone-tries.cct')throw Error('Cannot find contract');return 3},
+        attempt(answer,f){if(f==='gone-attempt.cct')throw Error('Cannot find contract');attempts.push([answer,f]);return 'reward'}
+    }
+});
+assert.deepEqual(attempts,[[5,'good.cct'],[5,'after.cct']]);
+assert(directLogs.some(m=>m.includes('7 found, 2 solved, 0 failed, 5 skipped')));
+assert(directLogs.some(m=>m.includes('test API error')));
+console.log('PASS: modern solver continues through disappearing type, data, tries and attempt calls');
