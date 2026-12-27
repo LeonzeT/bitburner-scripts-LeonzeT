@@ -230,3 +230,87 @@ and growth. Screen candidate policies on paired seeds, validate winners
 on held-out seeds and eventually check live behavior. Do not silently
 lower the existing offer targets. Time-to-milestone, rather than a
 single funding peak, should decide the tradeoffs.
+
+## Player-wealth milestone harness (experimental)
+
+```bash
+./tools/corp-engine-harness/run-milestones.sh /private/path/r3-start.json <sha256> /path/corp-engine-harness /path/corp-fresh-run-pilot /path/corp-public-cycle-pilot
+```
+
+This compares private and public policies separately. The common R3 fixture
+is the native output of the fresh BN3 R1/R2 run (92,591 states, 51.44 game
+hours, $7.506639T R2 funding). It contains the exact earlier elapsed
+time and native corporate stock; we do not regenerate or subtract the
+common early investment time. Private-stage scripts are run through
+native R3 acceptance, Market-TA.II and zero-new-shares IPO. Public scripts
+are installed in the in-memory server from the selected source checkout
+and executed against each serialized IPO state. Each comparison can
+record native corporation-derived cumulative player income across $1T
+(10^12), $1q (10^15), and $1Q (10^18) without counting corporate funds as
+player income. The test assumes no outside player income or purchases,
+a fixed 1 TB home, and no augmentation resets. Share ownership is held
+at the ordinary 20% for these pilot comparisons. Native source code and
+formula version are pinned; no economic state is invented.
+
+Set `CORP_MILESTONE_COMBOS="baseline:baseline baseline:candidate candidate:baseline candidate:candidate"`
+for the private/public factorial. Set `CORP_PUBLIC_MODE=income` to
+compare the existing income-mode flag (otherwise auto-hybrid).
+`CORP_MILESTONE_TARGET` (default 1e12) is a player-income stopping target,
+not a script strategy rule. `CORP_PUBLIC_STATES` bounds work (default
+125000 states, 69.44 game hours). Reaching the bound without crossing a
+milestone is a censored result, not a failed implementation.
+`CORP_SEED_OFFSET` varies seeded market activity. Native serialization
+preserves each phase for restart/resume, but restarting a strategy script
+can reset its own memory; a continuation is labeled as such rather than
+claimed identical to one uninterrupted run. Keep the serialized fixtures
+private; these are not browser save files.
+
+Initial matched seed, actual fresh-derived start, default auto-hybrid:
+
+| Private / public strategy | IPO from fresh, game h | First $1T from fresh, game h | Post-IPO game h | Profit/sec at crossing |
+|---|---:|---:|---:|---:|
+| Original / original | 57.226 | 96.301 | 39.075 | $17.272B |
+| Protected R3 / cycle-safe public | 57.423 | 93.526 | 36.103 | $18.439B |
+
+Both crossed $1T of native corporation income and retained 20% ownership.
+Initial full comparison shows 2.775 game hours (2.88%) faster.
+The original IPO had $10.077T corporate funds and $795.694M/s profit;
+protected R3 IPO had $21.685T and $334.974M/s. Native Tobacco finished
+product ratings explain a material part of the early disparity:
+original 21.2–23.8K vs candidate 13.5–15.4K. At the $1T crossing,
+original 7 AdVerts and level 10 SalesBots vs cycle-safe 88 and level 76.
+Public route readiness passed every observed market cycle in both
+strategies, but original had 68,826 under-selling observations and
+max warehouse usage 100%; cycle-safe had none and max usage 80.98%.
+Actual RAM 729.85 vs 707.25 GB. Further cross-factor and longer wealth
+experiments should precede a strategy release.
+
+Cross-factor results (same matched R3 start):
+- Original private + cycle-safe public: $1T at 81.126h from fresh;
+  23.900h after IPO, $21.147T corporate funds and $17.191B/s profit.
+- Protected R3 + cycle-safe public forced income mode: $1T at 85.092h
+  from fresh, 27.669h after IPO, $1.036T corporate funds and $5.968B/s
+  profit. Higher immediate payout is not necessarily best for later milestones.
+- The saved first T states are suitable for bounded native continuation.
+  Label restarted runs, carry previous exact crossing records forward,
+  and distinguish later censored results from reached goals. The
+  milestone map, not a generic caught stop error, is authoritative.
+
+Completed six-way first-$1T comparison (same native initial R3 state):
+
+| Private / public strategy | Game hours from fresh | Game hours after IPO |
+|---|---:|---:|
+| Original / original | 96.301 | 39.075 |
+| Protected R3 / original | 108.023 | 50.600 |
+| Protected R3 / cycle-safe growth | 93.526 | 36.103 |
+| Protected R3 / cycle-safe income | 85.092 | 27.669 |
+| Original / cycle-safe growth | 81.126 | 23.900 |
+| Original / cycle-safe income | 74.339 | 17.114 |
+
+Original/cycle-safe income is 22.8% faster than original/original for
+this seed, not a claimed global optimum. The strategy ordering for
+first $1q or $1Q can differ because reinvestment changes later profit.
+The actual native first-milestone map is authoritative even when a
+manager catches the harness's stop sentinel; the runner now labels
+goal-based termination correctly. Candidate growth and income modes
+preserve route readiness; no real user save changes or main merge.
