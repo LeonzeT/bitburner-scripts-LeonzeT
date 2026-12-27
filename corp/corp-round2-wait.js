@@ -56,6 +56,53 @@ export function prioritizeProductHQ(candidates, needed, maxWaitSeconds = 1200) {
         return { mode: 'wait', bestBlocked: candidate };
     return null;
 }
+// Calibrate sale pricing only at completed START boundaries. At MP the
+// market can hide substantial unused demand: full sales tell us only that
+// capacity is AT LEAST production. Search for a premium with stock feedback.
+// A material's quality/baseMarkup is the game's penalty-free markup limit.
+export function stepMaterialPrice(state, material, baseMarkup, utilization, cycleSeconds = 10) {
+    const mp = Number(material?.marketPrice);
+    const quality = Number(material?.quality);
+    const prod = Number(material?.productionAmount);
+    const sold = Number(material?.actualSellAmount);
+    const stock = Number(material?.stored);
+    const markup = quality / baseMarkup;
+    const baseline = { ratio: 1, good: 1, ceiling: Infinity, cooldown: 0, premium: 0 };
+    if (![mp, quality, prod, sold, stock, baseMarkup, utilization].every(Number.isFinite) ||
+        mp <= 0 || quality <= 0 || baseMarkup <= 0 || prod <= 0 || sold <= 0 || utilization >= .8)
+        return baseline;
+    const normalizedStock = stock / (prod * cycleSeconds);
+    const cap = Math.max(1, Math.min(128, 3 * mp / markup));
+    // A backlog takes precedence over price discovery. A failed experiment
+    // cannot leave warehouses clogged or spend money to clear them.
+    if (normalizedStock > .05) {
+        return { ratio: 0, good: Math.max(1, Math.min(state?.good ?? 1, (state?.ratio ?? 1) / 1.25)),
+            ceiling: Math.min(state?.ceiling ?? Infinity, Math.max(1, state?.ratio ?? 1)), cooldown: 6, premium: 0 };
+    }
+    let ratio = Math.max(1, Math.min(cap, state?.ratio || 1));
+    let good = Math.max(1, Math.min(cap, state?.good ?? 1));
+    let ceiling = state?.ceiling ?? Infinity;
+    let cooldown = Math.max(0, state?.cooldown ?? 0);
+    if (normalizedStock <= .01) {
+        if (state?.ratio > 0) good = Math.max(good, ratio);
+        if (cooldown > 0) {
+            cooldown--;
+            ratio = good;
+        } else {
+            // Periodically reopen the upper bound when the market improves.
+            if (Number.isFinite(ceiling) && ceiling <= good * 1.05) {
+                ceiling = Infinity;
+                cooldown = 12;
+                ratio = good;
+            } else {
+                ratio = Math.min(cap, Math.max(good, Math.min(good * 1.35, Number.isFinite(ceiling) ?
+                    (good + ceiling) / 2 : Infinity)));
+            }
+        }
+    }
+    const premium = Math.max(0, Math.floor(markup * ratio * 100) / 100);
+    return { ratio, good, ceiling, cooldown, premium };
+}
 export async function main(ns) {
     let nextHandoff = null;
     const queueHandoff = (target,args) => {nextHandoff={target,args};};
@@ -4145,13 +4192,29 @@ export async function main(ns) {
                 ? chemAction() ?? tobAction()
                 : tobAction() ?? chemAction();
         }
+        const materialPriceStates = new Map();
+        const materialMarkupFactors = new Map();
+        function round2AgriSalePrice(city, mat, warehouse, adaptive) {
+            if (!adaptive || !warehouse || warehouse.size <= 0) return 'MP';
+            try {
+                if (!materialMarkupFactors.has(mat)) materialMarkupFactors.set(mat, c.getMaterialData(mat).baseMarkup);
+                const key = city + ':' + mat;
+                const data = c.getMaterial(C.DIV_AGRI, city, mat);
+                const next = stepMaterialPrice(materialPriceStates.get(key), data, materialMarkupFactors.get(mat),
+                    warehouse.sizeUsed / warehouse.size, C.CYCLE_SECS);
+                materialPriceStates.set(key, next);
+                return next.premium > 0 ? 'MP+' + next.premium.toFixed(2) : 'MP';
+            } catch { return 'MP'; }
+        }
         function maintainRound2DivisionState(preserveOffer = false, stabilizeOffer = false) {
             if (hasDiv(C.DIV_AGRI)) {
                 const bn3PostfillSalesMode = getBn3PostfillSalesMode();
                 for (const city of C.CITIES) {
                     try {
-                        c.sellMaterial(C.DIV_AGRI, city, 'Food', 'MAX', 'MP');
-                        c.sellMaterial(C.DIV_AGRI, city, 'Plants', 'MAX', 'MP');
+                        const adaptivePrice = useBn3HighBudgetRound2() && isBn3HighBudgetPostfillUnlocked();
+                        const warehouse = adaptivePrice ? c.getWarehouse(C.DIV_AGRI, city) : null;
+                        c.sellMaterial(C.DIV_AGRI, city, 'Food', 'MAX', round2AgriSalePrice(city, 'Food', warehouse, adaptivePrice));
+                        c.sellMaterial(C.DIV_AGRI, city, 'Plants', 'MAX', round2AgriSalePrice(city, 'Plants', warehouse, adaptivePrice));
                         const office = c.getOffice(C.DIV_AGRI, city);
                         const pressureRelief = !preserveOffer && !stabilizeOffer && bn3PostfillSalesMode === 'armed' && shouldUseBn3AgriPressureRelief(city);
                         const postfillRelief = !preserveOffer && !stabilizeOffer && bn3PostfillSalesMode === 'balanced' && shouldUseBn3AgriPostfillRelief(city);

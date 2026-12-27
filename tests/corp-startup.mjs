@@ -191,3 +191,25 @@ openWarehouse=true;priceCalls.length=0;
 await priceWorker(mockPrice);
 assert.deepEqual(priceCalls,[['Aevum','Tobac-v1','MAX'],['Sector-12','Tobac-v1','MAX']]);
 console.log('Price worker handles a newly built warehouse independently.');
+
+// Pricing uses observed completed cycle inventory and the native markup
+// limit, not a guessed absolute multiplier. Simulate sale capacity from
+// Bitburner 3.0.2's markup penalty, with 4x excess demand at MP.
+const {stepMaterialPrice}=await import(bundle('/corp/corp-round2-wait.js'));
+let priceState, stockSale=0, priorSale=100, accRevenue=0, maxStock=0;
+for(let i=0;i<100;i++){
+    priceState=stepMaterialPrice(priceState,{marketPrice:1000,quality:300,productionAmount:100,actualSellAmount:priorSale,stored:stockSale},3,.46,10);
+    const prem=priceState.premium;
+    const cap=400*Math.min(1,prem>0?(100/prem)**2:1);
+    priorSale=Math.min(cap,100+stockSale/10);
+    stockSale=Math.max(0,stockSale+(100-priorSale)*10);
+    accRevenue+=priorSale*(1000+prem);
+    maxStock=Math.max(maxStock,stockSale);
+}
+assert.ok(accRevenue>100*100*1000*1.1,'unlocked demand improves realized revenue');
+assert.ok(stockSale<1000 && maxStock<1000,'price probes cannot accumulate multiple cycles of stock');
+assert.equal(stepMaterialPrice(priceState,{marketPrice:1000,quality:300,productionAmount:100,actualSellAmount:1,stored:10000},3,.9).premium,0);
+assert.equal(stepMaterialPrice(priceState,{marketPrice:1000,quality:300,productionAmount:100,actualSellAmount:1,stored:10000},3,.46).premium,0);
+assert.equal(stepMaterialPrice(priceState,{marketPrice:1000,quality:300,productionAmount:100,actualSellAmount:0,stored:0},3,.46).premium,0);
+assert.equal(stepMaterialPrice(undefined,{marketPrice:1000,quality:300,productionAmount:100,actualSellAmount:100,stored:0},undefined,.46).premium,0);
+console.log('Round 2 adaptive material price finds premium, bounds stock, and restores MP under pressure.');
