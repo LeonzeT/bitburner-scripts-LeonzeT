@@ -1,4 +1,4 @@
-import { readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { readFileSync, readdirSync, writeFileSync, renameSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { resolve } from "node:path";
 import { Player, loadPlayer, setPlayer } from "../../src/Player";
@@ -28,8 +28,8 @@ test("matched official-engine public corporation comparison", async () => {
   initBitNodeMultipliers();
   const corp=Player.corporation!;
   const home=GetServerOrThrow("home");
-  const variant=process.env.CORP_VARIANT==="candidate"?"candidate":"baseline";
-  const variantDir=variant==="candidate"?"candidate-scripts":"checkpoint-scripts";
+  const variant=process.env.CORP_VARIANT==="late"?"late":process.env.CORP_VARIANT==="candidate"?"candidate":"baseline";
+  const variantDir=variant==="late"?"late-scripts":variant==="candidate"?"candidate-scripts":"checkpoint-scripts";
   {
     // Install only exact candidate source files in this in-memory server, not the live game.
     const root=resolve(__dirname,variantDir);
@@ -60,7 +60,12 @@ test("matched official-engine public corporation comparison", async () => {
   home.ramUsed=ram;
   const publicArgs:(string|number)[]=[...(fixture.publicArgs||[])];
   if(process.env.CORP_PUBLIC_MODE==="income"&&!publicArgs.includes("--income-mode")) publicArgs.push("--income-mode");
-  const publicMode=publicArgs.includes("--income-mode")?"income":"auto-hybrid";
+  if(process.env.CORP_PUBLIC_MODE==="auto"&&publicArgs.includes("--income-mode"))publicArgs.splice(publicArgs.indexOf("--income-mode"),1);
+  if(variant==="late"){
+    publicArgs.push("--late-scale");
+    if(process.env.CORP_PUBLIC_MODE==="growth")publicArgs.push("--growth-mode");
+  }
+  const publicMode=publicArgs.includes("--growth-mode")?"growth":publicArgs.includes("--income-mode")?"income":"auto-hybrid";
   const worker=new WorkerScript(new RunningScript(script,ram,publicArgs),generateNextPid(),NetscriptFunctions);
   const native=worker.vars!;
   let states=0, completedMarkets=0, stopped=false, rem=0;
@@ -73,6 +78,15 @@ test("matched official-engine public corporation comparison", async () => {
   let minCash=corp.funds,maxCash=corp.funds,maxProfit=0;
   let goalReached=false;
   function metric(){return {states,fromFreshStates:initialStates+states,fromFreshGameSeconds:(initialStates+states)*2,publicGameSeconds:states*2,playerIncome:Player.moneySourceA.corporation,playerCash:Player.money,funds:corp.funds,profit:corp.revenue-corp.expenses,shares:corp.numShares,totalShares:corp.totalShares,dividendRate:corp.dividendRate,divisions:[...corp.divisions.keys()]};}
+  function serializeState(path:string,termination:string){
+    const payload=JSON.stringify({
+      role:"official-engine-derived-ipo-fixture",fixtureSha,variant:fixture.variant,publicVariant:variant,
+      playerSave:JSON.stringify(Player,Replacer),allServersSave:saveAllServers(),virtualNow:now,seed,
+      initialStates:initialStates+states,privateResult:fixture.privateResult,publicArgs,
+      history:{milestones,termination,ending:metric()}
+    });
+    writeFileSync(path+".tmp",payload);renameSync(path+".tmp",path);
+  }
   function trackMilestone(){
     minCash=Math.min(minCash,corp.funds);maxCash=Math.max(maxCash,corp.funds);maxProfit=Math.max(maxProfit,corp.revenue-corp.expenses);
     for(const threshold of thresholds)if(Player.moneySourceA.corporation>=threshold&&!milestones[String(threshold)]){
@@ -122,6 +136,10 @@ test("matched official-engine public corporation comparison", async () => {
     if(advanced){
       states++;
       trackMilestone();
+      const every=Number(process.env.CORP_MILESTONE_CHECKPOINT_EVERY||0);
+      if(every>0&&states%every===0&&process.env.CORP_MILESTONE_CHECKPOINT_PATH){
+        serializeState(process.env.CORP_MILESTONE_CHECKPOINT_PATH,"periodic native checkpoint");
+      }
       if(state==="START"){
         completedMarkets++;
         observeDiagnostic();
@@ -153,7 +171,7 @@ test("matched official-engine public corporation comparison", async () => {
     };
     return Reflect.get(native,k);
   }});
-  const main=variant==="candidate"?require("./candidate-scripts/corp/corp-autopilot.js").main:require("./checkpoint-scripts/corp/corp-autopilot.js").main;
+  const main=variant==="late"?require("./late-scripts/corp/corp-autopilot.js").main:variant==="candidate"?require("./candidate-scripts/corp/corp-autopilot.js").main:require("./checkpoint-scripts/corp/corp-autopilot.js").main;
   trackMilestone();
   let termination="script returned";
   try {await main(ns);}catch(e){if(e===stop)termination="bounded horizon";else if(e===reach)termination="milestone reached";else throw e;}
@@ -166,10 +184,5 @@ test("matched official-engine public corporation comparison", async () => {
   expect(result.result.dividends).toBeGreaterThan(0);
   expect(result.result.routes?.ready).toBe(true);
   expect(result.result.routes?.allOK).toBe(true);
-  if(process.env.CORP_MILESTONE_STATE_OUT)writeFileSync(process.env.CORP_MILESTONE_STATE_OUT,JSON.stringify({
-    role:"official-engine-derived-ipo-fixture",fixtureSha,variant:fixture.variant,publicVariant:variant,
-    playerSave:JSON.stringify(Player,Replacer),allServersSave:saveAllServers(),virtualNow:now,seed,
-    initialStates:initialStates+states,privateResult:fixture.privateResult,publicArgs,
-    history:{milestones,termination,ending:metric()}
-  }));
+  if(process.env.CORP_MILESTONE_STATE_OUT)serializeState(process.env.CORP_MILESTONE_STATE_OUT,termination);
 },600000);

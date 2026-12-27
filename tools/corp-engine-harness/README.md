@@ -314,3 +314,35 @@ The actual native first-milestone map is authoritative even when a
 manager catches the harness's stop sentinel; the runner now labels
 goal-based termination correctly. Candidate growth and income modes
 preserve route readiness; no real user save changes or main merge.
+
+## Native $1q and $1Q continuation
+
+See the experimental `corp-late-growth-pilot` branch documentation
+(`docs/corporation-late-growth-pilot.md`) for the complete tested
+multi-seed late strategy, source provenance, and next fresh-run
+development directions. With native continuation at each $1T
+checkpoint, original private + cycle-safe auto-hybrid reached $1q
+at 136.923 game hours from fresh; original private + cycle-safe
+income 169.178h; protected R3 + cycle-safe income 203.128h. The
+original/original manager was censored after 235.189 game hours with
+$125.943T of player income, not a $1q crossing.
+
+At an identical native $1q state, the optional `--late-scale` policy
+reached $1Q in 3.53–4.37 game hours in auto-hybrid mode across fresh
+future RNG offsets 0,1,42; growth-mode override in 3.89–4.63h.
+An unchanged public manager from the same q checkpoint and exact
+7,005-state horizon had only $2.378q, versus $1.004Q for late scale
+plus forced growth. This is a segmented actual-engine result, not a
+live browser benchmark.
+
+For `run-milestones.sh` set `CORP_LATE_CHECKOUT=/path/to/corp-late-growth-pilot`
+and `CORP_MILESTONE_COMBOS="baseline:late"` to test late scaling from
+the fresh-derived baseline IPO, and `CORP_MILESTONE_TARGET=1e18` for Q.
+The runner automatically passes `--late-scale` for the late variant;
+`CORP_PUBLIC_MODE=growth` optionally passes `--growth-mode`.
+Set `CORP_MILESTONE_CHECKPOINT_EVERY=25000` and a private absolute
+`CORP_MILESTONE_CHECKPOINT_PATH` for atomic rolling native state
+checkpoints. Do not share the checkpoint outside authorized private
+storage or import it into the browser. Resume from it using the
+public test's `CORP_IPO_STATE` and checked digest, with prior milestone
+history retained and restart boundary explicitly documented.
