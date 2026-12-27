@@ -1,0 +1,22 @@
+# Corporation supply-chain controller
+
+## Ownership and scope
+
+The existing round workers remain separate for startup RAM and lifecycle reasons. They now call the same supply-chain controller; the public-only autopilot calls that controller too. Only the active corporation stage should issue routing orders. Round 1 retains its bounded bootstrap input planner (no supplier divisions yet). Existing warehouse relief is the secondary emergency control, not the normal supply planner. Current routes: each existing city, Agriculture Plants → Chemical and Tobacco, Chemical Chemicals → Agriculture. New industry types must be introduced as explicit recipe/route mappings rather than automatically exporting an unrelated boost material to every recipient.
+
+## Architecture
+
+1. Observe warehouse space, destination stock, consumption, source production/stock, and product rating/quality.
+2. Calculate demand from the production recipe, not the sum of co-products. Existing stage-specific startup floors and maturity estimates remain adapters so production can start before it has historical demand. Replenish toward a bounded base-stock target; cap rates by observed consumption and inventory room.
+3. Allocate shared source production/stock to essential demand first, optional buffer refill second. Weight the latter modestly by the Tobacco input-quality deficit; avoid sacrificing essential Chemical supply to increase a product input beyond its useful ceiling. Keep market purchasing as fallback via Smart Supply leftovers.
+4. Reconcile desired routes against actual exports. Do not retry an identical route or blindly add duplicates; read back the result. If replacing a route fails, attempt restoration and retry in the next update. Missing city warehouses do not count as success. Do not delete unknown user/unrelated routes.
+5. Report requested rate separately from actual import rate, purchased input, stored amount, source and destination quality, mature-product base/effective rating, production/sales, and occupancy in `/Temp/corp-supply-chain.txt`. Rates are game-seconds, not wall-clock seconds.
+
+This adapts two established patterns: [Kubernetes controller reconciliation](https://kubernetes.io/docs/concepts/architecture/controller/) and [MIT inventory management / MRP](https://ocw.mit.edu/courses/esd-260j-logistics-systems-fall-2006/9aadb1db3146f51a86c244f570d6dcfe_lect15.pdf), with a bounded inventory target rather than relentless stocking. [MIT manufacturing inventory notes](https://live.ocw.mit.edu/courses/2-854-introduction-to-manufacturing-systems-fall-2016/6c8fec8f99bcf7059b73b82e96d43901_MIT2_854F16_Inventory.pdf) explain the base-stock approach. BitBurner-specific behavior takes precedence over analogy: [Division production/sales and stock blending](https://github.com/bitburner-official/bitburner-src/blob/v3.0.2/src/Corporation/Division.ts), [route add/cancel](https://github.com/bitburner-official/bitburner-src/blob/v3.0.2/src/Corporation/Actions.ts), [industry recipes](https://github.com/bitburner-official/bitburner-src/blob/v3.0.2/src/Corporation/data/IndustryData.ts), [public Netscript data](https://github.com/bitburner-official/bitburner-src/blob/v3.0.2/src/NetscriptFunctions/Corporation.ts).
+
+## Acceptance criteria
+
+- On startup, stage handoff, restart or a newly added city, exactly the intended routes are verified; zero false successes if missing or rejected.
+- At steady production, supply and warehouse headroom are sustained, with market purchases only when internal deliveries and stock cannot cover needs. Distinguish temporary in-cycle stock from persistent post-SALE surplus. Investment floors and payout policies unchanged.
+- For a product with base rating R and mean required-material quality Q, useful input target is sqrt(R); effective rating of freshly produced units is bounded by both R and Q*sqrt(R). Higher Q is not necessarily more revenue if already saturated, or if demand/production capacity limits sales. Compare realized revenue, expense and profit, not quality in isolation.
+- Offline tests (`node tests/corp-supply-chain.mjs`) cover duplicate rejects, rollback, six-city reconciliation, missing warehouse retry, restart, co-products, bounded buffers, fairness and quality metrics. Verify real native routing, sales and runtime RAM before main-branch release. The new planner is not a globally optimal network solver; subsequent experiments can compare cost/quality and marginal chain-wide contribution, cross-city and additional recipe mappings, upgrade/boost opportunity costs.

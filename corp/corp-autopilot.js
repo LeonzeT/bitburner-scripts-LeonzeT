@@ -1,3 +1,6 @@
+import { makeSupplyChain, batchInputDemand } from '/corp/corp-supply-chain.js';
+import { makeWarehouseReliefFunctions } from '/corp/corp-warehouse-relief.js';
+import { COMMON as C } from '/corp/corp-constants.js';
 import { workerLease } from "/corp/lifecycle.js";
 import { buyback, payout, readProfile } from '/corp/economics.js';
 import {
@@ -1386,19 +1389,8 @@ export async function main(ns) {
     // ─────────────────────────────────────────────────────────────────────────
     // Smart Supply + Export routes
     //
-    // Supply chain: Agri ↔ Chem (quality loop), Agri → Tobacco (Plants)
-    //   Agriculture: needs Water (0.5) + Chemicals (0.2) → produces Plants + Food
-    //   Chemical:    needs Plants (1) + Water (0.5)     → produces Chemicals
-    //   Tobacco:     needs Plants (1)                    → produces Products
-    //
-    // Export priority (FIFO): Tobacco FIRST — set up Agri→Tob before Agri→Chem.
-    // Docs: "Prioritize Tobacco over Chemical when setting up export routes for Plants."
-    //
-    // Export string: "PROD" = export all production per cycle.
-    // Optimal is (IPROD+IINV/10)*(-1) per docs (drains inventory), but "PROD" is
-    // correct and simpler for an autopilot.
-    // ─────────────────────────────────────────────────────────────────────────
-
+    // The same route planner used by private workers owns the public chain.
+    // Smart Supply fills only the shortage; actual imports and quality are reported.
     function enableSmartSupply(divName) {
         const div = getDivision(divName);
         if (!div || !hasUnlock("Smart Supply")) return;
@@ -1412,34 +1404,29 @@ export async function main(ns) {
         }
     }
 
-    function setupExports() {
-    if (state.exportsSetUp) return;
-    if (!hasUnlock("Export")) return;
-    if (!getDivision(AGRI) || !getDivision(CHEM) || !getDivision(TOB)) return;
-
-    const EXP = "(IPROD+IINV/10)*(-1)";
-
-    for (const city of CITIES) {
-        // Agriculture → Tobacco
-        safe(() => api.exportMaterial(AGRI, city, TOB, city, "Plants", EXP));
-
-        // Agriculture → Chemical
-        safe(() => api.exportMaterial(AGRI, city, CHEM, city, "Plants", EXP));
-
-        // Chemical → Agriculture
-        safe(() => api.exportMaterial(CHEM, city, AGRI, city, "Chemicals", EXP));
-
-        // Smart Supply should only top up leftovers
-        safe(() => api.setSmartSupplyOption(AGRI, city, "Chemicals", "leftovers"));
-        safe(() => api.setSmartSupplyOption(AGRI, city, "Water", "leftovers"));
-        safe(() => api.setSmartSupplyOption(CHEM, city, "Plants", "leftovers"));
-        safe(() => api.setSmartSupplyOption(CHEM, city, "Water", "leftovers"));
-        safe(() => api.setSmartSupplyOption(TOB, city, "Plants", "leftovers"));
+    const relief = makeWarehouseReliefFunctions({c:api,hasDiv:name=>!!getDivision(name),CITIES,DIV_AGRI:AGRI,DIV_CHEM:CHEM,DIV_TOBACCO:TOB});
+    function productStats(city) {
+        return productNames(getDivision(TOB)).map(name=>safe(()=>api.getProduct(TOB,city,name),null)).filter(p=>p && p.developmentProgress>=100);
     }
-
-    state.exportsSetUp = true;
-    log("Export routes configured: Agri→Tob, Agri→Chem, Chem→Agri.");
-}
+    function publicInputDemand(div,city) {
+        const office=getOffice(div,city), jobs=office?.employeeJobs??{};
+        const staff=Number(jobs.Operations??0)+Number(jobs.Engineer??0)+Number(jobs.Management??0);
+        const rate=(name,material)=>Math.max(0,Number(safe(()=>api.getMaterial(name,city,material).productionAmount,0)));
+        if(div===AGRI)return Math.max(batchInputDemand([rate(AGRI,'Plants'),rate(AGRI,'Food')],.2),staff*.2,.5);
+        if(div===CHEM)return Math.max(rate(CHEM,'Chemicals')*.9,staff*.75,1.5);
+        const products=productStats(city);
+        return products.length?Math.max(products.reduce((sum,p)=>sum+Math.max(0,p.productionAmount??0),0)*.9,staff*.8):0;
+    }
+    const configureSupply = makeSupplyChain({c:api,C,log,demandFloor:publicInputDemand,finishedProducts:()=>productStats(HQ_CITY).length,publicStage:true});
+    function setupExports() {
+        const report=configureSupply();
+        if(report.ready!==state.exportsSetUp)log(report.ready?'All 18 live export routes verified.':'Export routes incomplete; retrying on next update.');
+        state.exportsSetUp=report.ready;
+        // Clear inherited relief sell orders and then resume the shared policy.
+        relief.maintainChemTobPlantRelief();
+        relief.maintainChemicalsRelief();
+        ns.write('/Temp/corp-supply-chain.txt',JSON.stringify({time:Date.now(),stage:"corp-autopilot",...report}),'w');
+    }
     // ─────────────────────────────────────────────────────────────────────────
     // Material sales
     // ─────────────────────────────────────────────────────────────────────────
@@ -1800,7 +1787,6 @@ export async function main(ns) {
         manageOfficeGrowth(CHEM, corp);
         manageResearch(CHEM, MAT_RESEARCH);
         // No Advert for Chemical (waste of funds).
-        setupExports();
         return true;
     }
 
@@ -1819,7 +1805,6 @@ export async function main(ns) {
         manageResearch(TOB, TOB_RESEARCH);
         manageWilsonAndAdverts(TOB, corp);
         manageProducts(corp);
-        setupExports();
         return true;
     }
 
@@ -1957,6 +1942,7 @@ export async function main(ns) {
             bootstrapTobacco(corp);
         }
 
+        setupExports();
         const agriBoostRefill = refreshBoostMaterials(AGRI, corp);
         const chemBoostRefill = refreshBoostMaterials(CHEM, corp);
         const tobBoostRefill = refreshBoostMaterials(TOB, corp);

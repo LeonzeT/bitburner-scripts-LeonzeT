@@ -1,3 +1,4 @@
+import { makeSupplyChain, batchInputDemand } from '/corp/corp-supply-chain.js';
 import { planCycleUpkeep } from '/corp/corp-morale-worker.js';
 import { handoff } from "/corp/lifecycle.js";
 import { readProfile, privateLimit, target as offerGoal, accept as confirmOffer } from '/corp/economics.js';
@@ -778,7 +779,6 @@ export async function main(ns) {
     let latestBn3PragmaticFloorChecks = 0;
     let lastRound2AssetProxy = null;
     let lastTobaccoProductError = '';
-    let lastExportRouteError = '';
     let lastBn3SalesPivotState = '';
     let bn3HighBudgetPostfillUnlocked = false;
     let bn3HighBudgetSupportTurn = 0;
@@ -1412,16 +1412,6 @@ export async function main(ns) {
             }
             catch { }
     }
-    function setLeftovers(div, city, materials) {
-        if (!c.hasUnlock(C.UNLOCKS.smartSupply))
-            return;
-        for (const material of materials) {
-            try {
-                c.setSmartSupplyOption(div, city, material, 'leftovers');
-            }
-            catch { }
-        }
-    }
     function divisionInfraReady(div, targetCities = C.CITIES) {
         try {
             const cities = c.getDivision(div).cities;
@@ -1535,63 +1525,6 @@ export async function main(ns) {
         catch {
             return fallback;
         }
-    }
-    function canConfigureMaterialExport(sourceDiv, sourceCity, targetDiv, targetCity, material) {
-        try {
-            if (!hasDiv(sourceDiv) || !hasDiv(targetDiv))
-                return false;
-            if (!c.getDivision(sourceDiv).cities.includes(sourceCity))
-                return false;
-            if (!c.getDivision(targetDiv).cities.includes(targetCity))
-                return false;
-            if (!c.hasWarehouse(sourceDiv, sourceCity))
-                return false;
-            if (!c.hasWarehouse(targetDiv, targetCity))
-                return false;
-            c.getMaterial(sourceDiv, sourceCity, material);
-            c.getMaterial(targetDiv, targetCity, material);
-            return true;
-        }
-        catch {
-            return false;
-        }
-    }
-    function getWarehouseMaterialCapacity(div, city, material) {
-        try {
-            if (!c.hasWarehouse(div, city))
-                return 0;
-            const wh = c.getWarehouse(div, city);
-            return Math.max(0, Number(wh.size ?? 0)) / getMaterialSize(material);
-        }
-        catch {
-            return 0;
-        }
-    }
-    function getExportRateStep(rate) {
-        if (rate >= 1000)
-            return 25;
-        if (rate >= 250)
-            return 5;
-        if (rate >= 50)
-            return 1;
-        if (rate >= 10)
-            return 0.5;
-        return 0.1;
-    }
-    function formatExportRate(rate) {
-        const safeRate = Math.max(0, Number(rate ?? 0));
-        if (!Number.isFinite(safeRate) || safeRate <= 0.01)
-            return '0';
-        const step = getExportRateStep(safeRate);
-        const quantized = Math.max(0, Math.round(safeRate / step) * step);
-        return step >= 1 ? quantized.toFixed(0) : quantized.toFixed(1);
-    }
-    function parseExportRate(rate) {
-        const parsed = Number.parseFloat(String(rate ?? '0'));
-        return Number.isFinite(parsed) ? Math.max(0, parsed) : 0;
-    }
-    function scaleByMaturity(base, mature, maturity) {
-        return base + (mature - base) * clamp(Number(maturity ?? 0), 0, 1);
     }
     function getDivisionCityCoverageRatio(div) {
         try {
@@ -1745,7 +1678,7 @@ export async function main(ns) {
             // Use observed Plants/Food production scaled by 0.2 as the primary signal.
             const plantsRate = Math.max(0, Number(c.getMaterial(C.DIV_AGRI, city, 'Plants').productionAmount ?? 0));
             const foodRate = Math.max(0, Number(c.getMaterial(C.DIV_AGRI, city, 'Food').productionAmount ?? 0));
-            const observedChemRate = (plantsRate + foodRate) * 0.2;
+            const observedChemRate = batchInputDemand([plantsRate, foodRate], 0.2);
             // Staffing fallback: rough throughput estimate when observed production is near 0.
             const staffFloor = throughputStaff * 0.2;
             const officeFloor = Number(office.size ?? 0) * 0.05;
@@ -1773,152 +1706,22 @@ export async function main(ns) {
             return 0;
         }
     }
-    function getDynamicMaterialExportAmount({ targetDiv, city, material, seed = 0, minDemandRate = 0, maturity = 0, baseBufferCycles = 2, matureBufferCycles = 4, baseWarehousePct = 0.10, matureWarehousePct = 0.18, refillCycles = C.EXPORT_DYNAMIC_REFILL_CYCLES, headroomMult = C.EXPORT_DYNAMIC_HEADROOM_MULT, }) {
-        try {
-            const targetMat = c.getMaterial(targetDiv, city, material);
-            const stored = Math.max(0, Number(targetMat.stored ?? 0));
-            const consumption = Math.max(0, -Number(targetMat.productionAmount ?? 0));
-            const effectiveDemand = Math.max(consumption, Math.max(0, Number(minDemandRate ?? 0)));
-            const bufferCycles = scaleByMaturity(baseBufferCycles, matureBufferCycles, maturity);
-            const warehousePct = scaleByMaturity(baseWarehousePct, matureWarehousePct, maturity);
-            const warehouseCap = getWarehouseMaterialCapacity(targetDiv, city, material) * warehousePct;
-            const bufferedDemand = effectiveDemand * headroomMult;
-            const uncappedTarget = Math.max(seed, bufferedDemand * C.CYCLE_SECS * bufferCycles);
-            const targetStock = warehouseCap > 0
-                ? Math.min(uncappedTarget, warehouseCap)
-                : uncappedTarget;
-            const deficit = Math.max(0, targetStock - stored);
-            const refillRate = deficit / Math.max(C.CYCLE_SECS * refillCycles, 1);
-            return formatExportRate(bufferedDemand + refillRate);
-        }
-        catch {
-            return '0';
-        }
-    }
-    function refreshMaterialExport(sourceDiv, sourceCity, targetDiv, targetCity, material, amount) {
-        if (!canConfigureMaterialExport(sourceDiv, sourceCity, targetDiv, targetCity, material))
-            return false;
-        const routeLabel = `${sourceDiv}/${sourceCity} ${material} -> ${targetDiv}/${targetCity}`;
-        try {
-            const sourceMat = c.getMaterial(sourceDiv, sourceCity, material);
-            const existing = Array.isArray(sourceMat.exports)
-                ? sourceMat.exports.find((exp) => exp.division === targetDiv && exp.city === targetCity)
-                : null;
-            if (existing?.amount === amount)
-                return true;
-            // Only rewrite the route when the formula changed; constantly
-            // cancel/re-adding the same export makes debugging harder and gains nothing.
-            if (existing) {
-                try {
-                    c.cancelExportMaterial(sourceDiv, sourceCity, targetDiv, targetCity, material);
-                }
-                catch { }
-            }
-            c.exportMaterial(sourceDiv, sourceCity, targetDiv, targetCity, material, amount);
-            lastExportRouteError = '';
-            return true;
-        }
-        catch (e) {
-            const msg = `${routeLabel}: ${e?.message ?? String(e)}`;
-            if (msg !== lastExportRouteError) {
-                lastExportRouteError = msg;
-                log(ns, `WARN: Could not configure export route ${msg}`, true, 'warning');
-            }
-            return false;
-        }
-    }
     function configureExports() {
-        if (!c.hasUnlock(C.UNLOCKS.export))
-            return;
-        const { finishedProducts: finishedTobaccoProducts } = getTobaccoProductStats();
-        for (const city of C.CITIES) {
-            const chemPlantsDesired = getDynamicMaterialExportAmount({
-                targetDiv: C.DIV_CHEM,
-                city,
-                material: 'Plants',
-                seed: C.EXPORT_DYNAMIC_CHEM_PLANT_SEED,
-                minDemandRate: getChemicalPlantDemandFloor(city),
-                maturity: getChemicalDemandMaturity(city),
-                baseBufferCycles: C.EXPORT_DYNAMIC_CHEM_PLANT_BUFFER_CYCLES,
-                matureBufferCycles: C.EXPORT_DYNAMIC_CHEM_PLANT_BUFFER_CYCLES_MATURE,
-                baseWarehousePct: C.EXPORT_DYNAMIC_CHEM_PLANT_WAREHOUSE_PCT,
-                matureWarehousePct: C.EXPORT_DYNAMIC_CHEM_PLANT_WAREHOUSE_PCT_MATURE,
-            });
-            const tobPlantsDesired = finishedTobaccoProducts > 0
-                ? getDynamicMaterialExportAmount({
-                    targetDiv: C.DIV_TOBACCO,
-                    city,
-                    material: 'Plants',
-                    seed: C.ROUND2_TOB_PLANT_EXPORT_SEED,
-                    minDemandRate: getTobaccoPlantDemandFloor(city),
-                    maturity: getTobaccoDemandMaturity(city),
-                    baseBufferCycles: C.EXPORT_DYNAMIC_TOB_PLANT_BUFFER_CYCLES,
-                    matureBufferCycles: C.EXPORT_DYNAMIC_TOB_PLANT_BUFFER_CYCLES_MATURE,
-                    baseWarehousePct: C.EXPORT_DYNAMIC_TOB_PLANT_WAREHOUSE_PCT,
-                    matureWarehousePct: C.EXPORT_DYNAMIC_TOB_PLANT_WAREHOUSE_PCT_MATURE,
-                })
-                : '0';
-            const agriPlantBudget = (() => {
-                try {
-                    return Math.max(0, Number(c.getMaterial(C.DIV_AGRI, city, 'Plants').productionAmount ?? 0)) * 0.98;
-                }
-                catch {
-                    return 0;
-                }
-            })();
-            // Allocate proportionally so neither div starves when the budget is tight.
-            // If both fit in the budget, each gets exactly what it asked for.
-            const chemDesired = parseExportRate(chemPlantsDesired);
-            const tobDesired = parseExportRate(tobPlantsDesired);
-            const totalDesired = chemDesired + tobDesired;
-            let chemPlantsRate, tobPlantsRate;
-            if (totalDesired <= agriPlantBudget || totalDesired <= 0) {
-                chemPlantsRate = chemDesired;
-                tobPlantsRate = tobDesired;
-            }
-            else {
-                chemPlantsRate = agriPlantBudget * (chemDesired / totalDesired);
-                tobPlantsRate = agriPlantBudget * (tobDesired / totalDesired);
-            }
-            const chemPlantsExp = formatExportRate(chemPlantsRate);
-            const tobPlantsExp = formatExportRate(tobPlantsRate);
-            const agriChemExp = getDynamicMaterialExportAmount({
-                targetDiv: C.DIV_AGRI,
-                city,
-                material: 'Chemicals',
-                seed: C.EXPORT_DYNAMIC_AGRI_CHEM_SEED,
-                minDemandRate: getAgriChemDemandFloor(city),
-                maturity: getAgricultureDemandMaturity(city),
-                baseBufferCycles: C.EXPORT_DYNAMIC_AGRI_CHEM_BUFFER_CYCLES,
-                matureBufferCycles: C.EXPORT_DYNAMIC_AGRI_CHEM_BUFFER_CYCLES_MATURE,
-                baseWarehousePct: C.EXPORT_DYNAMIC_AGRI_CHEM_WAREHOUSE_PCT,
-                matureWarehousePct: C.EXPORT_DYNAMIC_AGRI_CHEM_WAREHOUSE_PCT_MATURE,
-            });
-            refreshMaterialExport(C.DIV_AGRI, city, C.DIV_CHEM, city, 'Plants', chemPlantsExp);
-            refreshMaterialExport(C.DIV_AGRI, city, C.DIV_TOBACCO, city, 'Plants', tobPlantsExp);
-            refreshMaterialExport(C.DIV_CHEM, city, C.DIV_AGRI, city, 'Chemicals', agriChemExp);
+        const report = (supplyChain ??= makeStageSupplyChain())();
+        if (Date.now() - (lastSupplySnapshot ?? 0) >= 5000) {
+            lastSupplySnapshot = Date.now();
+            ns.write('/Temp/corp-supply-chain.txt', JSON.stringify({time:lastSupplySnapshot, stage:'corp-round3.js',...report}), 'w');
         }
-        for (const city of C.CITIES) {
-            setLeftovers(C.DIV_AGRI, city, ['Chemicals', 'Water']);
-            setLeftovers(C.DIV_CHEM, city, ['Plants', 'Water']);
-            setLeftovers(C.DIV_TOBACCO, city, ['Plants']);
-        }
-        // Stop selling Chem Chemicals to market they must flow to Agri via export.
-        // tryRound2ChemStep calls sellMaterial('MAX','MP') for HQ every cycle, which
-        // takes priority over the export route and causes imp=0 at Agri HQ while
-        // Agri buys from market instead.  Zero-out the sell order here so the export
-        // configured above actually delivers.
-        if (hasDiv(C.DIV_CHEM)) {
-            for (const city of C.CITIES) {
-                try {
-                    if (c.hasWarehouse(C.DIV_CHEM, city)) {
-                        c.sellMaterial(C.DIV_CHEM, city, 'Chemicals', 0, 'MP');
-                    }
-                }
-                catch { }
-            }
-        }
+        return report;
     }
+    var supplyChain, lastSupplySnapshot;
+    function makeStageSupplyChain() { return makeSupplyChain({
+        c, C, log: message => log(ns, message, true, 'warning'),
+        demandFloor: (div, city) => div === C.DIV_CHEM ? getChemicalPlantDemandFloor(city) : div === C.DIV_TOBACCO ? getTobaccoPlantDemandFloor(city) : getAgriChemDemandFloor(city),
+        maturity: (div, city) => div === C.DIV_CHEM ? getChemicalDemandMaturity(city) : div === C.DIV_TOBACCO ? getTobaccoDemandMaturity(city) : getAgricultureDemandMaturity(city),
+        finishedProducts: () => getTobaccoProductStats().finishedProducts,
+        materialSize: getMaterialSize,
+    }); }
     function tryUpgradeWarehouseTo(div, city, targetLevel) {
         try {
             while (c.getWarehouse(div, city).level < targetLevel) {
