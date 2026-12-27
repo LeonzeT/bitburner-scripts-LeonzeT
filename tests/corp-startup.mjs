@@ -238,3 +238,25 @@ let report=JSON.parse(snapshots['/Temp/corp-morale-last.txt']);
 assert.ok(teaOps+partyOps>=6);
 assert.ok(Math.abs(1.35e9-fund-report.tea-report.party)<1);
 console.log('Phase4 cycle-based morale prioritization and exact per-head spend verified.');
+
+// Live baseline had 9-person offices, 3 business employees, zero output
+// backlog and ~45% warehouse occupancy. No new purchase required.
+const { stepAgriJobs, AGRI_JOB_TRIALS }=await import(bundle('/corp/corp-round2-wait.js'));
+const sample={production:770,sold:755,stock:0,capacityUsed:.44,morale:98.6,energy:99};
+let jobs;
+for(let i=0;i<5;i++)jobs=stepAgriJobs(jobs,sample);
+assert.equal(jobs.level,1);
+for(let i=0;i<5;i++)jobs=stepAgriJobs(jobs,{...sample,production:816,sold:800});
+assert.equal(jobs.level,2);
+for(let i=0;i<5;i++)jobs=stepAgriJobs(jobs,{...sample,production:860,sold:845});
+assert.equal(jobs.level,2);assert.equal(jobs.done,true);
+jobs=stepAgriJobs(jobs,{...sample,stock:6000});
+assert.equal(jobs.level,1);
+jobs=stepAgriJobs(jobs,{...sample,stock:6000});
+assert.equal(jobs.level,0);
+let blocked;
+for(let i=0;i<5;i++)blocked=stepAgriJobs(blocked,sample);
+for(let i=0;i<5;i++)blocked=stepAgriJobs(blocked,{...sample,production:780,sold:755});
+assert.equal(blocked.level,0);assert.equal(blocked.done,true);
+assert.ok(AGRI_JOB_TRIALS.every(j=>Object.values(j).reduce((a,b)=>a+b,0)===9));
+console.log('Phase4 workforce trials increase realized sales or roll back; delayed samples, backlog, and fixed staffing verified.');

@@ -56,6 +56,43 @@ export function prioritizeProductHQ(candidates, needed, maxWaitSeconds = 1200) {
         return { mode: 'wait', bestBlocked: candidate };
     return null;
 }
+// At nine employees the standard 2/2/3/2 mix can over-allocate
+// sales. Trial progressively more productive mixes only when actual
+// output sells without accumulating backlog. Every sample follows START;
+// allow two cycles for delayed input orders and staff production to settle.
+export const AGRI_JOB_TRIALS = [
+    {ops:2,eng:2,biz:3,mgmt:2},
+    {ops:2,eng:2,biz:2,mgmt:3},
+    {ops:3,eng:2,biz:1,mgmt:3},
+];
+export function stepAgriJobs(previous, sample, offset = 0) {
+    const state = previous ?? {level:0,accepted:0,ticks:-(Math.max(0,offset)),sum:0,count:0,base:0,done:false};
+    const {production,sold,stock,capacityUsed,morale,energy}=sample;
+    const valid=[production,sold,stock,capacityUsed,morale,energy].every(Number.isFinite);
+    const clear=valid && production>0 && sold>0 && stock<=Math.max(10,production*10*.10) && capacityUsed<.75;
+    const healthy=valid && morale>=95 && energy>=95;
+    if (!clear || !healthy) {
+        // Preserve the last known-good mix through an ordinary short
+        // workforce dip; excessive stock immediately restores sales staff.
+        if (state.level>0 && !clear)
+            return {...state,level:Math.max(0,state.accepted-Number(state.level===state.accepted)),
+                accepted:Math.max(0,state.accepted-Number(state.level===state.accepted)),done:true,reason:'stock rollback'};
+        if (!state.done) return {...state,ticks:0,sum:0,count:0};
+        return state;
+    }
+    if (state.done) return state;
+    const ticks=state.ticks+1;
+    if (ticks<=2) return {...state,ticks};
+    const sum=state.sum+sold, count=state.count+1;
+    if (count<3) return {...state,ticks,sum,count};
+    const avg=sum/count;
+    if (state.level>0 && avg<state.base*1.015)
+        return {...state,level:state.accepted,done:true,reason:'no realized gain'};
+    if (state.level===AGRI_JOB_TRIALS.length-1)
+        return {...state,accepted:state.level,base:avg,done:true,reason:'gain retained'};
+    return {...state,accepted:state.level,level:state.level+1,base:avg,ticks:0,sum:0,count:0,
+        reason:state.level===0?'begin trial':'advance trial'};
+}
 // Calibrate sale pricing only at completed START boundaries. At MP the
 // market can hide substantial unused demand: full sales tell us only that
 // capacity is AT LEAST production. Search for a premium with stock feedback.
@@ -4194,6 +4231,7 @@ export async function main(ns) {
                 ? chemAction() ?? tobAction()
                 : tobAction() ?? chemAction();
         }
+        const agriJobTrials = new Map();
         const materialPriceStates = new Map();
         const materialMarkupFactors = new Map();
         function round2AgriSalePrice(city, mat, warehouse, adaptive) {
@@ -4235,7 +4273,25 @@ export async function main(ns) {
                                         : bn3PostfillSalesMode === 'balanced'
                                             ? getRound2AgriPostfillSalesJobs(office.size)
                                             : getRound2AgriJobs(office.size);
-                        fillOffice(C.DIV_AGRI, city, office.size, agriJobs);
+                        let selectedJobs = agriJobs;
+                        if (adaptivePrice && !preserveOffer && !stabilizeOffer && !pressureRelief &&
+                            !postfillRelief && bn3PostfillSalesMode === 'balanced' && office.size === 9 && office.numEmployees === 9 &&
+                            isBn3HighBudgetBuildoutMode()) {
+                            const food=c.getMaterial(C.DIV_AGRI,city,'Food'), plants=c.getMaterial(C.DIV_AGRI,city,'Plants');
+                            const prev=agriJobTrials.get(city);
+                            const next=stepAgriJobs(prev,{
+                                production:Number(food.productionAmount)+Number(plants.productionAmount),
+                                sold:Number(food.actualSellAmount)+Number(plants.actualSellAmount),
+                                stock:Number(food.stored)+Number(plants.stored),
+                                capacityUsed:warehouse.sizeUsed/warehouse.size,
+                                morale:Number(office.avgMorale),energy:Number(office.avgEnergy),
+                            },C.CITIES.indexOf(city)*3);
+                            agriJobTrials.set(city,next);
+                            selectedJobs=AGRI_JOB_TRIALS[next.level];
+                            if (prev && (prev.level!==next.level || prev.done!==next.done))
+                                log(ns,`INFO: Agriculture ${city} job mix ${next.level} (${next.reason}); baseline sold ${next.base.toFixed(1)}/s.`,false);
+                        } else agriJobTrials.delete(city);
+                        fillOffice(C.DIV_AGRI, city, office.size, selectedJobs);
                     }
                     catch { }
                 }
@@ -5566,7 +5622,8 @@ export async function main(ns) {
         function getBn3LateFinanceProfile(bestOffer) {
             const cycle = getStableCorpCycleStats();
             const revenue = Math.max(0, Number(cycle.revenue ?? 0));
-            const expenses = Math.max(0, Number(cycle.expenses ?? 0));
+            const expenses = Math.max(0, Number(cycle.expenses ?? 0)) +
+                (useBn3HighBudgetRound2() && isBn3HighBudgetPostfillUnlocked() ? getRound2MoraleSpendPerSecond() : 0);
             const profit = revenue - expenses;
             const margin = revenue > 0 ? profit / revenue : (profit > 0 ? 1 : 0);
             return {
