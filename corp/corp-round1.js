@@ -1,3 +1,4 @@
+import { planAgriSupply } from "./round1-supply.js";
 import { workerLease, handoff } from "/corp/lifecycle.js";
 import { readProfile, privateLimit, target as offerGoal, accept as confirmOffer } from '/corp/economics.js';
 /**
@@ -939,7 +940,7 @@ export async function main(ns) {
     }
     async function waitCycles(n = 1) {
         printCorpDebugDump();
-        await ns.sleep(C.CYCLE_MS * n);
+        for (let stateTick=0;stateTick<n*5;stateTick++) await c.nextUpdate();
     }
     function getCorpStateName() {
         try {
@@ -1097,7 +1098,7 @@ export async function main(ns) {
             }
             if (profile === 'initial') {
                 const wh = c.getWarehouse(C.DIV_AGRI, city);
-                return optimalBoosts(wh.size * C.ROUND1_ROUTE_FIXED_INITIAL_BOOST_USAGE_PCT, [...AGRI_BOOST.factors], [...AGRI_BOOST.sizes], [...AGRI_BOOST.mats]);
+                return optimalBoosts(Math.min(wh.size * C.ROUND1_ROUTE_FIXED_INITIAL_BOOST_USAGE_PCT,getExperimentalRound1AgriPressureMetrics(city,'initial').boostSpace), [...AGRI_BOOST.factors], [...AGRI_BOOST.sizes], [...AGRI_BOOST.mats]);
             }
             const metrics = getExperimentalRound1AgriPressureMetrics(city, profile);
             return optimalBoosts(metrics.boostSpace, [...AGRI_BOOST.factors], [...AGRI_BOOST.sizes], [...AGRI_BOOST.mats]);
@@ -2132,9 +2133,6 @@ export async function main(ns) {
         const startupSupplyMode = useRound1Route() && (profile === 'initial' || profile === 'startup');
         const initialSeedMode = startupSupplyMode;
         const effectiveRefreshSecs = Math.max(1, Number(refreshSecs ?? C.CYCLE_SECS) || C.CYCLE_SECS);
-        const refillHorizonSecs = startupSupplyMode
-            ? Math.min(effectiveRefreshSecs, C.CYCLE_SECS)
-            : effectiveRefreshSecs;
         const bufferCycles = useRound1Route()
             ? (startupSupplyMode
                 ? C.ROUND1_ROUTE_STARTUP_SUPPLY_BUFFER_CYCLES
@@ -2154,26 +2152,28 @@ export async function main(ns) {
                 const hintedProd = Math.max(Number(agriSupplyProdHints[city] ?? 0) * 0.9, bootstrapProd);
                 const rawProd = Math.max(observedProd, hintedProd);
                 agriSupplyProdHints[city] = Math.max(Number(agriSupplyProdHints[city] ?? 0), observedProd, bootstrapProd);
-                const needed = {};
-                const targets = {};
-                let totalNeedSize = 0;
+                const inputs=[];
                 for (const [mat, coeff] of Object.entries(ROUND1_AGRI_REQUIRED)) {
                     const stored = c.getMaterial(C.DIV_AGRI, city, mat).stored;
-                    const initialSeed = initialSeedMode
-                        ? (C.ROUND1_ROUTE_INITIAL_SUPPLY_SPACE[mat] ?? 0) /
-                            Math.max(ROUND1_AGRI_MAT_SIZES[mat] ?? 0.05, 1e-9)
-                        : 0;
-                    const seed = Math.max(C.ROUND1_SUPPLY_SEED[mat] ?? 0, initialSeed);
-                    const target = Math.max(seed, rawProd * coeff * C.CYCLE_SECS * bufferCycles);
-                    const activeTarget = reserveConstrained ? seed : target;
-                    const deficit = Math.max(0, activeTarget - stored);
-                    targets[mat] = activeTarget;
-                    needed[mat] = deficit;
-                    totalNeedSize += deficit * (ROUND1_AGRI_MAT_SIZES[mat] ?? 0.05);
+                    const size=ROUND1_AGRI_MAT_SIZES[mat]||0.05;
+                    const initialSeed = initialSeedMode ? (C.ROUND1_ROUTE_INITIAL_SUPPLY_SPACE[mat] ?? 0)/size : 0;
+                    const seed=Math.max(C.ROUND1_SUPPLY_SEED[mat]??0,initialSeed);
+                    const target=reserveConstrained?seed:Math.max(seed,rawProd*coeff*C.CYCLE_SECS*bufferCycles);
+                    inputs.push({name:mat,coeff,stored,size,target});
                 }
-                const scale = totalNeedSize > freeSpace && totalNeedSize > 0 ? freeSpace / totalNeedSize : 1;
-                for (const [mat, deficit] of Object.entries(needed)) {
-                    c.buyMaterial(C.DIV_AGRI, city, mat, Math.max(0, deficit * scale / refillHorizonSecs));
+                const plan=planAgriSupply({capacity:wh.size,used:wh.sizeUsed,prod:rawProd,cycle:C.CYCLE_SECS,
+                    refresh:effectiveRefreshSecs,buffer:bufferCycles,inputs,
+                    outputSize:ROUND1_AGRI_PRODUCT_MAT_SIZES.Food+ROUND1_AGRI_PRODUCT_MAT_SIZES.Plants});
+                for(const order of plan.orders){
+                    c.buyMaterial(C.DIV_AGRI,city,order.name,order.buy);
+                    const keep=Math.ceil(order.keep);
+                    // MAX is inventory / seconds per cycle; this expression
+                    // never sells below the retained input level after a reload.
+                    c.sellMaterial(C.DIV_AGRI,city,order.name,order.sell?`MAX-${keep/C.CYCLE_SECS}`:'0','MP');
+                }
+                if(plan.pressured){
+                    const trim=plan.orders.filter(o=>o.sell).map(o=>o.name).join('/');
+                    if(trim)noteRound1Gate('supply-relief-'+city,`Agriculture ${city}: freeing input space for production; retain ${plan.reserve.toFixed(1)} warehouse units.`);
                 }
             }
             catch { }
@@ -2184,6 +2184,7 @@ export async function main(ns) {
             for (const mat of Object.keys(ROUND1_AGRI_REQUIRED)) {
                 try {
                     c.buyMaterial(C.DIV_AGRI, city, mat, 0);
+                    c.sellMaterial(C.DIV_AGRI,city,mat,'0','MP');
                 }
                 catch { }
             }

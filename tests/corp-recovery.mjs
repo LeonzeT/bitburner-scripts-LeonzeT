@@ -48,3 +48,21 @@ assert.deepEqual([0,1,2,3,4,5,10].map(p=>phaseWorker(p,false)),['corp-round1','c
 const now=1234567;
 for (const [record,expect] of [[{time:now,gap:200},200],[{time:now-180000,gap:200},0],[{time:now+1,gap:200},0],[{time:now,gap:-4},0],[null,0]])assert.equal(readCorpRamGap({read:()=>JSON.stringify(record)},now),expect);
 console.log('Corporation recovery: all five locks, true duplicates, cross-stage conflict, stale owner, late cleanup, non-overlapping handoffs, RAM policy passed.');
+
+const {planAgriSupply}=await import('../corp/round1-supply.js');
+// Live-like 100% warehouse: 68% boosters, 32% Water/Chemicals.
+const inputs=[{name:'Water',coeff:.5,size:.05,stored:3908,target:4000},
+              {name:'Chemicals',coeff:.2,size:.05,stored:1425,target:1600}];
+const blocked=planAgriSupply({capacity:840,used:840,prod:114,cycle:10,refresh:20,inputs,outputSize:.08});
+assert.ok(blocked.pressured&&blocked.reserve>=100);
+assert.ok(blocked.orders.every(x=>x.buy===0&&x.sell));
+assert.ok(blocked.orders[0].keep>=114*.5*10);
+assert.ok(blocked.orders[1].keep>=114*.2*10);
+const freed=blocked.orders.reduce((s,x,i)=>s+(inputs[i].stored-x.keep)*inputs[i].size,0);
+assert.ok(freed+1e-6>=Math.min(blocked.reserve,inputs.reduce((s,x)=>s+x.stored*x.size,0)-114*10*1.25*(.5*.05+.2*.05)));
+const healthy=planAgriSupply({capacity:840,used:500,prod:114,cycle:10,refresh:20,inputs:inputs.map(x=>({...x,stored:0})),outputSize:.08});
+assert.ok(!healthy.pressured&&healthy.orders.every(x=>!x.sell));
+assert.ok(healthy.orders.reduce((s,x,i)=>s+x.buy*20*inputs[i].size,0)<=healthy.buySpace+1e-6);
+const tiny=planAgriSupply({capacity:100,used:90,prod:1000,cycle:10,refresh:20,inputs:inputs.map(x=>({...x,stored:1})),outputSize:.08});
+assert.ok(tiny.orders.every(x=>Number.isFinite(x.buy)&&x.buy>=0&&x.keep>=0));
+console.log('Full warehouse recovery and input reservation regression passed.');

@@ -23,7 +23,7 @@ for (const mode of ['self','seed','declined','cash-drop','existing']) {
         hasCorporation:()=>owned,
         createCorporation:(name,self)=>{ calls.push(self); return owned=mode!=='declined'; },
         getCorporation:()=>({name:'Test',funds:150e9,divisions:[]}),
-        getInvestmentOffer:()=>({round:1,funds:0}),
+        getInvestmentOffer:()=>({round:1,funds:0}),nextUpdate:()=> 'START',
         hasUnlock:()=>false,
         getIndustryData:()=>({}),
         getMaterialData:m=>{materials.push(m);return {size:.05}}
