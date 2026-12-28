@@ -14,7 +14,7 @@ import { FactionName, PositionType, CodingContractName } from "../../src/Enums";
 import { CodingContract, CodingContractRewardType } from "../../src/CodingContract/Contract";
 import { enterBitNode } from "../../src/RedPill";
 import { getDefaultBitNodeOptions } from "../../src/BitNode/BitNodeUtils";
-import { GetServerOrThrow, GetAllServers, saveAllServers } from "../../src/Server/AllServers";
+import { GetServer, GetServerOrThrow, GetAllServers, saveAllServers } from "../../src/Server/AllServers";
 import { ScriptFilePath } from "../../src/Paths/ScriptFilePath";
 import { TextFilePath } from "../../src/Paths/TextFilePath";
 import { RunningScript } from "../../src/Script/RunningScript";
@@ -377,7 +377,7 @@ test("Native BitNode sequence pilot: exact earned SF inventory and continuous ga
     let lastSeenReset=startingAugReset, pendingPurchaseAt:number|null=null, pendingPurchaseNames:string[]=[];
     let priorInstalled=new Map(Player.augmentations.map(a=>[a.name,a.level]));
     const tickSnapshot=()=>{
-        const wd=GetAllServers().find(s=>s.hostname==="w0r1d_d43m0n") as any;
+        const wd=GetServer("w0r1d_d43m0n") as any;
         return {seconds:(Date.now()-started)/1000,node:Player.bitNodeN,cash:Player.money,hack:Player.skills.hacking,
             homeRam:home.maxRam,gangMembers:Player.gang?.members.length??0,cycleHacking:Player.moneySourceA.hacking,
             nodeHacking:Player.moneySourceB.hacking,nodeTotal:Player.moneySourceB.total,
