@@ -23,3 +23,17 @@ Previously reported ~$50–54M at 30m without casino/infiltration must not be us
 - Final focused Mug boot without keeping alternate providers: seed0 gang at 22m, seed42 gang at 20m. Six members by 1h both, no errors. Seed0 at 90m $41.12M wallet, 219 hack, 600.70 gang respect; faction reps mostly stalled around 500, only 1 affordable NeuroFlux level. Seed42 at 1h $36.49M, 208 hack, 244.18 gang respect.
 - Alternate provider pilot seed0 90m: same 22m native gang creation, 6 members, same 219 hack and 600.70 respect, $21.44M wallet, Chongqing rep 2,045 and Tian Di Hui rep 674 instead of ~500 caps, 4 NeuroFlux levels actually affordable at last snapshot (plan $13.51M). No first augmentation purchase/install completed. This is a genuine tradeoff: lower wallet but better reputation and augmentation access, not proof of faster BitNode completion.
 - Full native 3h and independent 90m alternate-provider experiments are tracked separately. No claim that whole-node completion or live UI-dependent startup has been validated.
+
+### Matched final one-hour readout
+The exact candidate (Mug bootstrap + protected scratch + alternative faction providers) passed the two native fresh-start seeds. At a common 60-minute horizon:
+
+| Seed | Natural gang creation | Roster | Hacking | Personal wallet | Gang respect | Tian Di Hui rep | Affordable NFG levels | Native errors |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 12345678 | 22m | 6 | 197 | $23.954M | 226.643 | 674 | 3 | 0 |
+| 12345720 | 20m | 6 | 209 | $47.422M | 244.177 | 1,632 | 5 | 0 |
+
+Both still used only 32 GB home RAM. The earlier Homicide-priority shared-scratch policy reached five members after one hour, with $3.232M and $17.324M wallet. The exact Mug-only policy without alternate providers yielded $6.606M and $36.493M wallet and only one affordable NFG level each. Affordability is from the actual faction-manager's latest snapshot and is verified against current liquid cash; it is not an augmentation purchase or install. At 90m the seed0 provider policy had a smaller wallet than its Mug-only control, demonstrating opportunity cost. Preserving rep providers is a promising progression policy, not a guaranteed global optimum.
+
+Fresh BN1 guard test: 30m, $4.255M, -572.261 karma, 32 GB, no gang, no premature create, no native errors. BN2-specific boot priority did not apply; the -54k native gate is preserved. Stanek's Gift accepted normally in BN1 (not an augmentation reset).
+
+The extended BN2 seed42 trace reached 64 GB naturally around 74 game-minutes and maintained six members. At the 75-minute long-run sample the wallet fell to ~$3.19M after multiple competing purchases; the prior 5-level affordability plan then exceeded current cash. That plan must be recalculated, not counted as five currently affordable or installed levels. The all-controller headless simulation becomes substantially slower in wall-clock time after the 64 GB transition. The shorter overlapping 90m seed42 run was canceled after collecting its 76-minute sample to avoid competing for test resources; the independent long run remains a work-in-progress. Do not claim an augmentation reset or a complete 3h trajectory until a final native result passes.
