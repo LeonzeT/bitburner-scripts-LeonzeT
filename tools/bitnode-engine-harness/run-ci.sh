@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # CI-only, synthetic Source-File fixture. No user save or secrets are read.
 set -euo pipefail
-mode="${1:?smoke or comparison}"
+mode="${1:?smoke, diagnostic, or comparison}"
 seed="${2:-0}"
 policy="${3:-off}"
-[[ "$mode" == smoke || "$mode" == comparison ]]
+[[ "$mode" == smoke || "$mode" == diagnostic || "$mode" == comparison ]]
 [[ "$seed" == 0 || "$seed" == 42 ]]
 [[ "$policy" == off || "$policy" == on ]]
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -25,17 +25,24 @@ export BITNODE_NPM_CACHE="$RUNNER_TEMP/npm-cache"
 export HACK_TRACE_JSONL="$out/samples.jsonl" HACK_SEED="$seed"
 export HACK_SAMPLE_SECONDS=180 HACK_WALL_TIMEOUT_MS=3600000
 config='{"gang-handoff-pilot":true,"idle-crime-pilot":true,"headless-pilot":true,"benchmark-skip-go":true,"disable-casino":true,"disable-casino-crimes":true,"disable-auto-destroy-bn":true,"no-tail-windows":true,"corp-mode":"off","disable-bladeburner":true}'
+host_limit=70m
 if [[ "$mode" == smoke ]]; then
   export HACK_DURATION_SECONDS=60 HACK_SAMPLE_SECONDS=30
   entry=smoke
 else
-  export HACK_DURATION_SECONDS=14400 HACK_REQUIRE_GANG=1 BN_REQUIRE_AUTOPILOT=1 BN_SLEEVE_CASH_TARGET=300000 BN_STOP_AFTER_AUG_SECONDS=900
+  export BN_REQUIRE_AUTOPILOT=1 BN_SLEEVE_CASH_TARGET=300000
+  if [[ "$mode" == diagnostic ]]; then
+    export HACK_DURATION_SECONDS=60 HACK_SAMPLE_SECONDS=1 HACK_DIAG_JSONL="$out/startup.jsonl"
+    host_limit=5m
+  else
+    export HACK_DURATION_SECONDS=14400 HACK_REQUIRE_GANG=1 BN_STOP_AFTER_AUG_SECONDS=900
+  fi
   export BN_AUTOPILOT_CONFIG_JSON="$(python3 -c 'import json,sys; p=json.loads(sys.argv[1]); p["early-aug-budget-pilot"]=sys.argv[2]=="on"; print(json.dumps(p))' "$config" "$policy")"
   entry=autopilot.js
 fi
 printf 'mode=%s\nseed=%s\npolicy=%s\nsource_files=synthetic SF1=3 SF4=3 SF10=3\nrevision=%s\nengine=5b36fe243bf74d3b667a9224f3a8579e61b24f28\n' "$mode" "$seed" "$policy" "$(git -C "$root" rev-parse HEAD)" > "$out/manifest.txt"
 set +e
-timeout --kill-after=30s 70m bash "$root/tools/bitnode-engine-harness/run-bitnode.sh" "$profile" "$expected" "$root" 2 "$entry" '[]' 2>&1 | tee "$out/runner.log"
+timeout --kill-after=15s "$host_limit" bash "$root/tools/bitnode-engine-harness/run-bitnode.sh" "$profile" "$expected" "$root" 2 "$entry" '[]' 2>&1 | tee "$out/runner.log"
 rc=${PIPESTATUS[0]}
 set -e
 printf 'exit_code=%s\n' "$rc" >> "$out/manifest.txt"
