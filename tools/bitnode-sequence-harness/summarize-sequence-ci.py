@@ -66,11 +66,21 @@ for seed in (0,42):
         last=native[-1] if native else {}
         events=rows(d/"transitions.jsonl")
         log=(d/"runner.log").read_text(errors="replace") if (d/"runner.log").exists() else ""
-        log_events=[]
+        initial_records=[];log_events=[]
         for line in log.splitlines():
-            if "NATIVE_SEQUENCE_TRANSITION " not in line:continue
-            try:log_events.append(json.loads(line.split("NATIVE_SEQUENCE_TRANSITION ",1)[1]))
-            except json.JSONDecodeError:pass
+            for tag,dest in (("NATIVE_SEQUENCE_INITIAL ",initial_records),("NATIVE_SEQUENCE_TRANSITION ",log_events)):
+                if tag not in line:continue
+                try:dest.append(json.loads(line.split(tag,1)[1]))
+                except json.JSONDecodeError:pass
+        initial=initial_records[0] if len(initial_records)==1 else {}
+        profile=initial.get("startingProfile",{})
+        native_initial_ok=(norm(initial.get("sourceInventory"))==INITIAL
+                           and {str(n):l for n,l in profile.get("sourceFiles",[])}==INITIAL
+                           and initial.get("node")==(3 if order=="legacy" else 2) and initial.get("sequenceName")==order
+                           and initial.get("sequenceExpected")==ROUTES[order] and profile.get("homeRam")==32 and profile.get("nativeHome")==32
+                           and profile.get("cash")==1262 and profile.get("skills",{}).get("hacking")==1
+                           and profile.get("karma")==0 and profile.get("sleeves")==[] and profile.get("factions")==[])
+        valid_setup=valid_setup and native_initial_ok
         # The file+log are written by the same native observation; a completed
         # result may add no unobserved event. If last file line was interrupted,
         # prefer a longer log only when the common events match exactly.
@@ -85,7 +95,7 @@ for seed in (0,42):
         timeout=("Exceeded timeout of 9000000 ms" in log or rc in ("124","137"))
         if not valid_setup:terminal="setup_unverified"
         elif len(verified)!=len(events) or result.get("sequenceFailure") or mismatch:terminal="invalid_transition_or_evidence"
-        elif goal_event and clean and result.get("verifiedCommonGoal") is True and norm(result.get("terminalPersistent",{}).get("sourceFiles"))==GOAL and result.get("gameTimeAtCommonGoal")==goal_event["seconds"]:
+        elif goal_event and clean and result.get("verifiedCommonGoal") is True and norm((result.get("terminalPersistent") or {}).get("sourceFiles"))==GOAL and result.get("gameTimeAtCommonGoal")==goal_event["seconds"]:
             terminal="verified_common_inventory"
         elif goal_event:terminal="common_inventory_event_in_incomplete_or_error_run"
         elif errors or any(v for v in e.values() if v is not None):terminal="runtime_error"
@@ -106,7 +116,7 @@ for seed in (0,42):
         wall=sum(sum(t[k] for k in ("advanceMs","observeMs","journalMs")) for t in timing)
         timed=sum(t["gameSeconds"] for t in timing)
         arm={"name":name,"seed":seed,"order":order,"terminal":terminal,"setupVerified":valid_setup,
-             "verifiedCommonGoal":terminal=="verified_common_inventory","elapsedToCommonSeconds":time,
+             "nativeInitialEvidence":initial,"verifiedCommonGoal":terminal=="verified_common_inventory","elapsedToCommonSeconds":time,
              "lastVerifiedClock":censored,"last":compact(last),"verifiedCredits":len(verified),
              "transitions":verified,"observedTransitions":len(events),"corpObservedByStep":corp,
              "timing":{"chunks":len(timing),"gameSeconds":timed,"hostMs":wall,"gamePerWallSecond":timed/(wall/1000) if wall else None},
