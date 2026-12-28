@@ -626,8 +626,18 @@ export async function main(ns) {
         const inBn3 = ns.getResetInfo().currentNode === 3;
         if (ns.args.includes('--auto-funded')) {
             const plan = JSON.parse(ns.read('/Temp/corp-funding.txt') || '{}');
-            if (!plan.launch || plan.seed || plan.node !== ns.getResetInfo().currentNode ||
-                Date.now() - plan.now > 60000 ||
+            const reset=ns.getResetInfo(), now=Date.now();
+            let installing=false;
+            try {
+                const window=JSON.parse(ns.read("/Temp/infiltration-install-window.txt")||"null");
+                installing=!!(window&&window.reset===reset.lastAugReset&&window.time<=now&&now-window.time<=120000&&window.reserve>0);
+            }catch{}
+            // The founding worker already occupies its admitted RAM. The
+            // latest plan may be funded but report no additional *free* RAM,
+            // so recheck funding/priority rather than re-demanding launch space.
+            if (!(plan.fundingReady??plan.launch) || plan.seed || plan.node !== reset.currentNode ||
+                (plan.reset!=null&&plan.reset!==reset.lastAugReset)||installing||
+                !(Number.isFinite(plan.now)&&now>=plan.now&&now-plan.now<=60000) ||
                 !(ns.getServerMoneyAvailable('home') >= Math.max(Number(ns.read('reserve.txt') || 0),150e9 + plan.protectedCash))) {
                 ns.print('Funding changed. Deferring corporation creation.');
                 return;
