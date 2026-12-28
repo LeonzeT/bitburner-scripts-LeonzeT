@@ -33,6 +33,7 @@ fixDoImportIssue();
 const clockSource = `
 let hooks;
 export function install(h){hooks=h}
+export function ClockTrace(label,name){hooks.trace?.(label,name)}
 const RealDate=globalThis.Date, RealMath=globalThis.Math, RealPerformance=globalThis.performance;
 export function ClockDate(...args){
     if(!new.target)return new RealDate(hooks.now()).toString();
@@ -53,9 +54,44 @@ const dataModule=(source:string)=>"data:text/javascript;base64,"+Buffer.from(sou
 const clockUrl=dataModule(clockSource);
 async function installWorkerClock(timeOrigin:number){
     const bridge=await compilerConfig.doImport(clockUrl as any) as unknown as {install:(hooks:any)=>void};
-    bridge.install({now:()=>Date.now(),random:()=>Math.random(),performanceNow:()=>Date.now()-timeOrigin,timeOrigin});
+    bridge.install({now:()=>Date.now(),random:()=>Math.random(),performanceNow:()=>Date.now()-timeOrigin,timeOrigin,trace:(label:string,name:string)=>startupDiagnostic(label,{name})});
     const clockImport='import {ClockDate as Date,ClockMath as Math,ClockPerformance as performance} from "'+clockUrl+'";\n';
-    global.URL.createObjectURL=(blob)=>dataModule(clockImport+String((blob as unknown as {code:string}).code));
+    if(!process.env.HACK_IMPORT_PROBE){
+        global.URL.createObjectURL=(blob)=>dataModule(clockImport+String((blob as unknown as {code:string}).code));
+        return;
+    }
+    const names=new Map<string,string>();
+    const traceImport='import {ClockTrace as __bb_ci_trace} from "'+clockUrl+'";\n';
+    global.URL.createObjectURL=(blob)=>{
+        const code=String((blob as unknown as {code:string}).code);
+        const name=code.match(/\/\/# sourceURL=([^\r\n]+)/)?.[1]??"(unknown)";
+        startupDiagnostic("module:encode:begin",{name,sourceBytes:Buffer.byteLength(code)});
+        const tag=JSON.stringify(name);
+        const url=dataModule(clockImport+traceImport+'__bb_ci_trace("module:evaluate:begin",'+tag+');\n'+code+'\n;__bb_ci_trace("module:evaluate:end",'+tag+');\n');
+        names.set(url,name);
+        startupDiagnostic("module:encode:end",{name,urlBytes:Buffer.byteLength(url)});
+        return url;
+    };
+    const nativeImport=compilerConfig.doImport;
+    compilerConfig.doImport=(url)=>{
+        const name=names.get(url)??"(unknown)";
+        startupDiagnostic("import:begin",{name,urlBytes:Buffer.byteLength(url)});
+        return nativeImport(url).then(mod=>{
+            startupDiagnostic("import:resolved",{name,hasMain:typeof mod.main==="function"});
+            const main=mod.main;
+            if(typeof main!=="function")return mod;
+            // Diagnostic wrapper only: the native loader still imports/evaluates the actual module.
+            // Static imports use native ESM namespace objects, not this returned wrapper.
+            return {...mod,main:(...args:Parameters<typeof main>)=>{
+                startupDiagnostic("worker:main:entry",{name});
+                try{
+                    const result=Reflect.apply(main,undefined,args);
+                    startupDiagnostic("worker:main:returned",{name});
+                    return result;
+                }catch(e){startupDiagnostic("worker:main:threw",{name,message:String(e).slice(0,200)});throw e;}
+            }} as typeof mod;
+        },e=>{startupDiagnostic("import:rejected",{name,message:String(e).slice(0,200)});throw e;});
+    };
 }
 initGameEnvironment();
 const skipDirs=new Set([".git","node_modules","tests","docs","analysis","deploy","tools","Temp",".github"]);
@@ -133,7 +169,9 @@ test("BitNode progression pilot: native autopilot, worker scheduling, and game e
     const started=Date.now();const trace:any[]=[];let stopAt=Infinity;const milestones:Record<string,number>={};const mark=(k:string,condition:boolean)=>{if(condition&&milestones[k]===undefined)milestones[k]=(Date.now()-started)/1000;};const workerLog:Record<number,any>={};let cycleCount=0,gangDeaths=0;let firstPurchaseAt:number|null=null,firstResetAt:number|null=null;let firstPurchaseNames:string[]=[];let firstResetSnapshot:any=null;
     const cycle=setInterval(()=>{
         const gangMembersBefore=Player.gang?.members.length??0;
+        if(cycleCount===0)startupDiagnostic("engine:firstTick:begin");
         Engine.updateGame(1);Player.lastUpdate=Date.now();
+        if(cycleCount===0)startupDiagnostic("engine:firstTick:updateComplete");
         if(firstPurchaseAt===null&&Player.queuedAugmentations.length>0){
             firstPurchaseAt=(Date.now()-started)/1000;firstPurchaseNames=Player.queuedAugmentations.map(a=>a.name);
         }
@@ -145,6 +183,7 @@ test("BitNode progression pilot: native autopilot, worker scheduling, and game e
         if(gangMembersAfter<gangMembersBefore)gangDeaths+=gangMembersBefore-gangMembersAfter;
         if(GameCycleEvents.hasSubscribers())GameCycleEvents.emit();
         cycleCount++;
+        if(cycleCount===1)startupDiagnostic("engine:firstTick:end");
     },200);
     const observe=()=>{
         for(const [pid,w] of workerScripts)workerLog[pid]={name:w.name,host:w.hostname,args:w.scriptRef.args,ram:w.scriptRef.ramUsage,logs:[...(w.scriptRef.logs??[])].slice(-5)};
@@ -221,6 +260,11 @@ test("BitNode progression pilot: native autopilot, worker scheduling, and game e
                 home.writeToTextFile(path,JSON.stringify({...overrides,"startup-cash-target":fixture.sleeveCashTarget}));
             }
             startupDiagnostic("config:afterSleeve",{mode});
+            if(process.env.HACK_IMPORT_PROBE){
+                const body='export async function main(ns){ns.write("/Temp/ci-entry.txt","entered","w");await ns.sleep(1000);ns.write("/Temp/ci-entry.txt","slept","w");await ns.sleep(3000);}';
+                if(mode==="native-noimport-probe.js")home.writeToScriptFile(mode as ScriptFilePath,body);
+                if(mode==="native-import-probe.js")home.writeToScriptFile(mode as ScriptFilePath,'import "./autopilot.js";\n'+body);
+            }
             if(mode==="multi"){
                 const launched=args.map((entry:any)=>({name:entry.name,...runNative(entry.name,entry.args??[])}));
                 launch={pid:launched[0].pid,workers:launched};
@@ -229,7 +273,16 @@ test("BitNode progression pilot: native autopilot, worker scheduling, and game e
         startupDiagnostic("launch:complete",{launch});
         for(let elapsed=0;elapsed<duration;elapsed+=sampleSec){
             startupDiagnostic("advance:begin",{elapsed,step:Math.min(sampleSec,duration-elapsed),workers:[...workerScripts.values()].map(w=>({name:w.name,host:w.hostname,logs:[...(w.scriptRef.logs??[])].slice(-2)})).slice(0,20)});
-            await jest.advanceTimersByTimeAsync(Math.min(sampleSec,duration-elapsed)*1000);
+            const stepMs=Math.round(Math.min(sampleSec,duration-elapsed)*1000);
+            if(process.env.HACK_IMPORT_PROBE&&elapsed===0){
+                startupDiagnostic("advance:zero:begin");
+                await jest.advanceTimersByTimeAsync(0);
+                startupDiagnostic("advance:zero:end");
+                startupDiagnostic("advance:200ms:begin");
+                await jest.advanceTimersByTimeAsync(200);
+                startupDiagnostic("advance:200ms:end");
+                await jest.advanceTimersByTimeAsync(stepMs-200);
+            }else await jest.advanceTimersByTimeAsync(stepMs);
             startupDiagnostic("advance:complete",{elapsed,workers:workerScripts.size});
             observe();const sample=JSON.stringify(trace.at(-1));
             startupDiagnostic("observe:complete",{seconds:trace.at(-1).seconds,workers:workerScripts.size});
@@ -252,6 +305,9 @@ test("BitNode progression pilot: native autopilot, worker scheduling, and game e
             expect(consoleErrors.filter(e=>/Error occurred while attempting to compile|Unexpected error|Script crashed/.test(e))).toEqual([]);
             expect(trace.some(t=>t.workers>0)).toBe(true);
             expect(ErrorState.Errors.map(x=>({script:x.scriptName,message:x.message.slice(0,300)}))).toEqual([]);
+            if(process.env.HACK_IMPORT_PROBE&&mode!=="autopilot.js"){
+                expect(home.textFiles.get("Temp/ci-entry.txt" as TextFilePath)?.text).toBe("slept");
+            }
             if(process.env.HACK_REQUIRE_HACKING_INCOME==="1")expect(Player.moneySourceA.hacking).toBeGreaterThan(0);
             if(process.env.HACK_REQUIRE_GANG==="1")expect(Player.gang?.members.length).toBeGreaterThan(0);
             if(process.env.BN_REQUIRE_AUTOPILOT==="1")expect(trace.some(t=>t.running.some((w:any)=>w.name==="autopilot.js"))).toBe(true);
