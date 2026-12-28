@@ -53,12 +53,17 @@ export async function main(ns) {
     // Override the imported formatMoney to handle amounts less than 0.01:
     let formatMoney = (amt) => amt > 0.01 ? importedFormatMoney(amt) : '$' + amt.toPrecision(3);
 
+    // Formulas calls throw until the executable is owned. Avoid provoking the same
+    // missing-program error for every server; preserve the real formulas path
+    // whenever the program is present, and keep the existing fallback catch.
+    const formulasAvailable = !options['disable-formulas-api'] && ns.fileExists("Formulas.exe", "home");
+
     /** Helper to compute server gain/exp rates at a specific hacking level
      * @param {Server} server
      * @param {Player} player */
     function getRatesAtHackLevel(server, player, hackLevel) {
         let theoreticalGainRate, cappedGainRate, expRate;
-        let useFormulas = !options['disable-formulas-api'];
+        let useFormulas = formulasAvailable;
         if (useFormulas) {
             // Temporarily change the hack level on the player object to the requested level
             const real_player_hack_skill = player.skills.hacking;
