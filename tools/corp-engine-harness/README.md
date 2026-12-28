@@ -455,3 +455,28 @@ assert the real IPO handoff includes the growth switches and expected
 timing policy. Source and native profile checks remain as above.
 The optional low route may exhibit public losses; don't infer global
 fitness from a single matched seed.
+
+### Native concurrent worker workload pilot
+
+`run-native-workload.sh profile.gz sha256 script-checkout BN entrypoint '[]'`
+uses the official engine's `startWorkerScript`, script compiler, native NS APIs,
+and actual `Engine.updateGame(1)` on a 200ms virtual clock. It uses the official
+Jest ESM bridge, changing only the test Blob URL encoding to base64 to avoid
+nested import quoting errors with real scripts. Native target processes,
+script RAM admission, script sleeps, gang/sleeve/hacknet/stock engine updates,
+and income counters remain intact. Auto-save UI is disabled in the isolated
+run. It does not implement browser UI automation (casino/infiltration).
+`HACK_HOME_RAM` optionally supplies test-only infrastructure; omit for native
+fresh home RAM. `HACK_DURATION_SECONDS`, `HACK_SAMPLE_SECONDS`,
+`HACK_SEED` configure a bounded matched experiment.
+`HACK_REQUIRE_HACKING_INCOME=1` ensures actual money earned for hacking tests.
+The native state is a **derived test fixture** and does not belong in a live save.
+
+For direct gang process checks, `HACK_GANG_ELIGIBLE=1` creates the same
+explicit eligibility fixture (Slum Snakes membership, and threshold karma
+outside BN2) without creating or gifting a gang, members, money, stats or
+respect. Set entrypoint `gangs/gangs.js`. This intentionally excludes
+time to earn faction eligibility. Native result trace contains gang
+member count, wanted multiplier, respect, power, territory and net/gross
+money source data. The full native worker smoke tests include real
+generated helper scripts, not just direct API expression evaluation.
