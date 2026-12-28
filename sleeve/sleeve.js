@@ -5,6 +5,9 @@ const argsSchema = [
     ['recovery-hours', 24], // Planning window from launch. Set 0 for threshold-only behavior.
     ['shock-recovery', 0], // Legacy option accepted for config compatibility. Random recovery is disabled.
 
+    ['priority-faction', ''], // Optional joined faction to prioritize until its rep target (e.g. Tian Di Hui for NMI).
+    ['priority-faction-rep', 75000],
+    ['startup-cash-target', 0], // Opt-in: earn this much personal cash before normal synchronization/recovery/training; latch on first attainment.
     ['crime', null], // If specified, sleeves will perform only this crime regardless of stats
     ['homicide-chance-threshold', 0.5], // Sleeves on crime will automatically start homicide once their chance of success exceeds this ratio
     ['disable-gang-homicide-priority', false], // By default, sleeves will do homicide to farm Karma until we're in a gang. Set this flag to disable this priority.
@@ -102,6 +105,8 @@ const XP_FACTIONS = new Set(['Chongqing', 'NiteSec', 'BitRunners', 'The Black Ha
 // Ishima:     SmartSonar, INFRARET Enhancement
 const CITY_PRIORITY_FACTIONS = new Set(['Chongqing', 'New Tokyo', 'Ishima']);
 let options;
+let startupCashComplete = false;
+let trainingTravelBudget = 0;
 
 export function autocomplete(data, _) {
     data.flags(argsSchema);
@@ -112,7 +117,8 @@ export function autocomplete(data, _) {
 export async function main(ns) {
     const runOptions = getConfiguration(ns, argsSchema);
     if (!runOptions || await instanceCount(ns) > 1) return; // Prevent multiple instances of this script from being started, even with different args.
-    options = runOptions; // We don't set the global "options" until we're sure this is the only running instance
+    options = runOptions;
+    startupCashComplete = false; // We don't set the global "options" until we're sure this is the only running instance
     disableLogs(ns, ['getServerMoneyAvailable']);
     // Ensure the global state is reset (e.g. after entering a new bitnode)
     task = [], lastStatusUpdateTime = [], lastPurchaseTime = [], lastPurchaseStatusUpdate = [], availableAugs = [],
@@ -350,10 +356,15 @@ async function mainLoop(ns) {
             gangFaction = gangInfo?.faction ?? '';
         } catch { gangFaction = ''; }
     }
-    let globalReserve = Number(ns.read("reserve.txt") || 0);
-    let budget = Math.max(0, playerInfo.money - (options['reserve'] ?? globalReserve)) * Math.min(1, Math.max(0, options['aug-budget']));
-    // Estimate the cost of sleeves training over the next time interval to see if (ignoring income) we would drop below our reserve.
-    const costByNextLoop = interval / 1000 * task.filter(t => t.startsWith("train")).length * 12000; // TODO: Training cost/sec seems to be a bug. Should be 1/5 this ($2400/sec)
+    if (playerInfo.money >= Number(options['startup-cash-target']) || Number(options['startup-cash-target']) <= 0 || options.crime) startupCashComplete = true;
+    const globalReserve = Number(ns.read("reserve.txt") || 0);
+    const startupFloor = Math.max(0, Number(options['startup-cash-target']) || 0);
+    const augmentReserve = startupFloor > 0 ? Math.max(startupFloor, Number(options['reserve'] ?? globalReserve)) : Number(options['reserve'] ?? globalReserve);
+    let budget = Math.max(0, playerInfo.money - augmentReserve) * Math.min(1, Math.max(0, options['aug-budget']));
+    const initialBudget = budget;
+    // v3.0.2 class rates: Powerhouse $2,400/s and ZB algorithms/leadership $1,600/s.
+    // Budget a prospective gym assignment for every sleeve, not just currently training ones.
+    const costByNextLoop = interval / 1000 * numSleeves * 2400;
     // Get time in current bitnode (to cap how long we'll train sleeves)
     const resetInfo = await getNsDataThroughFile(ns, 'ns.getResetInfo()');
     const timeInBitnode = Date.now() - resetInfo.lastNodeReset;
@@ -365,6 +376,7 @@ async function mainLoop(ns) {
         const bnMults = bnRaw && bnRaw !== '' ? JSON.parse(bnRaw) : {};
         isBN8 = (bnMults.CrimeMoney ?? 1) === 0 || resetInfo.currentNode === 8;
     } catch { isBN8 = resetInfo.currentNode === 8; } // fallback to BN check
+    if (isBN8) startupCashComplete = true;
     // Read autopilot's XP cycle flag — 'grinding' or 'money' means active, '' means idle.
     try { xpCycleActive = (ns.read('/Temp/xp-grind-active.txt') || '').trim() !== ''; }
     catch { xpCycleActive = false; }
@@ -392,10 +404,12 @@ async function mainLoop(ns) {
     const effectiveTrainingCap = isBN10
         ? Math.max(options['training-cap-seconds'], 24 * 60 * 60) * 1000  // min 24h in BN10
         : options['training-cap-seconds'] * 1000;
-    let canTrain = !options['disable-training'] &&
-        // Don't train if we have no money (unless player has given permission to train into debt)
-        (playerInfo.money - costByNextLoop) > (options['training-reserve'] ||
-            (promptedForTrainingBudget ? ns.read(trainingReserveFile) : undefined) || globalReserve);
+    const configuredTrainingReserve = Number(options['training-reserve'] ??
+        ((promptedForTrainingBudget ? ns.read(trainingReserveFile) : '') || globalReserve));
+    const trainingReserve = startupFloor > 0 ? Math.max(startupFloor, configuredTrainingReserve) : configuredTrainingReserve;
+    trainingTravelBudget = Math.max(0, playerInfo.money - trainingReserve - costByNextLoop);
+    let canTrain = !options['disable-training'] && startupCashComplete &&
+        playerInfo.money - costByNextLoop >= trainingReserve;
     // Time cap is a backstop to prevent infinite training when mults are crippling and targets
     // can never be reached. It does NOT apply if a sleeve is still below its target — the
     // per-sleeve untrainedStats check inside pickSleeveTask handles that correctly.
@@ -446,8 +460,11 @@ async function mainLoop(ns) {
         assignedFactions.add(playerWorkInfo.factionName);
 
     for (let i = 0; i < numSleeves; i++)
-        if (sleeveInfo[i].shock === 0 && budget > 0)
+        if (startupCashComplete && sleeveInfo[i].shock === 0 && budget > 0)
             budget -= await manageSleeveAugs(ns, i, budget);
+    const augSpend = Math.max(0, initialBudget - budget);
+    canTrain = canTrain && playerInfo.money - augSpend - costByNextLoop >= trainingReserve;
+    trainingTravelBudget = Math.max(0, trainingTravelBudget - augSpend);
     await updatePlans(ns, sleeveInfo, sleeveOverrides, budget, canTrain);
     for (let i = 0; i < numSleeves; i++) {
         const sleeve = sleeveInfo[i];
@@ -509,6 +526,12 @@ async function pickSleeveTask(ns, playerInfo, playerWorkInfo, i, sleeve, canTrai
     // Initialize sleeve dicts on first loop
     if (lastSleeveHp[i] === undefined) lastSleeveHp[i] = sleeve.hp.current;
     if (lastSleeveShock[i] === undefined) lastSleeveShock[i] = sleeve.shock;
+    // Money from crimes is not shock- or sync-scaled in the native engine. The cash phase
+    // is deliberate, bounded, opt-in and never suppresses explicit dashboard overrides.
+    // Avoid the strategy in nodes where crime yields no money; do not replace an explicit crime.
+    if (!startupCashComplete && Number(options['startup-cash-target']) > 0 && !isBN8
+            && !options.crime && !trpInstalled)
+        return await crimeTask(ns, await pickBestCrime(ns, sleeve, i), i, sleeve, 'earning startup cash before sync/recovery');
     // Must synchronize first if you haven't maxed memory on every sleeve
     if (sleeve.sync < 100)
         return ["synchronize", `ns.sleeve.setToSynchronize(ns.args[0])`, [i], `syncing... ${sleeve.sync.toFixed(2)}%`];
@@ -517,11 +540,23 @@ async function pickSleeveTask(ns, playerInfo, playerWorkInfo, i, sleeve, canTrai
     // Successful crime karma scales with sync, so don't wait for zero shock.
     const needsKarma = !playerInGang && !options['disable-gang-homicide-priority']
         && (2 in ownedSourceFiles) && ns.heart.break() > -54000;
-    if (needsKarma && !options.crime && await calculateCrimeChance(ns, sleeve, 'Homicide') >= options['homicide-chance-threshold'])
+    const priorityFaction = options['priority-faction'];
+    const priorityEligible = priorityFaction && playerInfo.factions?.includes(priorityFaction) && priorityFaction !== gangFaction
+        && !noWorkFactions.has(priorityFaction) && (!assignedFactions.has(priorityFaction) ||
+            (i === followPlayerSleeve && playerWorkInfo.type === 'FACTION' && playerWorkInfo.factionName === priorityFaction))
+        && (4 in ownedSourceFiles) && (await getFactionReps(ns, playerInfo.factions))[priorityFaction] < Number(options['priority-faction-rep']);
+    if (needsKarma && !priorityEligible && !options.crime && await calculateCrimeChance(ns, sleeve, 'Homicide') >= options['homicide-chance-threshold'])
         return await crimeTask(ns, 'Homicide', i, sleeve, 'grinding karma to unlock gang');
     if (Date.now() < deadline && sleeve.shock > plans[i] + 0.001)
         return shockRecoveryTask(sleeve, i, 'planned shock target is ' + plans[i].toFixed(2) + '%');
 
+    if (priorityEligible && !options.crime) {
+        const work = works[workByFaction[priorityFaction] || 0];
+        assignedFactions.add(priorityFaction);
+        return [`work for faction '${priorityFaction}' (${work})`,
+            `ns.sleeve.setToFactionWork(ns.args[0], ns.args[1], ns.args[2])`, [i, priorityFaction, work],
+            `earning priority reputation with ${priorityFaction}`];
+    }
     // BN10 is the sleeve BN — training targets scale up so sleeves become more capable.
     // BUT: sleeves with high stat multipliers (from augmentations) reach effective combat
     // levels much faster and don't need the full 3x overtraining. A sleeve with 5.87x str
@@ -557,7 +592,8 @@ async function pickSleeveTask(ns, playerInfo, playerWorkInfo, i, sleeve, canTrai
                 await promptForTrainingBudget(ns); // If we've never checked, see if we can train into debt.
             if (sleeve.city != ns.enums.CityName.Sector12) {
                 log(ns, `Moving Sleeve ${i} from ${sleeve.city} to Sector-12 to train at Powerhouse Gym.`);
-                const gymTravelled = await getNsDataThroughFile(ns, 'ns.sleeve.travel(ns.args[0], ns.args[1])', null, [i, ns.enums.CityName.Sector12]);
+                const gymTravelled = trainingTravelBudget >= 200000 && await getNsDataThroughFile(ns, 'ns.sleeve.travel(ns.args[0], ns.args[1])', null, [i, ns.enums.CityName.Sector12]);
+                if (gymTravelled) trainingTravelBudget -= 200000;
                 if (!gymTravelled) {
                     log(ns, `INFO: Sleeve ${i} could not travel to Sector-12 for gym (need $200K). Will crime instead.`);
                     const crime = await pickBestCrime(ns, sleeve, i);
@@ -581,7 +617,8 @@ async function pickSleeveTask(ns, playerInfo, playerWorkInfo, i, sleeve, canTrai
                 await promptForTrainingBudget(ns); // check we can go into training debt
             if (sleeve.city != ns.enums.CityName.Volhaven) {
                 log(ns, `Moving Sleeve ${i} from ${sleeve.city} to Volhaven to study at ZB Institute of Technology.`);
-                const studyTravelled = await getNsDataThroughFile(ns, 'ns.sleeve.travel(ns.args[0], ns.args[1])', null, [i, ns.enums.CityName.Volhaven]);
+                const studyTravelled = trainingTravelBudget >= 200000 && await getNsDataThroughFile(ns, 'ns.sleeve.travel(ns.args[0], ns.args[1])', null, [i, ns.enums.CityName.Volhaven]);
+                if (studyTravelled) trainingTravelBudget -= 200000;
                 if (!studyTravelled) {
                     log(ns, `INFO: Sleeve ${i} could not travel to Volhaven for study (need $200K). Will crime instead.`);
                     const crime = await pickBestCrime(ns, sleeve, i);
@@ -607,7 +644,8 @@ async function pickSleeveTask(ns, playerInfo, playerWorkInfo, i, sleeve, canTrai
     // for crack programs or other purchases.
     if (trpInstalled && canTrain) {
         if (sleeve.city != ns.enums.CityName.Volhaven) {
-            const trpTravelled = await getNsDataThroughFile(ns, 'ns.sleeve.travel(ns.args[0], ns.args[1])', null, [i, ns.enums.CityName.Volhaven]);
+            const trpTravelled = trainingTravelBudget >= 200000 && await getNsDataThroughFile(ns, 'ns.sleeve.travel(ns.args[0], ns.args[1])', null, [i, ns.enums.CityName.Volhaven]);
+            if (trpTravelled) trainingTravelBudget -= 200000;
             if (!trpTravelled) {
                 log(ns, `INFO: Sleeve ${i} could not travel to Volhaven for TRP hacking study (need $200K). Will crime instead.`);
                 const crime = await pickBestCrime(ns, sleeve, i);
@@ -729,7 +767,7 @@ async function pickSleeveTask(ns, playerInfo, playerWorkInfo, i, sleeve, canTrai
     // Multi-faction sleeve assignment: assign spare sleeves to different joined factions.
     // When in a gang, we still do this — the gang handles its own faction rep passively,
     // but sleeves can grind other factions. gangFaction is already excluded from availFactions.
-    if (i != followPlayerSleeve && playerInfo.factions && playerInfo.factions.length > 0) {
+    if (playerInfo.factions && playerInfo.factions.length > 0) {
         const availFactions = playerInfo.factions.filter(f => !assignedFactions.has(f) && f !== gangFaction && !noWorkFactions.has(f));
         if (availFactions.length > 0) {
             // Prefer the faction this sleeve is already working for if it's still valid.
