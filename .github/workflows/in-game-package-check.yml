@@ -4,6 +4,7 @@ on:
     branches: [in-game-tested-20261229]
     paths:
       - '.github/workflows/in-game-package-check.yml'
+      - 'tests/check.mjs'
   workflow_dispatch:
 permissions:
   contents: read
