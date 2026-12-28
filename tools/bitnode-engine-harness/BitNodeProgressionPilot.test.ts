@@ -1,6 +1,7 @@
 import { readFileSync, writeFileSync, appendFileSync, readdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { Session } from "node:inspector";
+import { createHook } from "node:async_hooks";
 // Capture host time before Jest installs simulated clocks.
 const hostNow=process.hrtime.bigint.bind(process.hrtime);
 import { pathToFileURL } from "node:url";
@@ -217,6 +218,56 @@ test("BitNode progression pilot: native autopilot, worker scheduling, and game e
     Engine.Counters.autoSaveCounter=Number.MAX_SAFE_INTEGER;
     const duration=Number(process.env.HACK_DURATION_SECONDS||60),sampleSec=Number(process.env.HACK_SAMPLE_SECONDS||30);
     const profileEnabled=process.env.HACK_CPU_PROFILE==="1";
+    const timerTrace=process.env.HACK_HOST_TIMER_TRACE==="1";
+    const timerStart=Number(process.env.HACK_HOST_TIMER_START??10620);
+    const timerEnd=Number(process.env.HACK_HOST_TIMER_END??11520);
+    // Observe real Node async resources, not fake timer objects. Stack sampling
+    // is bounded to the first occurrence and every 256th call per delay class.
+    // Wait sums can overlap; do not treat them as independent elapsed durations.
+    function traceHostTimers(label:string){
+        if(!timerTrace)return null;
+        const h0=hostNow(),v0=Date.now();
+        const active=new Map<number,{created:bigint,virtual:number,key:string,callbackStart?:bigint}>();
+        const buckets:Record<string,{created:number,fired:number,hostWaitMs:number,maxWaitMs:number,callbackMs:number,zeroVirtualAdvance:number,virtualWaitMs:number}>={};
+        const origins:Record<string,number>={};
+        const hook=createHook({
+            init(id,type,_trigger,resource:any){
+                if(type!=="Timeout"&&type!=="Immediate")return;
+                const delay=type==="Timeout"?Number(resource?._idleTimeout??-1):0;
+                const key=type+":"+delay;
+                const b=buckets[key]??={created:0,fired:0,hostWaitMs:0,maxWaitMs:0,callbackMs:0,zeroVirtualAdvance:0,virtualWaitMs:0};
+                b.created++;
+                if(b.created===1||b.created%256===0){
+                    const stack=(new Error().stack??"").split("\n").slice(1,13).map(l=>l.trim()).join(" <- ");
+                    const k=key+" "+stack;origins[k]=(origins[k]??0)+1;
+                }
+                active.set(id,{created:hostNow(),virtual:Date.now(),key});
+            },
+            before(id){
+                const t=active.get(id);if(!t)return;
+                const now=hostNow(),v=Date.now(),b=buckets[t.key];
+                const ms=Number(now-t.created)/1e6;
+                b.fired++;b.hostWaitMs+=ms;b.maxWaitMs=Math.max(b.maxWaitMs,ms);b.virtualWaitMs+=v-t.virtual;
+                if(v===t.virtual)b.zeroVirtualAdvance++;
+                t.callbackStart=now;
+            },
+            after(id){
+                const t=active.get(id);if(!t?.callbackStart)return;
+                const now=hostNow();buckets[t.key].callbackMs+=Number(now-t.callbackStart)/1e6;
+                // Handle a repeating native timer without counting its lifetime repeatedly.
+                t.created=now;t.virtual=Date.now();delete t.callbackStart;
+            },
+            destroy(id){active.delete(id);}
+        });
+        hook.enable();
+        return ()=>{
+            hook.disable();
+            const row={window:label,hostMs:Number(hostNow()-h0)/1e6,virtualMs:Date.now()-v0,buckets,pending:active.size,
+                origins:Object.entries(origins).sort((a,b)=>b[1]-a[1]).slice(0,20).map(([stack,count])=>({stack,count}))};
+            if(perfDir)appendFileSync(resolve(perfDir,"host-timers.jsonl"),JSON.stringify(row)+"\n");
+            console.log("HOST_TIMER_TRACE "+JSON.stringify(row));
+        };
+    }
     // Same native strategy, time steps and telemetry in the timed control.
     // Profile only selected windows; no simulated time is advanced by the profiler.
     const windows=JSON.parse(process.env.HACK_PROFILE_WINDOWS||"[]") as [number,number][];
@@ -436,6 +487,7 @@ test("BitNode progression pilot: native autopilot, worker scheduling, and game e
         for(let elapsed=0;elapsed<duration;elapsed+=sampleSec){
             const window=windows.find(([a])=>a===elapsed);
             if(window)await beginProfile(window.join("-"));
+            const finishTimerTrace=timerTrace&&elapsed>=timerStart&&elapsed<timerEnd?traceHostTimers(elapsed+"-"+(elapsed+sampleSec)):null;
             const t0=hostNow(), cpu0=process.cpuUsage(), modules0=esmCounter, workers0=workerScripts.size;
             startupDiagnostic("advance:begin",{elapsed,step:Math.min(sampleSec,duration-elapsed),workers:[...workerScripts.values()].map(w=>({name:w.name,host:w.hostname,logs:[...(w.scriptRef.logs??[])].slice(-2)})).slice(0,20)});
             const stepMs=Math.round(Math.min(sampleSec,duration-elapsed)*1000);
@@ -449,6 +501,7 @@ test("BitNode progression pilot: native autopilot, worker scheduling, and game e
                 await jest.advanceTimersByTimeAsync(stepMs-200);
             }else await jest.advanceTimersByTimeAsync(stepMs);
             const t1=hostNow();
+            finishTimerTrace?.();
             startupDiagnostic("advance:complete",{elapsed,workers:workerScripts.size});
             observe();const sample=JSON.stringify(trace.at(-1));
             const t2=hostNow();
