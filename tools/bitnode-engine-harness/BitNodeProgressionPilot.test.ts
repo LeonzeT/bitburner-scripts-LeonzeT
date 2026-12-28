@@ -1,4 +1,6 @@
-import { readFileSync, writeFileSync, appendFileSync, readdirSync } from "node:fs";
+import { readFileSync, writeFileSync, appendFileSync, readdirSync, mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { pathToFileURL } from "node:url";
 import { gunzipSync } from "node:zlib";
 import { createHash } from "node:crypto";
 import { resolve, relative } from "node:path";
@@ -50,7 +52,18 @@ export const ClockPerformance=new Proxy(RealPerformance,{get(target,key){
     return typeof value==="function"?value.bind(target):value;
 }});
 `;
-const dataModule=(source:string)=>"data:text/javascript;base64,"+Buffer.from(source).toString("base64");
+// The native browser compiler uses compact blob IDs. The historical Jest
+// adapter embeds dependency code into data URLs, which can make native
+// error-stack regex processing extremely expensive. Use actual ESM files
+// as an optional compact URL adapter; do not mock native APIs or catches.
+const esmDir=process.env.HACK_FILE_MODULES==="1"?mkdtempSync(resolve(tmpdir(),"bb-native-esm-")):null;
+let esmCounter=0;
+const dataModule=(source:string)=>{
+    if(!esmDir)return "data:text/javascript;base64,"+Buffer.from(source).toString("base64");
+    const filename=resolve(esmDir,"module-"+(++esmCounter)+".mjs");
+    writeFileSync(filename,source,"utf8");
+    return pathToFileURL(filename).href;
+};
 const clockUrl=dataModule(clockSource);
 async function installWorkerClock(timeOrigin:number){
     const bridge=await compilerConfig.doImport(clockUrl as any) as unknown as {install:(hooks:any)=>void};
@@ -356,7 +369,7 @@ test("BitNode progression pilot: native autopilot, worker scheduling, and game e
         startupDiagnostic("cleanup:begin");
         clearInterval(cycle);observe();
         startupDiagnostic("cleanup:observed",{seconds:trace.at(-1).seconds});
-        const result={mode,node,workerClock:"virtual Date/new Date/performance.now/seeded Math.random",initialSeed:(12345678+Number(process.env.HACK_SEED||0))>>>0,seed,sourceSha:sha,nativeHome,startingHome,startingCash,startingHack,startingProfile,fixture,milestones,firstPurchaseAt,firstPurchaseNames,firstResetAt,firstResetSnapshot,ramCatalog,launch,duration,cycleCount,trace,workers:workerLog,errors,consoleErrors,nativeErrors:ErrorState.Errors.map(x=>({script:x.scriptName,message:x.message.slice(0,500)})),ending:{cash:Player.money,hack:Player.skills.hacking,corporation:!!Player.corporation}};
+        const result={mode,node,moduleAdapter:esmDir?"file-esm":"data-url",workerClock:"virtual Date/new Date/performance.now/seeded Math.random",initialSeed:(12345678+Number(process.env.HACK_SEED||0))>>>0,seed,sourceSha:sha,nativeHome,startingHome,startingCash,startingHack,startingProfile,fixture,milestones,firstPurchaseAt,firstPurchaseNames,firstResetAt,firstResetSnapshot,ramCatalog,launch,duration,cycleCount,trace,workers:workerLog,errors,consoleErrors,nativeErrors:ErrorState.Errors.map(x=>({script:x.scriptName,message:x.message.slice(0,500)})),ending:{cash:Player.money,hack:Player.skills.hacking,corporation:!!Player.corporation}};
         if(process.env.HACK_RESULT)writeFileSync(process.env.HACK_RESULT,JSON.stringify(result,null,2));
         if(process.env.HACK_STATE)writeFileSync(process.env.HACK_STATE,JSON.stringify({role:"native-hacking-state",node,seed,playerSave:JSON.stringify(Player,Replacer),allServersSave:saveAllServers(),virtualNow:Date.now(),result}));
         for(const ws of [...workerScripts.values()])killWorkerScript(ws);
