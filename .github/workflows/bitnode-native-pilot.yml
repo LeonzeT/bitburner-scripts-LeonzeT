@@ -1,4 +1,4 @@
-name: BitNode native engine startup diagnostic
+name: BitNode import and virtual tick isolation
 on:
   push:
     branches: [bitnode-actions-pilot]
@@ -11,9 +11,14 @@ concurrency:
   group: bitnode-native-pilot-${{ github.ref }}
   cancel-in-progress: true
 jobs:
-  startup:
+  isolate:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        probe: [no-import, import-only, full]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -21,13 +26,15 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-      - name: Trace first sixty game seconds, one second at a time
-        run: bash tools/bitnode-engine-harness/run-ci.sh diagnostic 0 off
-      - name: Preserve startup trace and logs
+      - name: Trace native import, worker main and first timer tick
+        env:
+          PROBE: ${{ matrix.probe }}
+        run: bash tools/bitnode-engine-harness/run-ci.sh import-probe 0 off "$PROBE"
+      - name: Preserve bounded probe evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: native-startup-diagnostic
+          name: native-import-${{ matrix.probe }}
           path: ci-benchmark-results/
           retention-days: 7
           if-no-files-found: warn
