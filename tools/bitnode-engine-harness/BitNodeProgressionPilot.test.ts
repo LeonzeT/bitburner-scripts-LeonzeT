@@ -1,5 +1,8 @@
 import { readFileSync, writeFileSync, appendFileSync, readdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { Session } from "node:inspector";
+// Capture host time before Jest installs simulated clocks.
+const hostNow=process.hrtime.bigint.bind(process.hrtime);
 import { pathToFileURL } from "node:url";
 import { gunzipSync } from "node:zlib";
 import { createHash } from "node:crypto";
@@ -59,11 +62,15 @@ export const ClockPerformance=new Proxy(RealPerformance,{get(target,key){
 // as an optional compact URL adapter; do not mock native APIs or catches.
 const esmDir=process.env.HACK_FILE_MODULES==="1"?mkdtempSync(resolve(tmpdir(),"bb-native-esm-")):null;
 let esmCounter=0;
+const perfDir=process.env.HACK_PERF_DIR;
+const moduleOrigins:Record<string,{name:string,bytes:number}>={};
 const dataModule=(source:string)=>{
     if(!esmDir)return "data:text/javascript;base64,"+Buffer.from(source).toString("base64");
     const filename=resolve(esmDir,"module-"+(++esmCounter)+".mjs");
     writeFileSync(filename,source,"utf8");
-    return pathToFileURL(filename).href;
+    const url=pathToFileURL(filename).href;
+    if(perfDir)moduleOrigins[url]={name:source.match(/\/\/# sourceURL=([^\r\n]+)/)?.[1]??"(no source URL)",bytes:Buffer.byteLength(source)};
+    return url;
 };
 const clockUrl=dataModule(clockSource);
 async function installWorkerClock(timeOrigin:number){
@@ -209,6 +216,34 @@ test("BitNode progression pilot: native autopilot, worker scheduling, and game e
     Settings.AutosaveInterval=0;Settings.SuppressAutosaveDisabledWarnings=true;
     Engine.Counters.autoSaveCounter=Number.MAX_SAFE_INTEGER;
     const duration=Number(process.env.HACK_DURATION_SECONDS||60),sampleSec=Number(process.env.HACK_SAMPLE_SECONDS||30);
+    const profileEnabled=process.env.HACK_CPU_PROFILE==="1";
+    // Same native strategy, time steps and telemetry in the timed control.
+    // Profile only selected windows; no simulated time is advanced by the profiler.
+    const windows=JSON.parse(process.env.HACK_PROFILE_WINDOWS||"[]") as [number,number][];
+    let activeProfile:{session:Session,label:string,start:bigint}|null=null;
+    const post=(session:Session,method:string,params:Record<string,unknown>={})=>new Promise<any>((res,rej)=>{
+        (session as any).post(method,params,(err:Error|null,value:any)=>err?rej(err):res(value));
+    });
+    const beginProfile=async(label:string)=>{
+        if(!profileEnabled||!perfDir)return;
+        const session=new Session();session.connect();
+        await post(session,"Profiler.enable");
+        await post(session,"Profiler.setSamplingInterval",{interval:5000});
+        await post(session,"Profiler.start");
+        activeProfile={session,label,start:hostNow()};
+    };
+    const stopProfile=async()=>{
+        if(!activeProfile||!perfDir)return;
+        const {session,label,start}=activeProfile;activeProfile=null;
+        const wallMs=Number(hostNow()-start)/1e6;
+        try{
+            const {profile}=await post(session,"Profiler.stop");
+            writeFileSync(resolve(perfDir,label+".cpuprofile"),JSON.stringify(profile));
+            writeFileSync(resolve(perfDir,"module-origins.json"),JSON.stringify(moduleOrigins));
+            console.log("PERF_PROFILE "+JSON.stringify({window:label,wallMs,samples:profile.samples?.length??0}));
+        }finally{session.disconnect();}
+    };
+    if(profileEnabled)expect(windows.every(([a,b])=>a%sampleSec===0&&b%sampleSec===0&&b<=duration&&a<b)).toBe(true);
     const started=Date.now();const trace:any[]=[];let stopAt=Infinity;const milestones:Record<string,number>={};const mark=(k:string,condition:boolean)=>{if(condition&&milestones[k]===undefined)milestones[k]=(Date.now()-started)/1000;};const workerLog:Record<number,any>={};let cycleCount=0,gangDeaths=0;let firstPurchaseAt:number|null=null,firstResetAt:number|null=null;let firstPurchaseNames:string[]=[];let firstResetSnapshot:any=null;
     // Multi-cycle observations only; never drive purchase or reset decisions.
     const resetHistory:any[]=[];
@@ -399,6 +434,9 @@ test("BitNode progression pilot: native autopilot, worker scheduling, and game e
         }
         startupDiagnostic("launch:complete",{launch});
         for(let elapsed=0;elapsed<duration;elapsed+=sampleSec){
+            const window=windows.find(([a])=>a===elapsed);
+            if(window)await beginProfile(window.join("-"));
+            const t0=hostNow(), cpu0=process.cpuUsage(), modules0=esmCounter, workers0=workerScripts.size;
             startupDiagnostic("advance:begin",{elapsed,step:Math.min(sampleSec,duration-elapsed),workers:[...workerScripts.values()].map(w=>({name:w.name,host:w.hostname,logs:[...(w.scriptRef.logs??[])].slice(-2)})).slice(0,20)});
             const stepMs=Math.round(Math.min(sampleSec,duration-elapsed)*1000);
             if(process.env.HACK_IMPORT_PROBE&&elapsed===0){
@@ -410,11 +448,23 @@ test("BitNode progression pilot: native autopilot, worker scheduling, and game e
                 startupDiagnostic("advance:200ms:end");
                 await jest.advanceTimersByTimeAsync(stepMs-200);
             }else await jest.advanceTimersByTimeAsync(stepMs);
+            const t1=hostNow();
             startupDiagnostic("advance:complete",{elapsed,workers:workerScripts.size});
             observe();const sample=JSON.stringify(trace.at(-1));
+            const t2=hostNow();
             startupDiagnostic("observe:complete",{seconds:trace.at(-1).seconds,workers:workerScripts.size});
             if(process.env.HACK_TRACE_JSONL)appendFileSync(process.env.HACK_TRACE_JSONL,sample+"\n");
             console.log("HACK_SAMPLE "+sample);
+            if(perfDir){
+                const t3=hostNow(),usage=process.cpuUsage(cpu0);
+                const row={from:elapsed,to:trace.at(-1).seconds,gameSeconds:trace.at(-1).seconds-elapsed,
+                    advanceMs:Number(t1-t0)/1e6,observeMs:Number(t2-t1)/1e6,journalMs:Number(t3-t2)/1e6,
+                    cpuMs:(usage.user+usage.system)/1000,compiledModules:esmCounter-modules0,
+                    workersBefore:workers0,workersAfter:workerScripts.size,heapUsed:process.memoryUsage().heapUsed};
+                appendFileSync(resolve(perfDir,"host-timing.jsonl"),JSON.stringify(row)+"\n");
+                console.log("PERF_TIMING "+JSON.stringify(row));
+            }
+            if(windows.some(([,b])=>b===elapsed+sampleSec))await stopProfile();
             if((Date.now()-started)/1000>=stopAt)break;
         }
         if(mode==="smoke"){
@@ -457,6 +507,8 @@ test("BitNode progression pilot: native autopilot, worker scheduling, and game e
         if(process.env.BN_STOP_GANG_MEMBERS){expect(Player.gang?.members.length).toBeGreaterThanOrEqual(Number(process.env.BN_STOP_GANG_MEMBERS));if(process.env.BN_REQUIRE_HOME_RAM)expect(home.maxRam).toBeGreaterThanOrEqual(Number(process.env.BN_REQUIRE_HOME_RAM));}
         expect(launch.pid).toBeGreaterThan(0);
     }finally{
+        await stopProfile();
+        if(perfDir)writeFileSync(resolve(perfDir,"module-origins.json"),JSON.stringify(moduleOrigins));
         startupDiagnostic("cleanup:begin");
         clearInterval(cycle);observe();
         startupDiagnostic("cleanup:observed",{seconds:trace.at(-1).seconds});
