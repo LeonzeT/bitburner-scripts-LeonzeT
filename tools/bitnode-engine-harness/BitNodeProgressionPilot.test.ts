@@ -153,7 +153,7 @@ function startupDiagnostic(label:string,detail:Record<string,unknown>={}){
     appendFileSync(path,line+"\n");
     process.stdout.write("BN_STARTUP_DIAG "+line+"\n");
 }
-function runNative(name:string,args:(number|string|boolean)[]=[]){
+function runNative(name:string,args:(number|string|boolean)[]=[],targetRam=0){
     startupDiagnostic("runNative:begin",{name});
     const home=GetServerOrThrow("home");const file=home.scripts.get(name as ScriptFilePath);if(!file)throw Error("missing script "+name);
     startupDiagnostic("runNative:beforeRAM",{name});
@@ -161,7 +161,9 @@ function runNative(name:string,args:(number|string|boolean)[]=[]){
     startupDiagnostic("runNative:afterRAM",{name,ram});
     if(ram===null||ram<=0)throw Error("script RAM invalid: "+name+" "+ram);
     startupDiagnostic("runNative:beforeStartWorker",{name,ram});
-    const pid=startWorkerScript(new RunningScript(file,ram,args),home);
+    const running=new RunningScript(file,ram,args);
+    if(targetRam>0)running.threads=Math.floor(targetRam/ram) as typeof running.threads;
+    const pid=startWorkerScript(running,home);
     startupDiagnostic("runNative:afterStartWorker",{name,pid});
     if(pid<=0)throw Error("native worker launch refused "+name+" RAM="+ram);
     return {pid,ram};
@@ -201,6 +203,13 @@ test("BitNode progression pilot: native autopilot, worker scheduling, and game e
     if(process.env.HACK_ANALYZER_PROBE)
         expect(home.programs.includes("Formulas.exe" as (typeof home.programs)[number])).toBe(process.env.HACK_ANALYZER_PRESENT==="1");
     if(process.env.HACK_HOME_RAM)home.maxRam=Number(process.env.HACK_HOME_RAM);
+    const corpStartupProbe=process.env.HACK_CORP_STARTUP_FIX==="1";
+    if(corpStartupProbe){
+        // Isolated synthetic admission regression, NOT a progression or user-save test.
+        expect(node).toBe(2);expect(process.env.HACK_STRATEGY).toBe("autopilot.js");
+        expect(Player.sourceFiles.get(3)).toBeGreaterThan(0);
+        home.maxRam=1024;Player.money=500e9;
+    }
     const startingCash=Player.money, startingHack=Player.skills.hacking,startingHome=home.maxRam,startingAugReset=Player.lastAugReset;
     const startingProfile={cash:startingCash,skills:{...Player.skills},karma:Player.karma,homeRam:startingHome,nativeHome,sleeves:Player.sleeves.map(s=>({sync:s.sync,shock:s.shock,memory:s.memory})),factions:[...Player.factions],sourceFiles:[...Player.sourceFiles]};
     const fixture={gangEligible:process.env.HACK_GANG_ELIGIBLE==="1",homeRamOverride:process.env.HACK_HOME_RAM?Number(process.env.HACK_HOME_RAM):null,sleeveCashTarget:process.env.BN_SLEEVE_CASH_TARGET?Number(process.env.BN_SLEEVE_CASH_TARGET):0};
@@ -321,7 +330,12 @@ test("BitNode progression pilot: native autopilot, worker scheduling, and game e
         const grossShort=stocks.reduce((v,s)=>v+s.playerShortShares*(2*s.playerAvgShortPx-s.price),0);
         // Native bid/ask and commissions: liquidation proceeds, not realized income.
         const liquidatable=stocks.reduce((v,s)=>v+(getSellTransactionGain(s,s.playerShares,PositionType.Long)??0)+(getSellTransactionGain(s,s.playerShortShares,PositionType.Short)??0),0);
-        trace.push({seconds:(Date.now()-started)/1000,cycles:cycleCount,cash:Player.money,hack:Player.skills.hacking,hackingIncome:Player.moneySourceA.hacking,
+        let corpFunding=null,corpRamStatus=null;
+        if(corpStartupProbe){
+            try{corpFunding=JSON.parse(home.textFiles.get("Temp/corp-funding.txt" as TextFilePath)?.text??"null");}catch{}
+            try{corpRamStatus=JSON.parse(home.textFiles.get("Temp/corp-ram-reservation.txt" as TextFilePath)?.text??"null");}catch{}
+        }
+        trace.push({corpFunding:corpStartupProbe?corpFunding:undefined,corpRamStatus:corpStartupProbe?corpRamStatus:undefined,seconds:(Date.now()-started)/1000,cycles:cycleCount,cash:Player.money,hack:Player.skills.hacking,hackingIncome:Player.moneySourceA.hacking,
             skills:{...Player.skills},karma:Player.karma,factions:Player.factions.map(f=>({name:f,rep:Factions[f]?.playerReputation??0})),
             factionInvitations:[...Player.factionInvitations],installed:Player.augmentations.map(a=>({name:a.name,level:a.level})),queued:Player.queuedAugmentations.map(a=>({name:a.name,level:a.level})),lastAugReset:Player.lastAugReset,
             nodeProgress,resetHistory:observeResets?[...resetHistory]:undefined,pendingPurchaseAt:observeResets?pendingPurchaseAt:undefined,activeWork:Player.currentWork?.type??null,workDetail:Player.currentWork?{type:Player.currentWork.type,crime:(Player.currentWork as any).crimeType,faction:(Player.currentWork as any).factionName,focus:Player.focus}:null,affordableAugs,earlyBudget,firstPurchaseAt,firstPurchaseNames,firstResetAt,firstResetSnapshot,sleeves:Player.sleeves.map(s=>({sync:s.sync,shock:s.shock,work:s.currentWork?.type??null,skills:{...s.skills}})),
@@ -392,6 +406,11 @@ test("BitNode progression pilot: native autopilot, worker scheduling, and game e
                 if(mode==="native-noimport-probe.js")home.writeToScriptFile(mode as ScriptFilePath,body);
                 if(mode==="native-import-probe.js")home.writeToScriptFile(mode as ScriptFilePath,'import "./autopilot.js";\n'+body);
             }
+            if(corpStartupProbe){
+                home.writeToScriptFile("native-ram-holder.js" as ScriptFilePath,'export async function main(ns){await ns.sleep(120000);}');
+                const holder=runNative("native-ram-holder.js",[],home.maxRam-100);
+                startupDiagnostic("corp-ram:holder",{holder,free:home.maxRam-home.ramUsed});
+            }
             if(mode==="multi"){
                 const launched=args.map((entry:any)=>({name:entry.name,...runNative(entry.name,entry.args??[])}));
                 launch={pid:launched[0].pid,workers:launched};
@@ -452,6 +471,14 @@ test("BitNode progression pilot: native autopilot, worker scheduling, and game e
             if(process.env.HACK_REQUIRE_GANG==="1")expect(trace.some(t=>(t.gang?.members??0)>0)).toBe(true);
             if(trackNode&&nodeTransition)expect(nodeTransition.verified).toBe(true);
             if(process.env.BN_REQUIRE_AUTOPILOT==="1")expect(trace.some(t=>t.running?.some((w:any)=>w.name==="autopilot.js"))).toBe(true);
+            if(corpStartupProbe){
+                const pending=trace.find(t=>t.corpFunding?.fundingReady&&t.corpFunding?.waitingRam&&t.corpRamStatus?.gap>=400&&!t.corporation);
+                const founded=trace.find(t=>t.corporation);
+                console.log("NATIVE_CORP_RAM_REGRESSION "+JSON.stringify({pending:pending?{seconds:pending.seconds,funding:pending.corpFunding,ram:pending.corpRamStatus}:null,founded:founded?{seconds:founded.seconds,cash:founded.cash}:null}));
+                expect(pending).toBeDefined();
+                expect(founded).toBeDefined();expect(founded.seconds).toBeGreaterThanOrEqual(120);
+                expect(Player.corporation).toBeTruthy();
+            }
         }
         expect(cycleCount).toBe(((Date.now()-started)/1000)*5);
         if(process.env.BN_STOP_GANG_MEMBERS){expect(Player.gang?.members.length).toBeGreaterThanOrEqual(Number(process.env.BN_STOP_GANG_MEMBERS));if(process.env.BN_REQUIRE_HOME_RAM)expect(home.maxRam).toBeGreaterThanOrEqual(Number(process.env.BN_REQUIRE_HOME_RAM));}
