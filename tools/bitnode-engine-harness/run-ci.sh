@@ -5,7 +5,7 @@ mode="${1:?smoke, diagnostic, import-probe, analyzer-probe, startup-check, or co
 seed="${2:-0}"
 policy="${3:-off}"
 probe="${4:-full}"
-[[ "$probe" == full || "$probe" == import-only || "$probe" == no-import || "$probe" == default || "$probe" == forced-fallback || "$probe" == absent-guarded || "$probe" == absent-forced || "$probe" == present-guarded || "$probe" == present-original || "$probe" == present-forced ]]
+[[ "$probe" == full || "$probe" == import-only || "$probe" == no-import || "$probe" == default || "$probe" == forced-fallback || "$probe" == absent-original || "$probe" == absent-guarded || "$probe" == absent-forced || "$probe" == present-guarded || "$probe" == present-original || "$probe" == present-forced ]]
 [[ "$mode" == smoke || "$mode" == diagnostic || "$mode" == import-probe || "$mode" == analyzer-probe || "$mode" == startup-check || "$mode" == comparison ]]
 [[ "$seed" == 0 || "$seed" == 42 ]]
 [[ "$policy" == off || "$policy" == on ]]
@@ -25,6 +25,7 @@ expected="$(sha256sum "$profile" | cut -d' ' -f1)"
 export BITNODE_WORK_PARENT="$RUNNER_TEMP/bitnode-work"
 export BITNODE_NPM_CACHE="$RUNNER_TEMP/npm-cache"
 export HACK_TRACE_JSONL="$out/samples.jsonl" HACK_SEED="$seed"
+export HACK_FILE_MODULES=1
 export HACK_SAMPLE_SECONDS=180 HACK_WALL_TIMEOUT_MS=3600000
 config='{"gang-handoff-pilot":true,"idle-crime-pilot":true,"headless-pilot":true,"benchmark-skip-go":true,"disable-casino":true,"disable-casino-crimes":true,"disable-auto-destroy-bn":true,"no-tail-windows":true,"corp-mode":"off","disable-bladeburner":true}'
 host_limit=70m
@@ -58,8 +59,9 @@ else
       default|absent-guarded) args='["--all","--silent"]' ;;
       forced-fallback|absent-forced) args='["--all","--silent","--disable-formulas-api"]' ;;
       present-guarded) export HACK_ANALYZER_PRESENT=1; args='["--all","--silent"]' ;;
-      present-original)
-        export HACK_ANALYZER_PRESENT=1 HACK_ANALYZER_ORIGINAL="$RUNNER_TEMP/original-analyze-hack.js"
+      present-original|absent-original)
+        if [[ "$probe" == present-original ]]; then export HACK_ANALYZER_PRESENT=1; fi
+        export HACK_ANALYZER_ORIGINAL="$RUNNER_TEMP/original-analyze-hack.js"
         git -C "$root" show 429d1edc7dd985f6c04b4437449f34f52edfb768:analyze-hack.js > "$HACK_ANALYZER_ORIGINAL"
         args='["--all","--silent"]' ;;
       present-forced) export HACK_ANALYZER_PRESENT=1; args='["--all","--silent","--disable-formulas-api"]' ;;
@@ -73,7 +75,7 @@ else
     esac
   fi
 fi
-printf 'mode=%s\nseed=%s\npolicy=%s\nprobe=%s\nsource_files=synthetic SF1=3 SF4=3 SF10=3\nrevision=%s\nengine=5b36fe243bf74d3b667a9224f3a8579e61b24f28\n' "$mode" "$seed" "$policy" "$probe" "$(git -C "$root" rev-parse HEAD)" > "$out/manifest.txt"
+printf 'mode=%s\nseed=%s\npolicy=%s\nprobe=%s\nsource_files=synthetic SF1=3 SF4=3 SF10=3\nmodule_adapter=file-esm\nrevision=%s\nengine=5b36fe243bf74d3b667a9224f3a8579e61b24f28\n' "$mode" "$seed" "$policy" "$probe" "$(git -C "$root" rev-parse HEAD)" > "$out/manifest.txt"
 set +e
 timeout --kill-after=15s "$host_limit" bash "$root/tools/bitnode-engine-harness/run-bitnode.sh" "$profile" "$expected" "$root" 2 "$entry" "$args" 2>&1 | tee "$out/runner.log"
 rc=${PIPESTATUS[0]}
