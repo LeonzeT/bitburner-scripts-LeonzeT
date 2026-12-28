@@ -425,3 +425,19 @@ for the experimental capital-surge script, set
 and the actual early-scale checkout through `CORP_EARLY_CHECKOUT`.
 The surge variant uses the exact same serialized IPO fixture; mode 0
 is the normal code path. Always preserve fixture and result hashes.
+
+### Native cross-BitNode benchmark
+
+`run-cross-bn.sh profile-save.json.gz sha256 corp-cross-bn-checkout 3 1 5 9 11`
+uses the same source-file profile, fresh native BN prestige, deterministic
+seed and 1 TB test home. BN3 takes native seed funding; other BNs are
+given only the personal cash required to fund a native $150B creation.
+The pre-founding income grind is excluded, actual personal startup
+expense is included in net corporation player income. R1 preferred/min,
+R2/R3 additional minimums are scaled by valuation; existing script
+working-capital safety gates remain. BN8 disabled, BN12 needs matching
+level-specific valuation. The observed result includes native multipliers.
+Both private and public runs record bounded horizon outcomes; a censored
+result is not an estimate of time to target. Use CORP_FRESH_SEED_OFFSET,
+CORP_FRESH_MAX_STATES, CORP_PUBLIC_STATES and CORP_MILESTONE_TARGET for
+matched repeats. Do not import the derived fixtures into a live game.
