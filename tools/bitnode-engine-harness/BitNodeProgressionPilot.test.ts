@@ -97,6 +97,24 @@ initGameEnvironment();
 const skipDirs=new Set([".git","node_modules","tests","docs","analysis","deploy","tools","Temp",".github"]);
 function installRepo(root:string,home:ReturnType<typeof GetServerOrThrow>){
     let count=0;
+    function traceAnalyzer(source:string){
+        // Only instrument the disposable native test copy, never the production script.
+        const edits:[string,string][]=[
+            ["const options = getConfiguration(ns, argsSchema);",'__bb_ci_trace("analyzer:config:begin","analyze-hack"); const options = getConfiguration(ns, argsSchema); __bb_ci_trace("analyzer:config:end","analyze-hack");'],
+            ["serverNames = scanAllServers(ns);",'__bb_ci_trace("analyzer:scan:begin","analyze-hack"); serverNames = scanAllServers(ns); __bb_ci_trace("analyzer:scan:end",String(serverNames.length));'],
+            ["let servers = serverNames.map(ns.getServer);",'__bb_ci_trace("analyzer:getServers:begin","analyze-hack"); let servers = serverNames.map(ns.getServer); __bb_ci_trace("analyzer:getServers:end",String(servers.length));'],
+            ["const weakenCost = weaken_ram * ns.formulas.hacking.weakenTime(server, player);",'__bb_ci_trace("analyzer:formulas:begin",server.hostname); const weakenCost = weaken_ram * ns.formulas.hacking.weakenTime(server, player); __bb_ci_trace("analyzer:formulas:weakenTime:returned",server.hostname);'],
+            ["catch { // Formulas API unavailable?",'catch { // Formulas API unavailable?\n                __bb_ci_trace("analyzer:formulas:catch",server.hostname);'],
+            ["if (!useFormulas) {",'if (!useFormulas) {\n            __bb_ci_trace("analyzer:fallback:begin",server.hostname);'],
+            ["return [theoreticalGainRate, cappedGainRate, expRate];",'__bb_ci_trace("analyzer:rates:complete",server.hostname); return [theoreticalGainRate, cappedGainRate, expRate];'],
+            ["ns.write('/Temp/analyze-hack.txt',",'__bb_ci_trace("analyzer:output:begin",String(server_eval.length)); ns.write(\'/Temp/analyze-hack.txt\',']
+        ];
+        for(const [a,b] of edits){
+            if(source.split(a).length!==2)throw Error("Analyzer diagnostic anchor not unique: "+a);
+            source=source.replace(a,b);
+        }
+        return source;
+    }
     function scan(dir:string){
         for(const entry of readdirSync(dir,{withFileTypes:true})){
             const path=resolve(dir,entry.name);
@@ -104,7 +122,9 @@ function installRepo(root:string,home:ReturnType<typeof GetServerOrThrow>){
             else if(entry.isFile()&&entry.name.endsWith(".config.txt")){
                 home.writeToTextFile(relative(root,path) as TextFilePath,readFileSync(path,"utf8"));
             }else if(entry.isFile()&&entry.name.endsWith(".js")){
-                home.writeToScriptFile(relative(root,path) as ScriptFilePath,readFileSync(path,"utf8"));count++;
+                const name=relative(root,path);
+                const source=readFileSync(path,"utf8");
+                home.writeToScriptFile(name as ScriptFilePath,process.env.HACK_ANALYZER_PROBE&&name==="analyze-hack.js"?traceAnalyzer(source):source);count++;
             }
         }
     }
@@ -260,6 +280,7 @@ test("BitNode progression pilot: native autopilot, worker scheduling, and game e
                 home.writeToTextFile(path,JSON.stringify({...overrides,"startup-cash-target":fixture.sleeveCashTarget}));
             }
             startupDiagnostic("config:afterSleeve",{mode});
+            if(process.env.HACK_ANALYZER_PROBE)startupDiagnostic("analyzer:fixture",{programs:[...home.programs],args});
             if(process.env.HACK_IMPORT_PROBE){
                 const body='export async function main(ns){ns.write("/Temp/ci-entry.txt","entered","w");await ns.sleep(1000);ns.write("/Temp/ci-entry.txt","slept","w");await ns.sleep(3000);}';
                 if(mode==="native-noimport-probe.js")home.writeToScriptFile(mode as ScriptFilePath,body);
@@ -303,9 +324,15 @@ test("BitNode progression pilot: native autopilot, worker scheduling, and game e
         }
         else{
             expect(consoleErrors.filter(e=>/Error occurred while attempting to compile|Unexpected error|Script crashed/.test(e))).toEqual([]);
-            expect(trace.some(t=>t.workers>0)).toBe(true);
+            if(process.env.HACK_ANALYZER_PROBE){
+                const result=JSON.parse(home.textFiles.get("Temp/analyze-hack.txt" as TextFilePath)?.text??"null");
+                expect(Array.isArray(result)).toBe(true);
+                expect(result.length).toBeGreaterThan(0);
+                expect(result.every((v:any)=>typeof v.hostname==="string"&&Number.isFinite(v.gainRate)&&Number.isFinite(v.expRate))).toBe(true);
+                startupDiagnostic("analyzer:output:validated",{count:result.length,sha:createHash("sha256").update(JSON.stringify(result)).digest("hex"),rows:result});
+            }else expect(trace.some(t=>t.workers>0)).toBe(true);
             expect(ErrorState.Errors.map(x=>({script:x.scriptName,message:x.message.slice(0,300)}))).toEqual([]);
-            if(process.env.HACK_IMPORT_PROBE&&mode!=="autopilot.js"){
+            if(process.env.HACK_IMPORT_PROBE&&["native-noimport-probe.js","native-import-probe.js"].includes(mode)){
                 expect(home.textFiles.get("Temp/ci-entry.txt" as TextFilePath)?.text).toBe("slept");
             }
             if(process.env.HACK_REQUIRE_HACKING_INCOME==="1")expect(Player.moneySourceA.hacking).toBeGreaterThan(0);
