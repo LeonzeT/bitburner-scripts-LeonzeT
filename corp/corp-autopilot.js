@@ -1,4 +1,6 @@
 import { makeSupplyChain, batchInputDemand } from '/corp/corp-supply-chain.js';
+import { planBoostRefills, ta2SalesIncrement, eligibleDiscretionary, surplusAfterExport, materialSaleQuote } from '/corp/corp-public-policy.js';
+import { planCycleUpkeep } from '/corp/corp-morale-worker.js';
 import { makeWarehouseReliefFunctions } from '/corp/corp-warehouse-relief.js';
 import { COMMON as C } from '/corp/corp-constants.js';
 import { workerLease } from "/corp/lifecycle.js";
@@ -20,6 +22,11 @@ export async function main(ns) {
         ["no-tail",   false],
         ["income-mode", false],
         ["debug",     false],
+        ["disable-material-pricing",false],
+        ["late-scale",false],
+        ["early-scale",false],
+        ["growth-mode",false],
+        ["capital-surge-mode",0],
     ]);
 
     ns.disableLog("ALL");
@@ -29,6 +36,10 @@ export async function main(ns) {
     const api = ns.corporation;
     const policy = readProfile(ns);
     const incomeMode = !!flags["income-mode"];
+    const growthMode = !!flags["growth-mode"];
+    const lateScale = !!flags["late-scale"];
+    const earlyScale = !!flags["early-scale"];
+    const surgeMode=[1,2,3,4,5,6,7].includes(Number(flags["capital-surge-mode"]))?Number(flags["capital-surge-mode"]):0;
 
     const SNAPSHOT_FILE = "/Temp/dashboard-corp.txt";
     const UPDATE_MS     = 5000;
@@ -153,7 +164,6 @@ export async function main(ns) {
     const PRE_IPO_TOB_SUPPORT_OFFICE_TARGET = 45;
     const PRE_IPO_CHEM_OFFICE_TARGET = 15;
     const BOOST_MATS = ["Real Estate", "Hardware", "Robots", "AI Cores"];
-    const BOOST_SPACE_RATIO = { [AGRI]: 0.70, [CHEM]: 0.70, [TOB]: 0.70 };
     const FALLBACK_BOOST_FACTORS = {
         [AGRI]: [0.72, 0.20, 0.30, 0.30],
         [CHEM]: [0.25, 0.20, 0.25, 0.20],
@@ -192,24 +202,6 @@ export async function main(ns) {
     const hasRes     = (d,r)      => safe(() => api.hasResearched(d,r), false);
     const resCost    = (d,r)      => safe(() => api.getResearchCost(d,r), Infinity);
 
-    function optimalBoosts(space, factors, sizes, names) {
-        const c = [...factors], s = [...sizes], n = [...names];
-        while (c.length) {
-            const csum = c.reduce((a, b) => a + b, 0);
-            const qtys = c.map((ci, j) => {
-                const otherCoeff = csum - ci;
-                const otherSizes = s.reduce((a, sk, k) => (k !== j ? a + sk : a), 0);
-                return (space - 500 * ((s[j] / ci) * otherCoeff - otherSizes)) / (csum / ci) / s[j];
-            });
-            const negative = qtys.reduce((w, v, i) => (v < 0 && (w === -1 || v < qtys[w]) ? i : w), -1);
-            if (negative === -1) return Object.fromEntries(n.map((name, i) => [name, Math.floor(qtys[i])]));
-            c.splice(negative, 1);
-            s.splice(negative, 1);
-            n.splice(negative, 1);
-        }
-        return {};
-    }
-
     function getBoostConfig(divName) {
         const industry = divName === AGRI
             ? "Agriculture"
@@ -232,59 +224,70 @@ export async function main(ns) {
         return { factors, sizes, mats: [...BOOST_MATS] };
     }
 
-    function getBoostTargets(divName, city) {
-        const config = getBoostConfig(divName);
-        const wh = getWarehouse(divName, city);
-        if (!config || !wh) return {};
-        const space = (wh.size ?? 0) * (BOOST_SPACE_RATIO[divName] ?? 0.70);
-        return optimalBoosts(space, config.factors, config.sizes, config.mats);
+    // Stop inherited buy rates on first public startup and on failed cycle waits.
+    // These are persistent rates, not one-shot orders.
+    function stopAllBoostBuys() {
+        for (const div of [AGRI,CHEM,TOB]) for (const city of getDivision(div)?.cities??[]) {
+            if (!getWarehouse(div,city)) continue;
+            for (const mat of BOOST_MATS) safe(()=>api.buyMaterial(div,city,mat,0));
+        }
     }
-
-    function applyBoostMaterials(divName, city) {
-        const targets = getBoostTargets(divName, city);
-        let changed = false;
-        for (const [mat, target] of Object.entries(targets)) {
-            const stored = safe(() => api.getMaterial(divName, city, mat).stored, 0);
-            const needed = Math.max(0, target - stored);
-            if (needed > 1) {
-                const price = safe(() => api.getMaterial(divName, city, mat).marketPrice, Infinity);
-                // Split 10% of available funds across 3 divisions, 6 cities and 4 materials.
-                const budget = getDynamicSpendingProfile(api.getCorporation()).spendable / 720;
-                const units = price > 0 ? Math.min(needed,budget/price) : 0;
-                safe(() => api.buyMaterial(divName, city, mat, units / 10));
-                changed = true;
-            } else {
-                safe(() => api.buyMaterial(divName, city, mat, 0));
+    function boostFacilities(corp) {
+        const facilities=[];
+        for (const div of [AGRI,CHEM,TOB]) {
+            const cfg=getBoostConfig(div), data=safe(()=>api.getIndustryData(div),null);
+            if(!cfg)continue;
+            for(const city of getDivision(div)?.cities??[]) {
+                const wh=getWarehouse(div,city); if(!wh)continue;
+                const mats=cfg.mats.map((name,i)=>{
+                    const info=safe(()=>api.getMaterial(div,city,name),null);
+                    return {name,size:cfg.sizes[i],factor:cfg.factors[i],stored:info?.stored??0,price:info?.marketPrice??0};
+                });
+                // PURCHASE precedes PRODUCTION: reserve actual missing input and a
+                // conservative gross output batch, even when last cycle sold out.
+                let cycleSpace=0, readable=!!data;
+                for(const name of Object.keys(data?.requiredMaterials??{})) {
+                    const m=safe(()=>api.getMaterial(div,city,name),null), size=safe(()=>api.getMaterialData(name).size,0);
+                    if(!m || !(size>0))readable=false;
+                    else cycleSpace+=Math.max(0,-Number(m.productionAmount??0)*10-Number(m.stored??0))*size;
+                }
+                for(const name of data?.producedMaterials??[]) {
+                    const m=safe(()=>api.getMaterial(div,city,name),null), size=safe(()=>api.getMaterialData(name).size,0);
+                    if(!m || !(size>0))readable=false;
+                    else cycleSpace+=Math.max(0,Number(m.productionAmount??0))*10*size;
+                }
+                if(div===TOB)for(const p of productStats(city)) {
+                    if(!(p.size>0))readable=false;
+                    else cycleSpace+=Math.max(0,Number(p.productionAmount??0))*10*p.size;
+                }
+                facilities.push({div,city,mats,size:wh.size,used:wh.sizeUsed,cycleSpace,
+                    enabled:readable&&!spendingRecoveryMode(corp)&&(div!==AGRI||state.agriRpReady)});
             }
         }
-        return changed;
+        return facilities;
     }
-
-    function stopBoostMaterialBuys(divName) {
-        const div = getDivision(divName);
-        if (!div) return;
-        for (const city of div.cities ?? []) {
-            for (const mat of BOOST_MATS) {
-                safe(() => api.buyMaterial(divName, city, mat, 0));
-            }
-        }
+    // Called exactly once after each observed START, not once per wall-clock
+    // loop. Orders are recomputed from actual inventory and capped globally.
+    function refreshBoostsAtStart(corp) {
+        const plan=planBoostRefills(boostFacilities(corp),getDynamicSpendingProfile(corp).spendable*.10);
+        for(const row of plan.rows)safe(()=>api.buyMaterial(row.div,row.city,row.material,row.rate));
+        return {flags:Object.fromEntries([AGRI,CHEM,TOB].map(d=>[d,plan.rows.some(r=>r.div===d&&r.rate>0)])),spend:plan.spend,requested:plan.requested};
     }
-
-    function refreshBoostMaterials(divName, corp) {
-        const div = getDivision(divName);
-        if (!div || !hasUnlock("Warehouse API")) return;
-        if (divName === AGRI && !state.agriRpReady) return;
-        if (spendingRecoveryMode(corp)) {
-            stopBoostMaterialBuys(divName);
-            return false;
+    function maintainOfficesAtStart() {
+        const offices=[];
+        for(const div of [AGRI,CHEM,TOB])for(const city of getDivision(div)?.cities??[]) {
+            const o=getOffice(div,city);if(o)offices.push({div,city,n:o.numEmployees,energy:o.avgEnergy,morale:o.avgMorale,
+                maxEnergy:o.maxEnergy,maxMorale:o.maxMorale,autoTea:o.autoTea,autoParty:o.autoParty});
         }
-        let changed = false;
-        for (const city of div.cities ?? []) {
-            const wh = getWarehouse(divName, city);
-            if (!wh) continue;
-            changed = applyBoostMaterials(divName, city) || changed;
+        const corp=getCorp();if(!corp)return 0;
+        let spent=0;
+        const plan=planCycleUpkeep(offices,corp.funds,corp.revenue,corp.expenses,{recoverAll:true,recoveryThreshold:95});
+        for(const a of plan.actions) {
+            if((getCorp()?.funds??0)-a.cost<plan.floor)continue;
+            if(a.type==='tea'){if(safe(()=>api.buyTea(a.div,a.city),false))spent+=a.cost;}
+            else if(safe(()=>api.throwParty(a.div,a.city,a.unit),0)>0)spent+=a.cost;
         }
-        return changed;
+        return spent;
     }
 
     function log(msg) { ns.print(msg); }
@@ -538,7 +541,9 @@ export async function main(ns) {
     function updateEconomicMode(corp) {
         let nextMode = "growth";
         if (isPublic(corp)) {
-            if (incomeMode) {
+            if (growthMode) {
+                nextMode = "growth";
+            } else if (incomeMode) {
                 nextMode = "income-forced";
             } else if (state.economicMode === "income-auto") {
                 nextMode = shouldExitAutoIncome(corp) ? "growth" : "income-auto";
@@ -660,7 +665,8 @@ export async function main(ns) {
         const marginalGain = Math.max(0, Number(marginalRelGain ?? 0));
         if (currentSell <= 0 || marginalGain <= 0) return 0;
         const availableSellPerSecond = Math.max(0, Number(stored ?? 0)) / 10;
-        const extraPossible = Math.max(0, availableSellPerSecond - currentSell);
+        // Snapshot taken after SALE: stored is already the *unsold* remainder.
+        const extraPossible = availableSellPerSecond;
         const extraFromUpgrade = currentSell * marginalGain;
         if (extraFromUpgrade <= 0) return 0;
         return clamp(extraPossible / extraFromUpgrade, 0, 1);
@@ -696,7 +702,26 @@ export async function main(ns) {
         return { stored, sell };
     }
 
-    function buildDynamicCandidate({ id, label, cost, relGain, perform, corp, profile = null, floor = null }) {
+    function captureTa2Premium() {
+        const d=getDivision(TOB); if(!d||!hasRes(TOB,"Market-TA.II"))return null;
+        let base=0,sold=0;
+        for(const city of d.cities??[])for(const p of productStats(city)) {
+            const flow=Math.max(0,Number(p.actualSellAmount??0)), produced=Math.max(0,Number(p.productionAmount??0));
+            if(flow===0&&produced===0)continue;
+            // Do not infer price gains from a backlog liquidation or a
+            // capacity-limited sale. Capture only at completed START.
+            if(!(p.productionCost>0)||Math.abs(flow-produced)>Math.max(.5,produced*.025)||
+               (p.stored??0)>Math.max(1,produced*.1))return null;
+            sold+=flow;base+=flow*p.productionCost;
+        }
+        return sold>0?{revenue:Number(d.lastCycleRevenue??0),base}:null;
+    }
+    function projectedTa2SalesGain(salesFactor) {
+        const v=state.ta2Observation;
+        return v?ta2SalesIncrement(v.revenue,v.base,salesFactor):0;
+    }
+
+    function buildDynamicCandidate({ id, label, cost, relGain, perform, corp, profile = null, floor = null, provenGain = null }) {
         if (!Number.isFinite(cost) || cost <= 0) return null;
         if (!Number.isFinite(relGain) || relGain <= 0) return null;
         const liveProfile = profile ?? getDynamicSpendingProfile(corp);
@@ -711,7 +736,7 @@ export async function main(ns) {
             liveProfile?.funds ?? 0,
         );
         const affordability = clamp(Math.max(liveProfile?.spendable ?? 0, 0) / cost, 0.50, 2.50);
-        const grossValueGain = basis * relGain;
+        const grossValueGain = provenGain===null ? basis * relGain : Math.max(0,provenGain)*14400;
         const cashDrag = cost * getDynamicCashDragWeight(corp, liveProfile);
         const dragPenalty = grossValueGain > 0
             ? clamp(1 - cashDrag / grossValueGain, 0.05, 1)
@@ -778,26 +803,48 @@ export async function main(ns) {
         return { mode: "buy", candidate: bestAffordable, packageNow, bestBlocked };
     }
 
+    function surgeActive(corp) {
+        return surgeMode>0&&earlyScale&&isPublic(corp)&&
+            Number(corp.funds)>=1e12&&Number(corp.revenue)>=1e8&&
+            operatingProfit(corp)>=Number(corp.revenue)*.35&&!!state.ta2Observation;
+    }
+    function eligibleSurgeDiscretionary(cost,gain,profile,corp) {
+        if(eligibleDiscretionary(cost,gain,profile.spendable))return true;
+        if(!surgeActive(corp)||surgeMode===1)return false;
+        const cap=surgeMode>=4?.10:.05;
+        return Number.isFinite(cost)&&Number.isFinite(gain)&&cost>0&&gain>0&&
+            cost<=profile.spendable*cap&&cost/gain<=14400;
+    }
+    function lateScaleActive(corp) {
+        if(!lateScale||!isPublic(corp)||!(operatingProfit(corp)>0))return false;
+        const standard=hasUnlock("Shady Accounting")&&hasUnlock("Government Partnership")&&Number(corp.revenue)>=1e12;
+        // Separate experimental early gate: ample capital, profitable sales, and
+        // a completed-cycle full-throughput TA2 observation. Below the cash floor
+        // stop additional early expansion without reversing already-built offices.
+        const early=earlyScale&&(corp.funds??0)>=1e12&&(corp.revenue??0)>=1e9&&
+            operatingProfit(corp)>=(corp.revenue??0)*.35&&!!state.ta2Observation;
+        return standard||early||(surgeMode>=2&&surgeActive(corp));
+    }
     function getDynamicSpendCandidates(corp) {
         if (!useDynamicOptimizer(corp)) return [];
         const candidates = [];
         const profile = getDynamicSpendingProfile(corp);
         const { funds, profit, margin } = profile;
         const throughputBias = margin < 0.45 ? 1.15 : 1.0;
-        const dummyBias = clamp((margin / 0.35) * 0.9, 0.25, 1.1);
+        const late=lateScaleActive(corp);
 
         for (const upg of [U.smartFactories, U.smartStorage, U.salesBots, U.insight, ...DYNAMIC_EMPLOYEE_UPGRADES]) {
             const target = Math.max(1, getStageUpgradeTarget(upg, corp));
             const level = safe(() => api.getUpgradeLevel(upg), 0);
-            if (level >= target) continue;
             const cost = safe(() => api.getUpgradeLevelCost(upg), Infinity);
+            const ta2Gain = upg===U.salesBots ? projectedTa2SalesGain(1+.01/getUpgradeMultiplierEstimate(U.salesBots,level)) : 0;
             let relGain = 0;
             if (upg === U.smartFactories) relGain = (0.03 / getUpgradeMultiplierEstimate(upg, level)) * throughputBias;
             else if (upg === U.smartStorage) relGain = (0.10 / getUpgradeMultiplierEstimate(upg, level)) * 0.8 * throughputBias;
             else if (upg === U.salesBots) {
                 const marginalRelGain = 0.01 / getUpgradeMultiplierEstimate(upg, level);
-                const agriFlow = getDynamicAgriSalesFlow();
-                const tobFlow = getDynamicTobaccoSalesFlow();
+                const agriFlow = state.lastSalesObservation?.agri??{stored:0,sell:0};
+                const tobFlow = state.lastSalesObservation?.tob??{stored:0,sell:0};
                 const agriWeight = DYNAMIC_DIVISION_WEIGHTS[AGRI] ?? 0;
                 const tobWeight = DYNAMIC_DIVISION_WEIGHTS[TOB] ?? 0;
                 const totalWeight = Math.max(agriWeight + tobWeight, 1);
@@ -805,10 +852,19 @@ export async function main(ns) {
                     (agriWeight * estimateStoredSalesRealization(agriFlow.stored, agriFlow.sell, marginalRelGain) +
                         tobWeight * estimateStoredSalesRealization(tobFlow.stored, tobFlow.sell, marginalRelGain)) /
                     totalWeight;
-                relGain = marginalRelGain * realized * throughputBias;
+                relGain = Math.max(marginalRelGain * realized * throughputBias,
+                    ta2Gain / Math.max(1,profile.revenue));
+                if(level>=target)relGain=ta2Gain/Math.max(1,profile.revenue);
             }
             else if (upg === U.insight) relGain = (0.05 / getUpgradeMultiplierEstimate(upg, level)) * 0.08;
             else relGain = (0.10 / getUpgradeMultiplierEstimate(upg, level)) * 0.12 * throughputBias;
+            // Above mandatory floors, keep proven TA2 sales gains and permit
+            // conservative growth estimates only after full dividend tax relief.
+            // Do not buy unlimited storage or research on a hypothetical return.
+            const estimatedGrowth=(upg===U.smartFactories||DYNAMIC_EMPLOYEE_UPGRADES.includes(upg))
+                ? Math.max(0,profit)*relGain*.30 : 0;
+            const additionalGain=upg===U.salesBots?ta2Gain:late?estimatedGrowth:0;
+            if(level>=target&&!eligibleSurgeDiscretionary(cost,additionalGain,profile,corp))continue;
             const candidate = buildDynamicCandidate({
                 id: `upg-${upg}`,
                 label: upg,
@@ -816,6 +872,7 @@ export async function main(ns) {
                 relGain,
                 corp,
                 profile,
+                provenGain:level>=target ? additionalGain : null,
                 perform: () => safe(() => api.levelUpgrade(upg), false) !== false ? `${upg} -> ${safe(() => api.getUpgradeLevel(upg), level)}` : null,
             });
             if (candidate) candidates.push(candidate);
@@ -839,15 +896,18 @@ export async function main(ns) {
 
         const tobAdvertTarget = getStageAdvertTarget(TOB, corp);
         const tobAdvertLevel = safe(() => api.getHireAdVertCount(TOB), 0);
-        if (tobAdvertLevel < tobAdvertTarget) {
-            const cost = safe(() => api.getHireAdVertCost(TOB), Infinity);
+        const tobAdvertCost = safe(() => api.getHireAdVertCost(TOB), Infinity);
+        const tobAdvertRelative = estimateNextTobaccoAdvertRelativeGain(corp, 0);
+        const tobAdvertGain = projectedTa2SalesGain(1+tobAdvertRelative);
+        if(tobAdvertLevel<tobAdvertTarget || eligibleSurgeDiscretionary(tobAdvertCost,tobAdvertGain,profile,corp)) {
             const candidate = buildDynamicCandidate({
                 id: 'tob-advert',
                 label: 'Tobacco advert',
-                cost,
-                relGain: estimateNextTobaccoAdvertRelativeGain(corp, 0) * 0.55,
+                cost:tobAdvertCost,
+                relGain:tobAdvertLevel<tobAdvertTarget ? Math.max(tobAdvertRelative*.55,tobAdvertGain/Math.max(1,profile.revenue)) : tobAdvertGain/Math.max(1,profile.revenue),
                 corp,
                 profile,
+                provenGain:tobAdvertLevel>=tobAdvertTarget ? tobAdvertGain : null,
                 perform: () => safe(() => api.hireAdVert(TOB), false) !== false ? `Tobacco advert -> ${safe(() => api.getHireAdVertCount(TOB), tobAdvertLevel)}` : null,
             });
             if (candidate) candidates.push(candidate);
@@ -935,49 +995,17 @@ export async function main(ns) {
             }
         }
 
-        if (!isPublic(corp)) {
-            const offer = safe(() => api.getInvestmentOffer(), null);
-            if (offer?.round === 2) {
-                for (let i = 1; i <= 5; i++) {
-                    const name = `Dummy-${i}`;
-                    if (getDivision(name)) continue;
-                    const relGain = 0.10 * dummyBias;
-                    const cost = 80e9;
-                    const candidate = buildDynamicCandidate({
-                        id: `dummy-${i}`,
-                        label: name,
-                        cost,
-                        relGain,
-                        corp,
-                        profile,
-                        perform: () => {
-                            if (!ensureDivision("Restaurant", name, corp, 80e9)) return null;
-                            const div = getDivision(name);
-                            if (!div) return null;
-                            for (const city of CITIES) {
-                                if (!(div.cities ?? []).includes(city)) safe(() => api.expandCity(name, city));
-                                if (!getWarehouse(name, city)) safe(() => api.purchaseWarehouse(name, city));
-                            }
-                            return `Created ${name}`;
-                        },
-                    });
-                    if (candidate) candidates.push(candidate);
-                    break;
-                }
-            }
-        }
-
         candidates.sort((a, b) => b.score - a.score || b.relGain - a.relGain || a.cost - b.cost);
         return candidates;
     }
 
-    function manageDynamicSpending(corp) {
+    function manageDynamicSpending(corp, maximumCost=Infinity, stableOnly=false) {
         if (!useDynamicOptimizer(corp)) {
             state.lastDynamicStatus = "";
             return null;
         }
         const profile = getDynamicSpendingProfile(corp);
-        const candidates = getDynamicSpendCandidates(corp);
+        const candidates = getDynamicSpendCandidates(corp).filter(candidate=>candidate.cost<=maximumCost&&(!stableOnly||candidate.id.startsWith("upg-")||candidate.id==="tob-advert"));
         if (candidates.length <= 0) {
             state.lastDynamicNotice = "";
             state.lastDynamicStatus = `on:none reserve=${money(profile.reserve)} spend=${money(profile.spendable)}`;
@@ -985,6 +1013,7 @@ export async function main(ns) {
         }
         const decision = chooseDynamicSpendDecision(candidates, profile);
         if (decision.mode === "buy" && decision.candidate) {
+            if((getCorp()?.funds??0) < decision.candidate.floor+decision.candidate.cost)return null;
             const result = decision.candidate.perform();
             if (!result) return null;
             state.lastDynamicNotice = "";
@@ -1028,7 +1057,7 @@ export async function main(ns) {
         if (hasUnlock(name)) return;
         const cost = safe(() => api.getUnlockCost(name), Infinity);
         if (!Number.isFinite(cost)) return;
-        const funds = corp?.funds ?? 0;
+        const funds = getCorp()?.funds ?? 0;
         if (funds < minFunds || funds < cost * 1.1) return;
         safe(() => api.purchaseUnlock(name));
     }
@@ -1062,8 +1091,8 @@ export async function main(ns) {
     function manageGlobalUpgrades(corp) {
         if (useDynamicOptimizer(corp)) return;
         if (spendingRecoveryMode(corp)) return;
-        const funds = corp.funds ?? 0;
         for (const upg of NORMAL_UPGRADES) {
+            const funds = getCorp()?.funds??0;
             const level = safe(() => api.getUpgradeLevel(upg.name), 0);
             if (level >= upg.maxLevel) continue;
             const cost = safe(() => api.getUpgradeLevelCost(upg.name), Infinity);
@@ -1087,13 +1116,11 @@ export async function main(ns) {
         if (useDynamicOptimizer(corp)) return;
         if (spendingRecoveryMode(corp)) return;
         const funds    = corp.funds ?? 0;
-        const revenue  = corp.revenue ?? 0;
-        const inRound3 = (safe(() => api.getInvestmentOffer(), null)?.round ?? 0) >= 3
-                      || isPublic(corp);
+        const inRound3 = isPublic(corp);
 
         // Wilson: only worth buying aggressively in round 3+ when we have budget.
         // Its price doubles every level (priceMult=2), so check carefully.
-        if (inRound3 || revenue > 1e10) {
+        if (inRound3) {
             const wilsonCost = safe(() => api.getUpgradeLevelCost(U.wilson), Infinity);
             const wilsonLevel = safe(() => api.getUpgradeLevel(U.wilson), 0);
             const wilsonTarget = getStageUpgradeTarget(U.wilson, corp);
@@ -1112,27 +1139,12 @@ export async function main(ns) {
         if (!Number.isFinite(advCost)) return;
 
         // Docs: "use at least 20% of current funds to buy Advert" in round 3+.
-        // Rounds 1-2: only buy 1-2 levels (budget is tight).
-        const offer = safe(() => api.getInvestmentOffer(), null);
-        const round = offer?.round ?? (isPublic(corp) ? 5 : 1);
-
-        if (round <= 2) {
-            // Round 1-2: buy at most 2 Advert levels; be conservative with funds.
-            const target = divName === AGRI ? 2 : 0;
-            if (count < target && funds > advCost * 10) {
-                safe(() => api.hireAdVert(divName));
-            }
-        } else {
-            const stageTarget = getStageAdvertTarget(divName, corp);
-            if (count < stageTarget && funds > advCost * 2.5) {
-                safe(() => api.hireAdVert(divName));
-                return;
-            }
-            // Round 3+: buy Advert aggressively with 20% of funds.
-            if (funds > advCost && advCost < funds * 0.2) {
-                safe(() => api.hireAdVert(divName));
-            }
+        const stageTarget = getStageAdvertTarget(divName, corp);
+        if (count < stageTarget && funds > advCost * 2.5) {
+            safe(() => api.hireAdVert(divName));
+            return;
         }
+        if (advCost < funds * 0.2) safe(() => api.hireAdVert(divName));
     }
 
     // ─────────────────────────────────────────────────────────────────────────
@@ -1142,7 +1154,6 @@ export async function main(ns) {
     function manageResearch(divName, researchList) {
         const div = getDivision(divName);
         if (!div) return;
-        const rp = div.researchPoints ?? 0;
 
         for (const research of researchList) {
             if (hasRes(divName, research)) continue;
@@ -1153,7 +1164,7 @@ export async function main(ns) {
             // All others: only buy when cost < 50% of RP pool.
             // Docs: "Do not deplete entire RP pool to buy research."
             const threshold = PRODUCTION_RESEARCH.has(research) ? 10 : 2;
-            if (rp >= cost * threshold) {
+            if ((getDivision(divName)?.researchPoints??0) >= cost * threshold) {
                 safe(() => api.research(divName, research));
             }
         }
@@ -1186,7 +1197,13 @@ export async function main(ns) {
             else baseTarget = city === HQ_CITY ? 90 : 45;
         }
 
-        return Math.max(baseTarget, getStageMinOfficeTarget(divName, city, corp));
+        const floor=Math.max(baseTarget, getStageMinOfficeTarget(divName, city, corp));
+        if(!lateScaleActive(corp))return floor;
+        // HQ development is the primary bottleneck; increase support more slowly.
+        const tier=clamp(1+Math.log10(Math.max(1e12,rev)/1e12),1,4);
+        const factor=divName===TOB?(city===HQ_CITY?2*tier:1.25*tier):divName===AGRI?Math.min(2,tier):1;
+        const capitalFactor=surgeActive(corp)&&surgeMode>=2&&divName===TOB?(surgeMode>=4?2:1.5):1;
+        return Math.max(floor,Math.ceil(floor*factor*capitalFactor/3)*3);
     }
 
     // Job distribution per division and role.
@@ -1298,15 +1315,6 @@ export async function main(ns) {
                 }
             }
 
-            // Keep energy/morale capped without paying blindly when an office is already full.
-            const liveOffice = getOffice(divName, city) ?? office;
-            const avgEnergy = liveOffice?.avgEnergy ?? 0;
-            const maxEnergy = liveOffice?.maxEnergy ?? 0;
-            const avgMorale = liveOffice?.avgMorale ?? 0;
-            const maxMorale = liveOffice?.maxMorale ?? 0;
-            if (maxEnergy > 0 && avgEnergy < maxEnergy - 0.05) safe(() => api.buyTea(divName, city));
-            if (maxMorale > 0 && avgMorale < maxMorale - 0.05) safe(() => api.throwParty(divName, city, 500e3));
-
             // Apply job distribution.
             const currentEmployees = getOffice(divName, city)?.numEmployees ?? 0;
             if (currentEmployees > 0) {
@@ -1371,21 +1379,6 @@ export async function main(ns) {
         }
     }
 
-    function manageValuationDummies(corp) {
-        if (useDynamicOptimizer(corp)) return;
-        const offer = safe(() => api.getInvestmentOffer(), null);
-        if (!offer || offer.round !== 2 || isPublic(corp) || recoveryMode(corp)) return;
-
-        for (let i = 1; i <= 5; i++) {
-            const name = `Dummy-${i}`;
-            if (getDivision(name)) continue;
-            if ((corp?.funds ?? 0) < 80e9) return;
-            if (!ensureDivision("Restaurant", name, corp, 80e9)) return;
-            ensureAllCities(name, corp, 5e9);
-            return;
-        }
-    }
-
     // ─────────────────────────────────────────────────────────────────────────
     // Smart Supply + Export routes
     //
@@ -1426,6 +1419,8 @@ export async function main(ns) {
         // Clear inherited relief sell orders and then resume the shared policy.
         relief.maintainChemTobPlantRelief();
         relief.maintainChemicalsRelief();
+        for(const row of report.rows??[])if(row.from===CHEM&&row.to===AGRI&&row.ok)
+            safe(()=>api.sellMaterial(CHEM,row.city,'Chemicals',surplusAfterExport(row.demand),'MP'));
         if(Date.now()-lastSupplySnapshot>=UPDATE_MS){lastSupplySnapshot=Date.now();ns.write('/Temp/corp-supply-chain.txt',JSON.stringify({time:lastSupplySnapshot,stage:"corp-autopilot",...report}),'w');}
     }
     // ─────────────────────────────────────────────────────────────────────────
@@ -1438,14 +1433,52 @@ export async function main(ns) {
         for (const city of div.cities ?? []) {
             if (divName === AGRI) {
                 // Food: sell it — it's produced as a byproduct and can't be exported usefully.
-                // Plants: do NOT sell — export them to Tobacco and Chemical instead.
+                // Plants are sold by the shared supply controller after EXPORT.
                 safe(() => api.sellMaterial(divName, city, "Food", "MAX", "MP"));
+                if(!hasUnlock("Export"))safe(()=>api.sellMaterial(divName,city,"Plants","MAX","MP"));
             } else if (divName === CHEM) {
                 // Chemical sells Chemicals on the open market only after exporting to Agri.
                 // Smart Supply "leftovers" on Agri handles the split.
                 safe(() => api.sellMaterial(divName, city, "Chemicals", "MAX", "MP"));
             }
         }
+    }
+
+    // Price ONLY surplus output materials after EXPORT, before SALE. Keep the
+    // verified supply quantity; missing market unlocks, pressure or invalid
+    // observations leave the ordinary MP order intact. No additional paid APIs.
+    let materialQuotes=[], lastMaterialSnapshot=0;
+    function priceMaterialSurplus(){
+        materialQuotes=[];
+        if(flags["disable-material-pricing"])return;
+        if(!hasUnlock("Market Research - Demand")||!hasUnlock("Market Data - Competition"))return;
+        const salesBots=safe(()=>api.getUpgradeLevel(U.salesBots),NaN);
+        for(const [div,names] of [[AGRI,["Food","Plants"]],[CHEM,["Chemicals"]]]) {
+            const d=getDivision(div), industry=safe(()=>api.getIndustryData(div),null); if(!d||!industry)continue;
+            for(const city of d.cities??[]) {
+                const office=getOffice(div,city);
+                for(const name of names) {
+                    const m=safe(()=>api.getMaterial(div,city,name),null), data=safe(()=>api.getMaterialData(name),null);
+                    if(!m||!office||!data)continue;
+                    const q=materialSaleQuote({stored:m.stored,amount:m.desiredSellAmount,quality:m.quality,
+                        marketPrice:m.marketPrice,markup:data.baseMarkup,demand:m.demand,competition:m.competition,
+                        businessProduction:office.employeeProductionByJob?.Business,awareness:d.awareness,popularity:d.popularity,
+                        advertisingFactor:industry.advertisingFactor,salesBots});
+                    if(!q)continue;
+                    const price="MP+"+q.premium.toFixed(6);
+                    if(safe(()=>{api.sellMaterial(div,city,name,q.amount,price);return true},false))materialQuotes.push({div,city,material:name,configuredPrice:price,...q});
+                }
+            }
+        }
+    }
+    function checkMaterialSurplusSales(){
+        if(Date.now()-lastMaterialSnapshot<UPDATE_MS)return;lastMaterialSnapshot=Date.now();
+        const rows=materialQuotes.map(q=>{
+            const m=safe(()=>api.getMaterial(q.div,q.city,q.material),null);
+            return {...q,actualSold:m?.actualSellAmount??null,remaining:m?.stored??null,
+                observedOrder:m?.desiredSellPrice??null,priceVerified:false};
+        });
+        ns.write('/Temp/corp-public-pricing.txt',JSON.stringify({time:lastMaterialSnapshot,rows}),'w');
     }
 
     // ─────────────────────────────────────────────────────────────────────────
@@ -1564,7 +1597,9 @@ export async function main(ns) {
 
         // Design and marketing investment.
         // Docs: "It's fine to spend 1% of your current funds for them. Their exponent is 0.1."
-        const invest = getDynamicSpendingProfile(api.getCorporation()).spendable * .01;
+        const live = api.getCorporation();
+        const productPct=surgeActive(live)?(surgeMode>=4?.05:surgeMode===1||surgeMode===3?.03:.01):.01;
+        const invest = getDynamicSpendingProfile(live).spendable * productPct;
 
         const cap = maxProducts(TOB);
 
@@ -1755,7 +1790,6 @@ export async function main(ns) {
         enableSmartSupply(AGRI);
         manageOfficeGrowth(AGRI, corp);
         manageResearch(AGRI, MAT_RESEARCH);
-        manageMaterialSales(AGRI);
         manageWilsonAndAdverts(AGRI, corp);
 
         // Round 1 bootstrap: update agriRpReady flag.
@@ -1831,7 +1865,7 @@ export async function main(ns) {
             totalShares: getTotalShares(corp),
             dividendRate: corp?.dividendRate ?? 0,
             economicMode: getEconomicMode(),
-            fundingRound: safe(() => api.getInvestmentOffer()?.round, 0),
+            fundingRound: 0, // private rounds are managed and reported by the setup worker
             wilsonLevel:  safe(() => api.getUpgradeLevel(U.wilson), 0),
             agriRpReady:  state.agriRpReady,
             exportsSetUp: state.exportsSetUp,
@@ -1850,7 +1884,6 @@ export async function main(ns) {
     function logDebugStatus(corp, refillFlags = {}) {
         state.loopCount++;
         const lossBrake = spendingRecoveryMode(corp);
-        const offer = safe(() => api.getInvestmentOffer(), null);
         const stage = getFundingStage(corp);
         const missing = getStageMissing(corp, stage).join(",");
         const refills = Object.entries(refillFlags)
@@ -1865,7 +1898,6 @@ export async function main(ns) {
         log(
             `Status: funds=${money(corp?.funds ?? 0)} rev=${money(corp?.revenue ?? 0)}/s ` +
             `exp=${money(corp?.expenses ?? 0)}/s profit=${money(operatingProfit(corp))}/s ` +
-            `offer=r${offer?.round ?? 0}:${money(offer?.funds ?? 0)} ` +
             `own=${ownershipPct}% issued=${issuedShares} ` +
             `mode=${getEconomicMode()} ` +
             `stage=${stage} missing=${missing || 'none'} ` +
@@ -1885,7 +1917,6 @@ export async function main(ns) {
     // ─────────────────────────────────────────────────────────────────────────
 
     log(`Corp manager started | BN=${safe(() => ns.getResetInfo().currentNode, "?")} | ` +
-        `SF10.1=${safe(() => ns.singularity?.getOwnedSourceFiles?.()?.some(s => s.n===10), false)} | ` +
         `mode=${incomeMode ? 'income-forced' : 'auto-hybrid'}`);
     if (incomeMode) {
         log("Income mode override enabled: autopilot will prioritize payouts immediately after IPO.");
@@ -1895,6 +1926,7 @@ export async function main(ns) {
 
     ns.atExit(() => { try { ns.write(SNAPSHOT_FILE, "", "w"); } catch {} });
 
+    let publicInitialized=false, supplyInitialized=false, refill={}, cycleCount=0, lastCycleSnapshot=0;
     while (true) {
         if (!api.hasCorporation()) {
             const notice = "Autopilot is waiting for a public corporation from corp-setup.js.";
@@ -1923,6 +1955,7 @@ export async function main(ns) {
             return; // do not occupy RAM or prevent setup from starting.
         }
         state.lastModeNotice = "";
+        if(!publicInitialized){stopAllBoostBuys();publicInitialized=true;}
         updateEconomicMode(corp);
 
         // Core management - always runs.
@@ -1939,38 +1972,65 @@ export async function main(ns) {
         bootstrapChemical(corp);
 
         // Tobacco: launch once we have $20B+ and Agri is profitable.
-        if ((corp.funds ?? 0) > 20e9 && ((corp.revenue ?? 0) - (corp.expenses ?? 0)) > 0) {
-            bootstrapTobacco(corp);
+        if (getDivision(TOB) || ((corp.funds??0)>20e9 && operatingProfit(corp)>0)) {
+            bootstrapTobacco(getCorp()??corp);
         }
 
-        setupExports();
-        const agriBoostRefill = refreshBoostMaterials(AGRI, corp);
-        const chemBoostRefill = refreshBoostMaterials(CHEM, corp);
-        const tobBoostRefill = refreshBoostMaterials(TOB, corp);
+        if(!supplyInitialized){manageMaterialSales(AGRI);setupExports();supplyInitialized=true;}
 
         manageBuybacks(corp);
 
-        const dynamicMode = useDynamicOptimizer(corp);
-        const dynamicSpend = dynamicMode ? manageDynamicSpending(corp) : null;
+        const liveCorp = getCorp()??corp;
+        const dynamicMode = useDynamicOptimizer(liveCorp);
+        const dynamicSpend = dynamicMode ? manageDynamicSpending(liveCorp) : null;
         if (dynamicSpend) {
             log(`Dynamic spend: ${dynamicSpend}`);
+            // Bounded burst: re-evaluate reserve/ROI after every purchase;
+            // only accelerate a healthy, TA2-proven corporation and never
+            // exhaust the available cash on same-cycle optimistic estimates.
+            if(surgeMode>=5&&surgeActive(getCorp()??liveCorp)){
+                const limit=surgeMode===6?6:surgeMode===7?2:3;
+                const budget=getDynamicSpendingProfile(liveCorp).spendable*(surgeMode===6?.08:surgeMode===7?.02:.04);
+                for(let i=1;i<limit;i++){
+                    const fresh=getCorp()??liveCorp;
+                    const remaining=budget-Math.max(0,liveCorp.funds-fresh.funds);
+                    if(remaining<=0||!surgeActive(fresh))break;
+                    const extra=manageDynamicSpending(fresh,remaining,surgeMode===7);
+                    if(!extra)break;
+                    log(`Capital burst: ${extra}`);
+                }
+            }
         } else if (!dynamicMode) {
-            manageValuationDummies(corp);
             // Global upgrades after divisions are alive.
             if (!recoveryMode(corp)) {
                 manageGlobalUpgrades(corp);
             }
         }
 
-        manageDividends(corp);
-        logDebugStatus(corp, { agri: agriBoostRefill, chem: chemBoostRefill, tob: tobBoostRefill });
-        writeSnapshot(corp);
+        const latestCorp=getCorp()??corp;
+        manageDividends(latestCorp);
+        logDebugStatus(latestCorp, refill);
+        writeSnapshot(getCorp()??latestCorp);
         // Supply orders track actual completed START cycles, including bonus-time
         // acceleration. Keep the heavier investment/product loop wall-throttled.
         const nextEconomicUpdate=Date.now()+UPDATE_MS;
         try {
-            do { if(await api.nextUpdate()==='START')setupExports(); }
+            do {
+                const phase=await api.nextUpdate();
+                if(phase==='EXPORT')priceMaterialSurplus();
+                else if(phase==='SALE')checkMaterialSurplusSales();
+                else if(phase==='START'){
+                    state.lastSalesObservation={agri:getDynamicAgriSalesFlow(),tob:getDynamicTobaccoSalesFlow()};
+                    state.ta2Observation=captureTa2Premium();
+                    manageMaterialSales(AGRI);setupExports();
+                    const upkeep=maintainOfficesAtStart();
+                    const boost=refreshBoostsAtStart(getCorp()??latestCorp);
+                    refill=boost.flags;cycleCount++;
+                    if(Date.now()-lastCycleSnapshot>=UPDATE_MS){lastCycleSnapshot=Date.now();
+                        ns.write('/Temp/corp-public-cycle.txt',JSON.stringify({time:lastCycleSnapshot,cycleCount,upkeep,boostSpend:boost.spend,boostRequested:boost.requested,refill}),'w');}
+                }
+            }
             while(Date.now()<nextEconomicUpdate);
-        } catch(e) { log(`Supply cycle wait: ${e?.message??e}`); await ns.sleep(UPDATE_MS); }
+        } catch(e) { stopAllBoostBuys(); log(`Supply cycle wait: ${e?.message??e}`); await ns.sleep(UPDATE_MS); }
     }
 }
