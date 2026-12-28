@@ -1,3 +1,4 @@
+import { publicStageArgs } from '/corp/pilot-profile.js';
 import { round2Route } from '/corp/round2-route.js';
 import { makeSupplyChain, batchInputDemand } from '/corp/corp-supply-chain.js';
 import { workerLease, handoff } from "/corp/lifecycle.js";
@@ -1062,7 +1063,7 @@ export async function main(ns) {
             ns.write(C.SETUP_DONE_FLAG, 'true', 'w');
             const pilot = resolvePath('corp-autopilot', 'corp-autopilot.js');
             if (!ns.ps('home').some(p => p.filename === pilot))
-                queueHandoff(pilot,useIncomeMode() ? ['--income-mode'] : []);
+                queueHandoff(pilot,publicStageArgs(ns.args,useIncomeMode()));
             return;
         }
         if (!c.hasCorporation() && phase !== 0) {

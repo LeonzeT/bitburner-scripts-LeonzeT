@@ -15,8 +15,12 @@ import {
     formatMoney, formatDuration, formatNumber, getErrorInfo, tail, jsonReplacer
 } from './helpers.js'
 const argsSchema = [ // The set of all command line arguments
+    ['corp-growth-pilot', false], // experimental integrated strategy, default off
+    ['corp-q-focused', false], // optional first-income tradeoff
+    ['corp-low-valuation-pilot', false], // optional cash-aware low-valuation adaptation
     ['corp-mode', 'auto'], // auto, self (force self-funding), off (no new corporation)
-    ['corp-hours', 24], // Planning horizon for corporate payback in hours
+    ['corp-hours', 24], // Planning horizon for self-funded corporation net payback (game hours)
+    ['corp-ram-income-drag', -1], // -1 conservative automatic bound; 0-0.75 override measured income loss
     ['next-bn', 0], // If we destroy the current BN, the next BN to start
     ['disable-auto-destroy-bn', false], // Set to true if you do not want to auto destroy this BN when done
     ['install-at-aug-count', 8], // Automatically install when we can afford this many new augmentations (with NF only counting as 1). Note: This number will automatically be increased by 1 for every level of SF11 you have (up to 3)
@@ -100,7 +104,7 @@ export async function main(ns) {
         try { return fn(); } catch { return fallback; }
     };
     let corpPlan = null, corpSaved = 0, corpSample = null, corpIncome = 0, corpRates = [];
-    const corpStages = ['corp-round1','corp-round2-buildout','corp-round2-wait','corp-round3'];
+    const corpStages = ['corp-round1','corp-round2-buildout','corp-round2-wait','corp-round2-promotion','corp-round3'];
     const CORP_LAUNCH_BUFFER = 32; // Additional home RAM headroom when kicking corporation scripts
     const CORP_SETUP_DONE_FLAG = "/corp-setup-done.txt";
     const CORP_SETUP_PHASE_FILE = "/corp-setup-phase.txt";
@@ -892,8 +896,16 @@ export async function main(ns) {
             now,resetInfo.lastAugReset,income,horizon),null);
         const protectedCash = Math.max(8e9, Math.min(20e9, floor));
         const needed = corpRam('corp-round1');
+        const matureNeed=corpRam('corp-autopilot');
+        const homeRam=Math.max(1,safe(()=>ns.getServerMaxRam("home"),1));
+        // Income displacement cannot be inferred exactly from occupied RAM:
+        // leased servers, stocks and idle home slots share the work. Treat
+        // half the projected home share (capped at 50%) as sensitivity only.
+        const dragOverride=Number(options['corp-ram-income-drag']);
+        const ramDrag=dragOverride>=0?Math.min(.75,dragOverride):
+            Math.min(.5,.5*Math.max(needed,matureNeed)/homeRam);
         corpPlan = planFunding(p,{cash:player.money,income:corpIncome,protectedCash,
-            horizon,mode,eligible,host,growth,saved:corpSaved,
+            horizon,mode,eligible,host,growth,saved:corpSaved,ramDrag,
             ram:getFreeHomeRam() >= needed, blocked:!!(reservedPurchase || reservingMoneyForDaedalus)});
         if (!corpPlan.reserve) corpSaved = 0;
         else if (corpPlan.launch || mode === 'self') corpSaved = corpPlan.reserve;
@@ -913,7 +925,7 @@ export async function main(ns) {
             if (!corpPlan?.launch || reservedPurchase || reservingMoneyForDaedalus ||
                 getFreeHomeRam() < corpRam('corp-round1') ||
                 ['corp','corp-setup','corp-autopilot'].some(name => findScriptHelper(name,runningScripts))) return false;
-            return !!launchScriptHelper(ns,'corp-setup',corpPlan.seed ? [] : ['--self-fund','--auto-funded']);
+            return !!launchScriptHelper(ns,'corp-setup',[...(corpPlan.seed ? [] : ['--self-fund','--auto-funded']),...corpPilotLaunchArgs()]);
         }
 
         if (['corp','corp-setup','corp-autopilot'].some(name=>findScriptHelper(name,runningScripts))) return false;
@@ -925,8 +937,11 @@ export async function main(ns) {
         }
         // Always route from actual game state. A stale completion flag must not
         // send a newly founded private corporation directly to mature autopilot.
-        return !!launchScriptHelper(ns,'corp-setup',options['no-tail-windows']?['--no-tail']:[]);
+        return !!launchScriptHelper(ns,'corp-setup',[...(options['no-tail-windows']?['--no-tail']:[]),...corpPilotLaunchArgs()]);
 
+    }
+    function corpPilotLaunchArgs(){
+        return ['corp-growth-pilot','corp-q-focused','corp-low-valuation-pilot'].filter(key=>options[key]).map(key=>'--'+key);
     }
     /** Helper to kill a running script instance by name
      * @param {NS} ns

@@ -184,10 +184,9 @@ export function stepMaterialPrice(state, material, baseMarkup, utilization, cycl
 export async function main(ns) {
     let nextHandoff = null;
     const queueHandoff = (target,args) => {nextHandoff={target,args};};
-    const opts = parseOptions(ns, [...R2W.argsSchema,["round2-min-offer",0],["round2-cash-promotion",false]], R2W.ARG_ALIASES);
+    const opts = parseOptions(ns, [...R2W.argsSchema,["round2-min-offer",0]], R2W.ARG_ALIASES);
     const parsedMinimum=Number(opts["round2-min-offer"]);
     const hardRound2Minimum=Number.isFinite(parsedMinimum)&&parsedMinimum>0?parsedMinimum:0;
-    const cashPromotion=Boolean(opts["round2-cash-promotion"]);
     ns.disableLog('ALL');
     ns.clearLog();
     ns.ui.openTail();
@@ -750,19 +749,8 @@ export async function main(ns) {
         function useBn3HighBudgetRound2() {
             let funds=0;
             try { funds=Number(c.getCorporation().funds??0); } catch {}
-            let route=String(readSetupRoute()?.bn3Round2??'').toLowerCase();
-            // One-way graduation after the classic corporation accumulates
-            // enough cash; the optional test never reduces offer targets.
-            const mayPromote=cashPromotion&&policy.divisions>=15;
-            if(mayPromote&&route==='classic'&&phase>=4&&funds>=400e9&&c.getInvestmentOffer().round===2){
-                bn3HighBudgetRound2Locked=true;
-                bn3HighBudgetRound2StartFunds=funds;
-                writeSetupRoute('high',funds);
-                route='high';
-                log(ns,`INFO: Classic R2 cash promotion authorized at ${formatMoney(funds)} (no target reduction).`,true);
-            }
-            const effective=mayPromote&&route==='high'?{...policy,expanded:true}:policy;
-            return round2Route(effective,funds,C.ROUND2_BN3_HIGH_BUDGET_FUNDS_TRIGGER,route)==='high';
+            const route=String(readSetupRoute()?.bn3Round2??'').toLowerCase();
+            return round2Route(policy,funds,C.ROUND2_BN3_HIGH_BUDGET_FUNDS_TRIGGER,route)==='high';
         }
         function useBn3LeanTobRound2() {
             return false;
@@ -809,7 +797,7 @@ export async function main(ns) {
                 }
             }
             const route=String(readSetupRoute()?.bn3Round2??'').toLowerCase();
-            const selected=round2Route(cashPromotion&&policy.divisions>=15&&route==="high"?{...policy,expanded:true}:policy,funds,C.ROUND2_BN3_HIGH_BUDGET_FUNDS_TRIGGER,route);
+            const selected=round2Route(policy,funds,C.ROUND2_BN3_HIGH_BUDGET_FUNDS_TRIGGER,route);
             if(selected!=='high'){
                 if(route!=='classic')writeSetupRoute('classic',funds);
                 return false;

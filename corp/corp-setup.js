@@ -1,3 +1,5 @@
+import { withGrowthPilot, publicStageArgs } from '/corp/pilot-profile.js';
+import { readProfile } from '/corp/economics.js';
 import { round2ShellReady } from '/corp/round2-route.js';
 import { handoff, workerLease, otherStage } from "/corp/lifecycle.js";
 import { setupComplete as isComplete } from "/corp/setup-state.js";
@@ -112,7 +114,10 @@ export async function main(ns) {
     // Resolve script paths once — all routing decisions use these.
     const ROUND1_SCRIPT = getRound1Script(ns);
     const ROUND2_BUILDOUT_SCRIPT = getRound2BuildoutScript(ns);
-    const ROUND2_WAIT_SCRIPT = getRound2WaitScript(ns);
+    const setupProfile=ns.args.includes('--corp-growth-pilot')||ns.args.includes('--round2-cash-promotion')?readProfile(ns):null;
+    const usePromotion=setupProfile&&Number(setupProfile.divisions)>=15&&
+        (ns.args.includes('--round2-cash-promotion')||(ns.args.includes('--corp-low-valuation-pilot')&&setupProfile.value<.75));
+    const ROUND2_WAIT_SCRIPT = usePromotion?resolvePath(ns,'corp-round2-promotion','corp-round2-promotion.js'):getRound2WaitScript(ns);
     const ROUND3_SCRIPT = getRound3Script(ns);
     const AUTOPILOT_SCRIPT = getAutopilotScript(ns);
 
@@ -381,5 +386,9 @@ export async function main(ns) {
         reportLauncherFatal('main', error);
         throw error;
     }
-    if(nextTarget) handoff(ns,nextTarget,ns.args);
+    if(nextTarget){
+        const args=ns.args.includes('--corp-growth-pilot')||ns.args.includes('--corp-q-focused')
+            ?withGrowthPilot(ns.args,readProfile(ns)):ns.args;
+        handoff(ns,nextTarget,normalizeScriptPath(nextTarget)===normalizeScriptPath(AUTOPILOT_SCRIPT)?publicStageArgs(args):args);
+    }
 }

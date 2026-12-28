@@ -1,0 +1,52 @@
+import assert from 'node:assert/strict';
+import {profile,funding,payout,price} from '../corp/economics.js';
+import {buildFundingForecast} from '../corp/funding-forecast.js';
+const hours=x=>x*3600;
+const base={cash:200e9,protectedCash:20e9,income:100e6,horizon:hours(72),ramDrag:.25};
+assert.equal(funding(profile(3),{cash:0,horizon:1}).launch,true);
+assert.equal(funding(profile(3),{cash:0,horizon:1}).reserve,0);
+assert.equal(funding(profile(3),{cash:0,mode:'self'}).launch,false);
+assert.equal(funding(profile(3),{cash:price+8e9,protectedCash:8e9,mode:'self'}).launch,true);
+assert.equal(funding(profile(1),{...base,cash:price+19e9,mode:'self'}).launch,false);
+assert.equal(funding(profile(8),{...base,mode:'self'}).launch,false);
+assert.equal(funding(profile(1,{CorporationSoftcap:.14}),base).launch,false);
+assert.equal(funding(profile(1),{...base,ram:false}).launch,false);
+assert.equal(funding(profile(1),{...base,blocked:true}).launch,false);
+assert.equal(funding(profile(3),{...base,mode:'off'}).launch,false);
+const no=funding(profile(1),{...base,horizon:hours(24)});
+assert.equal(no.launch,false);assert.equal(no.reserve,0);
+const yes=funding(profile(1),base);
+assert.equal(yes.launch,true);
+assert.ok(yes.eta>=hours(42));assert.equal(yes.forecast.ownership,.3);
+assert.equal(funding(profile(5),{...base,horizon:hours(48)}).launch,false);
+assert.equal(funding(profile(6),{...base,horizon:hours(72)}).launch,false);
+assert.equal(funding(profile(13),{...base,horizon:hours(120)}).launch,false);
+const p=profile(1);
+const seed=buildFundingForecast(p,{seed:true}),self=buildFundingForecast(p,{seed:false});
+assert.equal(seed.ownership,.2);assert.equal(self.ownership,.3);
+assert.equal(seed.distribution(hours(34)),0);assert.equal(seed.distribution(hours(42)),0); // slow trajectory still private.
+assert.ok(seed.range(hours(40)).high>0);
+assert.ok(self.distribution(hours(48))>seed.distribution(hours(48)));
+assert.ok(buildFundingForecast(profile(1,{CorporationSoftcap:.8})).distribution(hours(72))<self.distribution(hours(72)));
+assert.ok(buildFundingForecast(profile(1,{CorporationValuation:.5})).distribution(hours(72))<self.distribution(hours(72)));
+const v1=self.distribution(hours(100)),v2=self.distribution(hours(101)),v3=self.distribution(hours(102));
+assert.ok(Math.abs((v2-v1)-(v3-v2))<Math.max(1,(v2-v1)*1e-9)); // no exponential tail.
+for(const e of [.25,.5,.85,.9,1])assert.equal(payout(100e9,.25,.2,e),(100e9*10*.25*.2)**e/10);
+assert.equal(payout(0,.2,.3,0),0);assert.equal(payout(100e9,0,.3,0),0);
+const slow=funding(profile(1),{...base,cash:8e9,protectedCash:8e9,income:1.2e6,horizon:hours(48)});
+assert.equal(slow.reserve,0);assert.equal(slow.launch,false);
+const host={cost:50e9,gain:100e6,raw:200e6,gb:1024};
+const budget={...base,cash:180e9,host,horizon:hours(24)};
+assert.equal(funding(profile(1),budget).launch,false);
+const a=funding(profile(1),{...base,ramDrag:0}),b=funding(profile(1),{...base,ramDrag:.5});
+assert.ok(a.forecast.netAdvantage>=b.forecast.netAdvantage);
+assert.ok((a.eta??Infinity)<=(b.eta??Infinity));
+for(let n=1;n<=15;n++)for(const h of [24,48,72,120])for(const income of [0,1.2e6,100e6,2.3e12])for(const drag of [0,.25,.5]) {
+ const x=funding(profile(n),{cash:200e9,protectedCash:20e9,income,horizon:hours(h),ramDrag:drag});
+ assert.ok(Number.isFinite(x.reserve)&&x.reserve>=0);
+ if(x.eta!==null&&x.eta!==undefined)assert.ok(Number.isFinite(x.eta)&&x.eta<=hours(h));
+ if(n===3)assert.equal(x.launch,true);
+ if(n===8)assert.equal(x.launch,false);
+ if(x.launch&&n!==3)assert.ok(x.forecast.projectedPayoutRange.low>0);
+}
+console.log('Native forecast guard, source ownership, tax exponent, horizon, hosts, bounded tail, and cross-BN sensitivity passed');

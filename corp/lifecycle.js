@@ -1,7 +1,7 @@
 // Corporation controller lifecycle. Lock files are advisory: a reload may
 // restore a running script with exactly the PID recorded in an old file.
 export const norm = name => String(name || '').replace(/^\/+/, '');
-const isStage=path=>/^corp\/corp-(round(?:1|2-buildout|2-wait|3)|autopilot)\.js$/.test(norm(path));
+const isStage=path=>/^corp\/corp-(round(?:1|2-buildout|2-wait|2-promotion|3)|autopilot)\.js$/.test(norm(path));
 export const otherStage=(ns)=>ns.ps(ns.getHostname()).some(p=>p.pid!==ns.pid&&isStage(p.filename)&&norm(p.filename)!==norm(ns.getScriptName()));
 export function workerLease(ns, file) {
     const host = ns.getHostname(), path = norm(ns.getScriptName());

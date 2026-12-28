@@ -7,7 +7,7 @@ import {trend, opportunity, profile, funding, debt, target, cycleValue, multiple
 // Freeze cash during each 10-cycle offer window (profit reinvested).
 export function simulate(node, adaptive, growth = 1, level = 1) {
     const p = profile(node,{},level);
-    const plan = funding(p,{cash:180e9, protectedCash:20e9, income:50e6});
+    const plan = funding(p,{cash:180e9, protectedCash:20e9, income:50e6,mode:node===3?"auto":"self"});
     const result = {node, policy:adaptive?'adaptive':'legacy manual', status:'skip',
         offers:[], debt:[], ownership:0, dividends:0, netCash:0};
     if (!p.value || adaptive && !plan.launch) return result;
@@ -103,8 +103,8 @@ assert.equal(host.gb,1024);
 assert.equal(opportunity(market,fleet,400000,0,1e9,86400),null);
 assert.equal(opportunity(market,{...fleet,costs:{}},101,0,1e9,86400),null);
 const budget = {cash:158e9, protectedCash:8e9, income:59348526, host};
-const both = funding(profile(2),{...budget,cash:159e9});
-assert.ok(both.launch && both.eta < 86400);
+const both = funding(profile(2),{...budget,cash:159e9,horizon:72*3600});
+assert.ok(both.launch && both.eta < 72*3600);
 assert.equal(funding(profile(2),{...budget,horizon:3600}).eta,null);
 for (const income of [1.2e6,59348526,2.3e12]) {
     const f=funding(profile(2),{...budget,income,cash:8e9,host:null});
@@ -117,7 +117,7 @@ for (const end of [1.2e6,2.3e12]) {
         const rate=1.2e6*(end/1.2e6)**(t/10800);
         rates.push(rate);
         cash+=rate*30;
-        const f=funding(profile(2),{cash,protectedCash:8e9,...trend(rates)});
+        const f=funding(profile(2),{cash,protectedCash:8e9,horizon:72*3600,...trend(rates)});
         if(f.reserve) firstSave ??= t;
         if(f.launch) firstLaunch ??= t;
     }
@@ -125,5 +125,5 @@ for (const end of [1.2e6,2.3e12]) {
     console.log({end,firstSave,firstLaunch});
 }
 assert.equal(funding(profile(2),budget).launch,false);
-assert.ok(funding(profile(2),budget).eta<20000);
+assert.equal(funding(profile(2),budget).eta,null);
 console.log('BN2',funding(profile(2),budget).eta,both.eta);

@@ -1,0 +1,16 @@
+import assert from 'node:assert/strict';
+import {withGrowthPilot,publicStageArgs} from '../corp/pilot-profile.js';
+const ordinary=['--no-tail','--self-fund'];
+assert.deepEqual(withGrowthPilot(ordinary,{value:1,divisions:20}),ordinary);
+const a=withGrowthPilot([...ordinary,'--corp-growth-pilot','--corp-q-focused'],{value:1,divisions:20});
+assert.equal(a[a.indexOf('--round1-min-offer')+1],435e9);
+assert.equal(a[a.indexOf('--r3-insight-budget-pct')+1],3);
+assert.deepEqual(publicStageArgs(a),['--no-tail','--late-scale','--early-scale','--capital-surge-mode',7,'--payout-timing-mode',1]);
+assert.deepEqual(withGrowthPilot(a,{value:1,divisions:20}),a);
+const b=withGrowthPilot(['--corp-growth-pilot','--corp-low-valuation-pilot','--round2-min-offer',5e12],{value:.5,divisions:16});
+assert.equal(b[b.indexOf('--round2-min-offer')+1],5e12);
+assert.equal(b[b.indexOf('--round1-preferred-offer')+1],240e9);
+assert.ok(b.includes('--round2-cash-promotion'));
+assert.ok(!withGrowthPilot(['--corp-growth-pilot','--corp-low-valuation-pilot'],{value:.001,divisions:8}).includes('--round2-cash-promotion'));
+assert.deepEqual(publicStageArgs(['--self-fund','--r3-capital-reserve-pct',35],true),['--income-mode']);
+console.log('10 optional combined launch, public filtering, preservation tests passed');

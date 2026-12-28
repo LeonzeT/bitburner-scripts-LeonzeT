@@ -1,3 +1,4 @@
+import { publicStageArgs } from '/corp/pilot-profile.js';
 import { eligibleHighBudget } from '/corp/round2-route.js';
 import { planAgriSupply, boundedSellOrder, agriProductionPotential, awaitSupplyWindow } from "./round1-supply.js";
 import { workerLease, handoff } from "/corp/lifecycle.js";
@@ -933,7 +934,7 @@ export async function main(ns) {
         ns.write(C.SETUP_DONE_FLAG, 'true', 'w');
         const pilot = resolvePath('corp-autopilot', 'corp-autopilot.js');
         if (!ns.ps('home').some(p => p.filename === pilot))
-            handoff(ns,pilot,useIncomeMode() ? ['--income-mode'] : []);
+            handoff(ns,pilot,publicStageArgs(ns.args,useIncomeMode()));
         return;
     }
     if (!c.hasCorporation() && phase !== 0) {
