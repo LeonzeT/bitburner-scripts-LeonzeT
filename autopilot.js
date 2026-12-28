@@ -1,3 +1,4 @@
+import { HANDOFF_RAM_FILE, readHandoffScratch } from "./gangs/handoff-ram.js";
 import { stageRamNeed, phaseWorker, reserveGap, corpRamFile } from "./corp/ram-policy.js";
 import { countdownWindow, fitsCountdown, planCountdownRaid } from "./Infil/countdown-policy.js";
 import { NMI, PRIORITY_AUGS, AUG_RESERVE, managedMode, chooseAugGoal, extraAugTargets, chooseRaid, isManagedFactionWorker, inactiveBladeburner, safeBackgroundWork, readAugReserve, selectFactionWorkType, extendNmiPriority } from "./Infil/reputation-policy.js";
@@ -15,6 +16,8 @@ import {
     formatMoney, formatDuration, formatNumber, getErrorInfo, tail, jsonReplacer
 } from './helpers.js'
 const argsSchema = [ // The set of all command line arguments
+    ['gang-handoff-early-ram', false], // compare immediate affordable permanent RAM upgrade vs as-needed
+    ['gang-handoff-pilot', false], // opt-in low-RAM native gang eligibility/launch and bounded RAM handoff
     ['idle-crime-pilot', false], // opt-in player activity fallback when faction worker cannot fit early on
     ['benchmark-skip-go', false], // isolate other native subsystems while Go benchmark is not calibrated
     ['headless-pilot', false], // omit UI-only HUD and dashboard for native-engine benchmarks
@@ -959,6 +962,105 @@ export async function main(ns) {
         log(ns, `INFO: Skipping request to kill script ${baseScriptName}, no running instance was found...`, false, 'warning');
         return false;
     }
+    // Low-RAM startup may otherwise earn an invitation while no faction worker
+    // can accept it. Keep the opt-in handoff atomic and do not replace player work.
+    let nextGangHandoff = 0, lastSoftStockReserve = null, lastStockPortfolioValue = 0;
+    async function maybeGangHandoff(ns, player, runningScripts, corpGap) {
+        if (!options['gang-handoff-pilot'] || Date.now() < nextGangHandoff ||
+                !(2 in unlockedSFs) || !(4 in unlockedSFs) || options['disable-rush-gangs'] ||
+                !(options['disable-casino'] || ranCasino) || seedActive ||
+                managedMode(options['infiltration-mode']) || reservedPurchase || reservingMoneyForDaedalus ||
+                prioritizeHackForDaedalus || prioritizeHackForWd || playerInBladeburner ||
+                homeRam >= 64 || corpGap > 0 || getTimeInAug() < 60000) return false;
+        const factionWorker = findScriptHelper('work-for-factions', runningScripts);
+        const existingManager=findScriptHelper('gangs',runningScripts);
+        if(existingManager&&!options['gang-handoff-early-ram'])return false;
+        nextGangHandoff=Date.now()+10000;
+        let status={time:Date.now(),state:'checking',free:getFreeHomeRam(),homeRam};
+        const note=(state,extra={})=>ns.write('/Temp/gang-handoff-status.txt',JSON.stringify({...status,state,...extra}),'w');
+        note('checking');
+        // Native gate: BN2 does not require -54k karma; SF2 outside it does.
+        // Prefer the same combat factions as our gang controller, then hacking.
+        // Do not join city rivals or factions the user chose to skip.
+        const allowed=['Speakers for the Dead','The Dark Army','The Syndicate','Tetrads','Slum Snakes','The Black Hand']
+            .filter(f=>!options['skip-factions'].includes(f));
+        try {
+            let inGang=playerInGang;
+            if (!inGang) {
+                const checkRam=helperRam(ns,'gang.inGang','heart.break');
+                if (getFreeHomeRam()<checkRam) {note('access-helper-ram',{need:checkRam});return false;}
+                const access=await getNsDataThroughFile(ns,
+                    '[ns.gang.inGang(),ns.heart.break()]','/Temp/gang-handoff-access.txt',[],false,1);
+                inGang=!!access?.[0];
+                if (!inGang) {
+                    if(existingManager)return false;
+                    if (resetInfo.currentNode!==2 && !(access?.[1] <= -54000)) {note('karma',{karma:access?.[1]});return false;}
+                    let faction=allowed.find(f=>player.factions.includes(f)),invites=[];
+                    // Existing faction worker owns joining invitations; its already
+                    // joined gang faction can still be used to create the gang.
+                    if(!faction) {
+                        if(factionWorker){note('faction-worker-owns-invites');return false;}
+                        const inviteRam=helperRam(ns,'singularity.checkFactionInvitations');
+                        if(getFreeHomeRam()<inviteRam){note('invite-helper-ram',{need:inviteRam,free:getFreeHomeRam()});return false;}
+                        invites=await getNsDataThroughFile(ns,'ns.singularity.checkFactionInvitations()','/Temp/gang-handoff-invites.txt',[],false,1);
+                        faction=allowed.find(f=>invites?.includes(f));
+                    }
+                    if(!faction){note('waiting-invite',{invites});return false;}
+                    if(!player.factions.includes(faction)){
+                        if(getFreeHomeRam()<helperRam(ns,'singularity.joinFaction')){note('join-helper-ram',{faction,free:getFreeHomeRam()});return false;}
+                        const joined=await getNsDataThroughFile(ns,'ns.singularity.joinFaction(ns.args[0])','/Temp/gang-handoff-join.txt',[faction],false,1);
+                        if(!joined){note('join-refused',{faction});return false;}
+                        log(ns,'INFO: Gang handoff accepted '+faction+' invitation.');
+                    }
+                    if(getFreeHomeRam()<helperRam(ns,'gang.createGang')){note('create-helper-ram',{faction,free:getFreeHomeRam()});return false;}
+                    const created=await getNsDataThroughFile(ns,'ns.gang.createGang(ns.args[0])','/Temp/gang-handoff-create.txt',[faction],false,1);
+                    if(!created){note('create-refused',{faction});return false;}
+                    inGang=true;
+                    log(ns,'INFO: Gang handoff created '+faction+'.');
+                }
+                playerInGang=inGang;
+            }
+            // The small manager uses ram-dodged helpers. Admit it only alongside
+            // their required scratch RAM, or buy the next permanent home upgrade
+            // without consuming over half of liquid cash or the protected reserve.
+            const managerRam=getScriptRamSafe('gangs');
+            if(!(managerRam>0))return false;
+            const scratch=Math.max(helperRam(ns,'gang.getAllGangInformation'),helperRam(ns,'gang.getMemberInformation'),
+                helperRam(ns,'gang.canRecruitMember','gang.recruitMember'),
+                helperRam(ns,'singularity.getOwnedAugmentations'),helperRam(ns,'singularity.getAugmentationsFromFaction'),
+                helperRam(ns,'singularity.getAugmentationRepReq'));
+            if(getFreeHomeRam()<managerRam+scratch+2||options['gang-handoff-early-ram']){
+                const ram=helperRam(ns,'singularity.getUpgradeHomeRamCost','singularity.upgradeHomeRam','getServerMoneyAvailable','getServerMaxRam');
+                if (getFreeHomeRam()>=ram) {
+                    const globalReserve=Number(ns.read('reserve.txt')||0);
+                    // Only release the ordinary, autopilot-generated stock reserve if
+                    // there is no trader or invested stock capital. Never override an
+                    // explicit changed reserve, an augmentation reserve, or a corp floor.
+                    const idleStockReserve=lastSoftStockReserve!==null&&globalReserve===lastSoftStockReserve&&
+                        lastStockPortfolioValue<=0&&!findScriptHelper('stockmaster',runningScripts);
+                    const reserve=Math.max(1e6,idleStockReserve?0:globalReserve,readAugReserve(ns)||0);
+                    const result=await getNsDataThroughFile(ns,
+                        '(()=>{const money=ns.getServerMoneyAvailable("home"),cost=ns.singularity.getUpgradeHomeRamCost();return {cost,upgraded:ns.getServerMaxRam("home")<64&&Number.isFinite(cost)&&cost>0&&cost<=Math.min(money/2,money-Number(ns.args[0]))&&ns.singularity.upgradeHomeRam()};})()',
+                        '/Temp/gang-handoff-ram.txt',[reserve],false,1);
+                    note(result?.upgraded?'ram-upgraded':'ram-budget',{cost:result?.cost,globalReserve,reserve,idleStockReserve,managerRam,scratch,free:getFreeHomeRam()});
+                    if(result?.upgraded) {
+                        homeRam=ns.getServerMaxRam('home');
+                        log(ns,'INFO: Gang handoff purchased '+homeRam+' GB home RAM for '+formatMoney(result.cost)+'.');
+                    }
+                }else note('upgrade-helper-ram',{need:ram,free:getFreeHomeRam(),managerRam,scratch});
+            }
+            if(!existingManager&&getFreeHomeRam()>=managerRam+scratch+2){
+                const pid=launchScriptHelper(ns,resolveScript('gangs'));if(pid){note('manager-launched',{pid,homeRam,managerRam,scratch});return true;}
+            }
+            // If created but not enough RAM, preserve existing actions; later
+            // scheduler passes can retry or the usual managers can take over.
+            return false;
+        } catch(err) {
+            note('exception',{error:String(err).split('\n')[0]});
+            log_once(ns,'INFO: Gang handoff deferred: '+String(err).split('\n')[0]);
+            return false;
+        }
+    }
     /** Logic to ensure scripts are running to progress the BN
      * @param {NS} ns
      * @param {Player} player */
@@ -991,8 +1093,16 @@ export async function main(ns) {
             required:Number.isFinite(corpRequired)?corpRequired:null,active:corpActiveRam,free:getFreeHomeRam()}),'w');
         const corpReserve=Math.min(homeRam,corpActiveRam+corpGap);
         const effectiveHomeRam=Math.max(0,homeRam-corpReserve);
+        const protectHandoff=options['gang-handoff-pilot']&&homeRam>=32&&homeRam<=128&&
+            (2 in unlockedSFs)&&(4 in unlockedSFs)&&(options['disable-casino']||ranCasino)&&
+            !seedActive&&!managedMode(options['infiltration-mode'])&&corpGap===0;
+        const controllerScratch=protectHandoff?(homeRam<64?8:20):0;
+        if(protectHandoff)ns.write(HANDOFF_RAM_FILE,JSON.stringify({time:Date.now(),floor:controllerScratch}),'w');
+        else if(options['gang-handoff-pilot'])ns.write(HANDOFF_RAM_FILE,'','w');
+
         openCorpScriptTails(runningScripts);
         if (manageCorporationScripts(runningScripts)) return;
+        if(await maybeGangHandoff(ns,player,runningScripts,corpGap))return;
         // Buy darkweb programs BEFORE stockmaster launches so crack programs get bought
         // with casino money. Crack programs unlock servers → more RAM → faster everything.
         // Ordered by priority: crack tools first (unlock servers), then utility programs.
@@ -1060,13 +1170,21 @@ export async function main(ns) {
         const hwgwScript = resolveScript('hwgw-manager');
         const hwgwChild = Math.max(getScriptRamSafe('hwgw-prep'), getScriptRamSafe('hwgw-batcher'));
         const hasController = !!findScript(hwgwScript);
+        // BN2 has an early, reachable gang unlock. Do not let the optional
+        // batch controller's worker (and its scratch RAM) crowd out that
+        // one-time handoff on a 32 GB home. Regular daemon hacking stays active.
+        const gangBootPriority=options['gang-handoff-pilot']&&resetInfo.currentNode===2&&
+            homeRam<64&&!findScript(resolveScript('gangs'))&&!options['disable-rush-gangs']&&
+            (2 in unlockedSFs)&&(4 in unlockedSFs)&&(options['disable-casino']||ranCasino)&&
+            !managedMode(options['infiltration-mode'])&&!reservedPurchase&&!reservingMoneyForDaedalus;
+
         let hwgwReserve = hasController && !findScript(resolveScript('hwgw-prep')) &&
             !findScript(resolveScript('hwgw-batcher')) ? hwgwChild : 0;
-        if (!hasController && findScript(resolveScript('daemon')) && xpCyclePhase !== 'grinding' &&
+        if (!gangBootPriority && !hasController && findScript(resolveScript('daemon')) && xpCyclePhase !== 'grinding' &&
             !findScript(resolveScript('xp-grind')) && ns.fileExists(hwgwScript, 'home') &&
             ((bitNodeMults.ScriptHackMoney ?? 1) * (bitNodeMults.ScriptHackMoneyGain ?? 1) > 0 || trading)) {
-            const required = corpGap + getScriptRamSafe('hwgw-manager') + hwgwChild + (trading ? stockRam(ns) : 0)
-                + (preparingNmi?factionBudget()+priorityScratch:(working ? factionRam(ns) : 0));
+            const required = getScriptRamSafe('hwgw-manager') + hwgwChild + Math.max(controllerScratch,
+                corpGap+(trading ? stockRam(ns) : 0)+(preparingNmi?factionBudget()+priorityScratch:(working ? factionRam(ns) : 0)));
             const free = getFreeHomeRam();
             if (free >= required && hwgwChild > 0 && getAllRootedHosts_autopilot(ns).some(h =>
                 h !== 'home' && !h.startsWith('hacknet') && ns.getServerMaxRam(h) >= 8)) {
@@ -1078,13 +1196,13 @@ export async function main(ns) {
         // A new launch is missing from this pass's process snapshot. Track successes locally.
         const launchOptional = (ns, name, args = [], convert = true) => {
             const file = convert ? resolveScript(name) : name;
-            const scratch = corpGap + hwgwReserve + factionBudget() + (trading ? stockRam(ns) : 0) + priorityScratch;
+            const scratch = Math.max(controllerScratch,corpGap + hwgwReserve + factionBudget() + (trading ? stockRam(ns) : 0) + priorityScratch);
             if (!fitsHome(getFreeHomeRam(), ns.getScriptRam(file, 'home'), scratch)) return 0;
             return launchScriptHelper(ns, name, args, convert);
         };
         if (!seedActive && !trading && !disableStockmasterForDaedalus && effectiveHomeRam >= 32
                 && (stockFirst || effectiveHomeRam >= 64 || findScript(resolveScript('daemon')))
-                && fitsHome(getFreeHomeRam(), getScriptRamSafe('stockmaster'), corpGap + hwgwReserve + factionBudget() + stockRam(ns) + priorityScratch))
+                && fitsHome(getFreeHomeRam(), getScriptRamSafe('stockmaster'), Math.max(controllerScratch,corpGap + hwgwReserve + factionBudget() + stockRam(ns) + priorityScratch)))
             trading = !!launchScriptHelper(ns, resolveScript('stockmaster'), [
                 // When hack earns $0 (ScriptHackMoneyGain=0), keep nearly everything invested.
                 // fracH/fracB of 0.001 means 99.9% invested — cash is useless in these BNs.
@@ -1299,8 +1417,12 @@ export async function main(ns) {
         // Use: run autopilot.js --skip-factions Aevum Sector-12 (etc.)
         // These are added to work-for-factions.js --skip, which prevents joining on invite
         // AND prevents working for them even if already joined.
+        // During early gang growth, alternate faction providers can be much
+        // quicker than the immature gang. Preserve those normal work options.
+        if(options['gang-handoff-pilot']||managedMode(options['infiltration-mode']))
+            workForFactionsArgs.push('--disable-treating-gang-as-sole-provider-of-its-augs');
         if (managedMode(options['infiltration-mode'])) {
-            workForFactionsArgs.push('--infiltration-managed','--disable-treating-gang-as-sole-provider-of-its-augs');
+            workForFactionsArgs.push('--infiltration-managed');
             if (!installedAugmentations.includes(NMI) && !player.factions.includes('Tian Di Hui') &&
                 !options['skip-factions'].includes('Tian Di Hui')) workForFactionsArgs.push('--first','Tian_Di_Hui');
         }
@@ -1321,8 +1443,10 @@ export async function main(ns) {
             rushGang = !options['disable-rush-gangs'] && !playerInGang;
             // Detect if a resolveScript('work-for-factions') instance is running with args that don't match our goal. We aren't too picky,
             // (so the player can run with custom args), but should have --crime-focus if (and only if) we're still working towards a gang.
-            const wrongWork = findScript(resolveScript('work-for-factions'), s => managedMode(options['infiltration-mode']) &&
-                !s.args.includes('--infiltration-managed') && s.args.every(a=>['--fast-crimes-only','--no-tail-windows','--no-bladeburner-check'].includes(a))) ||
+            const wrongWork = findScript(resolveScript('work-for-factions'), s => (options['gang-handoff-pilot']&&
+                !s.args.includes('--disable-treating-gang-as-sole-provider-of-its-augs'))||
+                (managedMode(options['infiltration-mode']) &&
+                !s.args.includes('--infiltration-managed') && s.args.every(a=>['--fast-crimes-only','--no-tail-windows','--no-bladeburner-check'].includes(a)))) ||
                 findScript(resolveScript('work-for-factions'), !rushGang ? s => s.args.includes("--crime-focus") :
                 s => !rushGangsArgs.every(a => s.args.includes(a))); // Require all rushGangsArgs if we're not in a gang yet.
             // If running with the wrong args, kill it so we can start it with the desired args
@@ -1344,10 +1468,14 @@ export async function main(ns) {
         // Gang-unlock crime is a higher-priority ordinary workflow.
         if(rushGang&&backgroundRecord(ns)?.owner===ns.pid&&!backgroundRecord(ns)?.worker)
             ns.write(BACKGROUND,"","w");
-        if (!seedActive && !nmiCampaignActive(ns) && (4 in unlockedSFs) &&
+        // BN2's first gang needs only the faction invitation, not -54k
+        // karma. During the opt-in Mug bootstrap, leave that one-time job to
+        // the low-RAM fallback; normal faction work resumes after gang launch.
+        const letMugBootstrap=gangBootPriority&&options['idle-crime-pilot'];
+        if (!letMugBootstrap && !seedActive && !nmiCampaignActive(ns) && (4 in unlockedSFs) &&
                 !backgroundHolding(ns,resetInfo.lastAugReset) && !findScript(resolveScript('work-for-factions')) && Date.now() - daemonStartTime > 30000
                 && fitsHome(getFreeHomeRam(), getScriptRamSafe('work-for-factions'),
-                    corpGap + hwgwReserve + factionRam(ns) + (trading ? stockRam(ns) : 0) + priorityScratch)) {
+                    Math.max(controllerScratch,corpGap + hwgwReserve + factionRam(ns) + (trading ? stockRam(ns) : 0) + priorityScratch))) {
             // If we're trying to rush gangs, run in such a way that we will spend most of our time doing crime, reducing Karma (also okay early income)
             // NOTE: Default work-for-factions behaviour is to spend hashes on coding contracts, which suits us fine
             working = !!launchScriptHelper(ns, resolveScript('work-for-factions'), rushGang ? rushGangsArgs : workForFactionsArgs);
@@ -2383,6 +2511,8 @@ export async function main(ns) {
             return setStatus(ns, `No singularity access, so you're on your own. You should manually work for factions and install augmentations!`);
         // If we previously attempted to reserve money for an augmentation purchase order, do a fresh facman run to ensure it's still available
         if (reservedPurchase && installCountdown <= Date.now()) {
+            const floor=readHandoffScratch(ns);
+            if(floor&&getFreeHomeRam()<getScriptRamSafe('faction-manager')+floor)return;
             log(ns, "INFO: Manually running faction-manager.js to ensure previously reserved purchase is still obtainable.");
             ns.write(factionManagerOutputFile, "", "w"); // Reset the output file to ensure it isn't stale
             const pid = launchScriptHelper(ns, 'faction-manager.js');
@@ -2596,6 +2726,7 @@ export async function main(ns) {
      * @param {NS} ns
      * @param {Player} player */
     function manageReservedMoney(ns, player, stocksValue) {
+        lastSoftStockReserve=null;lastStockPortfolioValue=stocksValue;
         if (reservedPurchase) return; // Do not mess with money reserved for installing augmentations
         const currentReserve = Number(ns.read("reserve.txt") || 0);
         if (reservingMoneyForDaedalus) // Reserve 100b to get the daedalus invite
@@ -2610,8 +2741,10 @@ export async function main(ns) {
         const minStockPercent = Math.max(0, 0.8 - 0.1 * getTimeInBitnode() / 3.6E6); // Reduce by 10% per hour in the BN
         const reserveCap = 1E12; // As we start start to earn crazy money, we will hit the stock market cap, so cap the maximum reserve
         // Dynamically update reserved cash based on how much money is already converted to stocks.
-        const reserve = Math.max(readAugReserve(ns), corporationBudget(player, stocksValue,
-            Math.min(reserveCap, Math.max(0, player.money * minStockPercent, minStockValue - stocksValue))));
+        const stockOnly = Math.min(reserveCap, Math.max(0, player.money * minStockPercent, minStockValue - stocksValue));
+        const reserve = Math.max(readAugReserve(ns), corporationBudget(player, stocksValue,stockOnly));
+        if(reserve===stockOnly && !readAugReserve(ns) && !safe(()=>ns.corporation.hasCorporation(),false))
+            lastSoftStockReserve=reserve;
         return currentReserve == reserve ? true : ns.write("reserve.txt", reserve, "w"); // Reserve for stocks
         // NOTE: After several iterations, I decided that the above is actually best to keep in all scenarios:
         // - Casino.js ignores the reserve, so the above takes care of ensuring our casino seed money isn't spent

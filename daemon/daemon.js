@@ -1,3 +1,4 @@
+import { readHandoffScratch } from "../gangs/handoff-ram.js";
 import { readCorpRamGap } from "../corp/ram-policy.js";
 import { readLease, sensitiveScript } from '../Infil/ui-lease.js';
 import { position } from '../hacking/hwgw-plan.js';
@@ -41,6 +42,13 @@ function resolveScript(key) {
     if (typeof key !== 'string') return key; // guard against undefined/null
     return _scriptPaths[key] ?? (key.endsWith('.js') ? key : key + '.js');
 }
+
+// Netscript paths can have a leading slash. Compare canonical paths rather
+// than accidentally launching an explicitly disabled worker.
+export const scriptDisabled = (names, name) => {
+    const canonical = p => String(p).replace(/^\/+/, '');
+    return names.some(p => canonical(p) === canonical(name));
+};
 
 const argsSchema = [
     // Behaviour-changing flags
@@ -409,7 +417,7 @@ export async function main(ns) {
             },
             {
                 name: resolveScript('bladeburner'), // Script to manage bladeburner for us. Run automatically if not disabled and bladeburner API is available
-                shouldRun: () => !options['disable-script'].includes(resolveScript('bladeburner')) && reqRam(64)
+                shouldRun: () => !scriptDisabled(options['disable-script'],resolveScript('bladeburner')) && reqRam(64)
                     && 7 in dictSourceFiles && bitNodeMults.BladeburnerRank != 0 // Don't run bladeburner in BN's where it can't rank up (currently just BN8)
             },
         ];
@@ -451,7 +459,7 @@ export async function main(ns) {
                     reqRam(128 / (2 ** dictSourceFiles[4])) // Uses singularity functions, and higher SF4 levels result in lower RAM requirements
             },
             { interval: 15000, name: 'fleet.js',
-                shouldRun: () => !options['disable-script'].includes(resolveScript('host-manager')) &&
+                shouldRun: () => !scriptDisabled(options['disable-script'],resolveScript('host-manager')) &&
                     (bitNodeMults.CloudServerLimit ?? 1) > 0 && getHostManagerBudget() > 0,
                 args: () => [getHostManagerBudget(), reservedMoney(ns)],
             },
@@ -645,7 +653,7 @@ export async function main(ns) {
      * @param {Tool} tool */
     async function tryRunTool(ns, tool) {
         if (options['infiltration-ui-lease'] && sensitiveScript(tool.name) && readLease(ns)) return false;
-        if (options['disable-script'].includes(tool.name)) { // Ensure the script hasn't been disabled
+        if (scriptDisabled(options['disable-script'],tool.name)) { // Ensure the script hasn't been disabled
             if (verbose) log(ns, `Tool ${tool.name} was not launched as it was specified with --disable-script`);
             return false;
         }
@@ -679,6 +687,9 @@ export async function main(ns) {
 
         if (tool.name.endsWith('fleet.js') && homeServer.ramAvailable(true) < tool.cost) return false;
         if(!tool.name.endsWith("Tasks/ram-manager.js")) scratch=Math.max(scratch,readCorpRamGap(ns));
+        // The bounded upgrader itself must be allowed to use transient scratch;
+        // otherwise a protected small home could never increase its capacity.
+        if(!tool.name.endsWith('Tasks/ram-manager.js'))scratch=Math.max(scratch,readHandoffScratch(ns));
         if (scratch && !fitsHome(homeServer.ramAvailable(true), tool.cost, scratch)) return false;
         // If all criteria pass, launch the script on home, or wherever we have space for it.
         const args = funcResultOrValue(tool.args) || []; // Support either a static args array, or a function returning the args.
@@ -1356,7 +1367,7 @@ export async function main(ns) {
             // Complete HACK: but for most planning purposes, we want to pretend home has less ram to leave room for temp scripts to run
             if (!ignoreReservedRam && (this.name == "home" ||
                 (this.name == backupServerName && dictServerMaxRam["home"] <= 16))) // Double-hack: When home RAM sucks (start of BN 1.1) reserve a server for helpers.
-                maxRam = Math.max(0, maxRam - Math.max(homeReservedRam,readCorpRamGap(this.ns)));
+                maxRam = Math.max(0, maxRam - Math.max(homeReservedRam,readCorpRamGap(this.ns),readHandoffScratch(this.ns)));
             return maxRam;
         }
         usedRam() { return this.ns.getServerUsedRam(this.name); }

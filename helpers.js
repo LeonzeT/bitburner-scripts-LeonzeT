@@ -775,7 +775,7 @@ export async function getHardCodedBitNodeMultipliers(ns, fnGetNsDataThroughFile,
 }
 
 /** Returns the number of instances of the current script running on the specified host.
- *  Uses ram-dodging (which costs 1GB for ns.run if you aren't already using it.
+ *  Uses the inexpensive direct process-list API; no temporary helper.
  * @param {NS} ns The nestcript instance passed to your script's main entry point
  * @param {string} onHost - The host to search for the script on
  * @param {boolean} warn - Whether to automatically log a warning when there are more than other running instances
@@ -784,19 +784,11 @@ export async function getHardCodedBitNodeMultipliers(ns, fnGetNsDataThroughFile,
 export async function instanceCount(ns, onHost = "home", warn = true, tailOtherInstances = true) {
     checkNsInstance(ns, '"alreadyRunning"');
     const scriptName = ns.getScriptName();
-    let otherInstancePids = (/**@returns{number[]}*/() => [])();
-    try {
-        otherInstancePids = await getNsDataThroughFile(ns, 'ns.ps(ns.args[0]).filter(p => p.filename == ns.args[1]).map(p => p.pid)',
-            '/Temp/ps-other-instances.txt', [onHost, scriptName]);
-    } catch (err) {
-        if (err.message?.includes("insufficient RAM") ?? false) {
-            log(ns, `ERROR: Not enough free RAM on ${onHost} to run ${scriptName}.` +
-                `\nBuy more RAM or kill some other scripts first.` +
-                `\nYou can run the 'top' command from the terminal to see what scripts are using RAM.`, true, 'error');
-            return 2;
-        }
-        else throw err;
-    }
+    // ns.ps costs just 0.2 GB in v3. Avoid launching a 1.8 GB temporary
+    // helper solely for this check, and avoid cross-script result-file races.
+    const canonical = path => path.replace(/^\/+/, '');
+    const otherInstancePids = ns.ps(onHost)
+        .filter(p => canonical(p.filename) === canonical(scriptName)).map(p => p.pid);
     if (otherInstancePids.length >= 2) {
         if (warn)
             log(ns, `WARNING: You cannot start multiple versions of this script (${scriptName}). Please shut down the other instance(s) first: ${otherInstancePids}` +

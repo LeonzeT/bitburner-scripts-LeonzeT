@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 
 root = Path(__file__).resolve().parent
-excluded = {'.git', 'Temp', 'deploy', 'tests', 'backup', 'backup 2', 'node_modules'}
+excluded = {'.git', 'Temp', 'deploy', 'tests', 'backup', 'backup 2', 'node_modules', 'tools'}
 files = {}
 for path in sorted(root.rglob('*')):
     name = path.relative_to(root)

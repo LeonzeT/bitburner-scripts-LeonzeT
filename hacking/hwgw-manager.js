@@ -1,3 +1,4 @@
+import { readHandoffScratch } from "../gangs/handoff-ram.js";
 import { readCorpRamGap } from "../corp/ram-policy.js";
 import { choices, best, allocate, position, usable } from './hwgw-plan.js';
 import { sameScript, runningTargetControllers, reconcileTargetControllers, quiesceTarget, stopTargetWorkers, matchesBatchSettings } from './hwgw-lifecycle.js';
@@ -459,7 +460,7 @@ export async function main(ns) {
           ns.write(`/Temp/hwgw-prep-${t}.txt`, "", "w");
           const slice = targetExecSlices.get(t) ?? execHosts;
           // Prep reads its per-target slice from /Temp/hwgw-exec-hosts-{target}.txt.
-          if (ns.getScriptRam(PREP_SCRIPT, 'home') > ns.getServerMaxRam('home') - ns.getServerUsedRam('home') - readCorpRamGap(ns)) continue;
+          if (ns.getScriptRam(PREP_SCRIPT, 'home') > ns.getServerMaxRam('home') - ns.getServerUsedRam('home') - Math.max(readCorpRamGap(ns),readHandoffScratch(ns))) continue;
           const pp = ns.exec(PREP_SCRIPT, "home", {threads:1,preventDuplicates:true}, t,
             "--reserve", reserveRam, "--quiet", "--manager-prep");
           if (pp > 0) {
@@ -697,7 +698,7 @@ async function selectTargets(ns, maxTargets, minHackChance, minMoney, hackPercen
   const controllerRam = ns.getScriptRam(BATCHER_SCRIPT, 'home');
   if (!(controllerRam > 0)) return [];
   const existing = new Set(ns.ps('home').filter(p => sameScript(p.filename,BATCHER_SCRIPT)).map(p=>p.args?.[0])).size;
-  const room = ns.getServerMaxRam('home') - ns.getServerUsedRam('home') - readCorpRamGap(ns);
+  const room = ns.getServerMaxRam('home') - ns.getServerUsedRam('home') - Math.max(readCorpRamGap(ns),readHandoffScratch(ns));
   const cap = Math.min(maxTargets > 0 ? maxTargets : 20,
     existing + Math.max(0, Math.floor(room / controllerRam)));
   plannedSlices = allocate(scored, hosts, cap);
@@ -759,7 +760,7 @@ function launchBatcher(ns, target, hackPercent, period, delta, reserveRam,
     return 0;
   }
 
-  if (ns.getScriptRam(BATCHER_SCRIPT, 'home') > ns.getServerMaxRam('home') - ns.getServerUsedRam('home') - readCorpRamGap(ns)) return 0;
+  if (ns.getScriptRam(BATCHER_SCRIPT, 'home') > ns.getServerMaxRam('home') - ns.getServerUsedRam('home') - Math.max(readCorpRamGap(ns),readHandoffScratch(ns))) return 0;
   return ns.exec(BATCHER_SCRIPT, "home", {threads:1,preventDuplicates:true}, ...args);
 }
 
@@ -795,7 +796,7 @@ function writeTempScripts(ns) {
 }
 
 async function runTempAndWait(ns, script, args = [], timeout = 10000) {
-  if (ns.getScriptRam(script, "home") > ns.getServerMaxRam("home") - ns.getServerUsedRam("home") - readCorpRamGap(ns)) return false;
+  if (ns.getScriptRam(script, "home") > ns.getServerMaxRam("home") - ns.getServerUsedRam("home") - Math.max(readCorpRamGap(ns),readHandoffScratch(ns))) return false;
   const pid = ns.exec(script, 'home', 1, ...args);
   if (!pid) return false;
   const dl = Date.now() + timeout;

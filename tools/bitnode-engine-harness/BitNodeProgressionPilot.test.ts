@@ -11,6 +11,7 @@ import { GetServerOrThrow, GetAllServers, saveAllServers } from "../../src/Serve
 import { ScriptFilePath } from "../../src/Paths/ScriptFilePath";
 import { TextFilePath } from "../../src/Paths/TextFilePath";
 import { RunningScript } from "../../src/Script/RunningScript";
+import { config as compilerConfig } from "../../src/NetscriptJSEvaluator";
 import { startWorkerScript } from "../../src/NetscriptWorker";
 import { workerScripts } from "../../src/Netscript/WorkerScripts";
 import { killWorkerScript } from "../../src/Netscript/killWorkerScript";
@@ -25,10 +26,37 @@ import { Settings } from "../../src/Settings/Settings";
 import { Replacer } from "../../src/utils/GenericReviver";
 import { initGameEnvironment, setupBasicTestingEnvironment, fixDoImportIssue } from "./Utilities";
 fixDoImportIssue();
-// The official test hook uses encodeURIComponent data URLs, which leave
-// apostrophes unescaped in nested import strings. Base64 resolves that
-// Node-only quoting defect without replacing the native compiler.
-global.URL.createObjectURL=(blob)=>"data:text/javascript;base64,"+Buffer.from(String((blob as unknown as {code:string}).code)).toString("base64");
+// Native modules are imported by Jest's external-runtime hook. Their global
+// Date/Math/performance otherwise belong to the real host realm, not Jest.
+// Bind the actual compiled modules to the same virtual clock and RNG as Engine.
+// Do not mutate the host realm or production source files.
+const clockSource = `
+let hooks;
+export function install(h){hooks=h}
+const RealDate=globalThis.Date, RealMath=globalThis.Math, RealPerformance=globalThis.performance;
+export function ClockDate(...args){
+    if(!new.target)return new RealDate(hooks.now()).toString();
+    return Reflect.construct(RealDate,args.length?args:[hooks.now()],new.target);
+}
+Object.setPrototypeOf(ClockDate,RealDate);
+ClockDate.prototype=RealDate.prototype;
+ClockDate.now=()=>hooks.now();
+export const ClockMath=Object.create(RealMath,{random:{value:()=>hooks.random()}});
+export const ClockPerformance=new Proxy(RealPerformance,{get(target,key){
+    if(key==="now")return ()=>hooks.performanceNow();
+    if(key==="timeOrigin")return hooks.timeOrigin;
+    const value=Reflect.get(target,key,target);
+    return typeof value==="function"?value.bind(target):value;
+}});
+`;
+const dataModule=(source:string)=>"data:text/javascript;base64,"+Buffer.from(source).toString("base64");
+const clockUrl=dataModule(clockSource);
+async function installWorkerClock(timeOrigin:number){
+    const bridge=await compilerConfig.doImport(clockUrl as any) as unknown as {install:(hooks:any)=>void};
+    bridge.install({now:()=>Date.now(),random:()=>Math.random(),performanceNow:()=>Date.now()-timeOrigin,timeOrigin});
+    const clockImport='import {ClockDate as Date,ClockMath as Math,ClockPerformance as performance} from "'+clockUrl+'";\n';
+    global.URL.createObjectURL=(blob)=>dataModule(clockImport+String((blob as unknown as {code:string}).code));
+}
 initGameEnvironment();
 const skipDirs=new Set([".git","node_modules","tests","docs","analysis","deploy","tools","Temp",".github"]);
 function installRepo(root:string,home:ReturnType<typeof GetServerOrThrow>){
@@ -60,6 +88,7 @@ test("BitNode progression pilot: native autopilot, worker scheduling, and game e
     const originalRandom=Math.random;
     let seed=(12345678+Number(process.env.HACK_SEED||0))>>>0;
     Math.random=()=>{seed=(Math.imul(seed,1664525)+1013904223)>>>0;return seed/4294967296;};
+    await installWorkerClock(Date.now());
     setupBasicTestingEnvironment();
     resetPidCounter();
     const raw=readFileSync(process.env.HACK_PROFILE!);
@@ -88,15 +117,25 @@ test("BitNode progression pilot: native autopilot, worker scheduling, and game e
     Settings.AutosaveInterval=0;Settings.SuppressAutosaveDisabledWarnings=true;
     Engine.Counters.autoSaveCounter=Number.MAX_SAFE_INTEGER;
     const duration=Number(process.env.HACK_DURATION_SECONDS||60),sampleSec=Number(process.env.HACK_SAMPLE_SECONDS||30);
-    const started=Date.now();const trace:any[]=[];const milestones:Record<string,number>={};const mark=(k:string,condition:boolean)=>{if(condition&&milestones[k]===undefined)milestones[k]=(Date.now()-started)/1000;};const workerLog:Record<number,any>={};let cycleCount=0;
+    const started=Date.now();const trace:any[]=[];let stopAt=Infinity;const milestones:Record<string,number>={};const mark=(k:string,condition:boolean)=>{if(condition&&milestones[k]===undefined)milestones[k]=(Date.now()-started)/1000;};const workerLog:Record<number,any>={};let cycleCount=0,gangDeaths=0;
     const cycle=setInterval(()=>{
+        const gangMembersBefore=Player.gang?.members.length??0;
         Engine.updateGame(1);Player.lastUpdate=Date.now();
+        const gangMembersAfter=Player.gang?.members.length??0;
+        if(gangMembersAfter<gangMembersBefore)gangDeaths+=gangMembersBefore-gangMembersAfter;
         if(GameCycleEvents.hasSubscribers())GameCycleEvents.emit();
         cycleCount++;
     },200);
     const observe=()=>{
         for(const [pid,w] of workerScripts)workerLog[pid]={name:w.name,host:w.hostname,args:w.scriptRef.args,ram:w.scriptRef.ramUsage,logs:[...(w.scriptRef.logs??[])].slice(-5)};
         const all=GetAllServers();
+        const handoff=home.textFiles.get("Temp/gang-handoff-status.txt" as TextFilePath)?.text;
+        let handoffStatus=null,affordableAugs=null;
+        if(handoff)try{handoffStatus=JSON.parse(handoff);}catch{}
+        const affordable=home.textFiles.get("Temp/affordable-augs.txt" as TextFilePath)?.text;
+        if(affordable)try{const a=JSON.parse(affordable);affordableAugs={names:a.affordable_augs,count:a.affordable_count,unique:a.affordable_count_ex_nf,totalCost:a.total_aug_cost,withinCurrentCash:Number(a.total_aug_cost??Infinity)<=Player.money,queued:a.awaiting_install_augs};}catch{}
+        if(process.env.BN_STOP_GANG_MEMBERS && (Player.gang?.members.length??0)>=Number(process.env.BN_STOP_GANG_MEMBERS)
+            && (!process.env.BN_REQUIRE_HOME_RAM || home.maxRam>=Number(process.env.BN_REQUIRE_HOME_RAM)) && stopAt===Infinity)stopAt=(Date.now()-started)/1000+Number(process.env.BN_POST_GANG_SECONDS||0);
         for(const n of [300000,1e6,1e7,1e8,1e9,1e10,1e11,1e12])mark("wallet:"+n,Player.money>=n);
         mark("gang:created",!!Player.gang);mark("gang:full",Player.gang?.members.length===12);
         mark("first-augs-owned",Player.augmentations.length>0);mark("first-augmentation-reset",Player.lastAugReset>startingAugReset);mark("NMI",Player.augmentations.some(a=>a.name==="Neuroreceptor Management Implant"));
@@ -112,21 +151,25 @@ test("BitNode progression pilot: native autopilot, worker scheduling, and game e
         trace.push({seconds:(Date.now()-started)/1000,cycles:cycleCount,cash:Player.money,hack:Player.skills.hacking,hackingIncome:Player.moneySourceA.hacking,
             skills:{...Player.skills},karma:Player.karma,factions:Player.factions.map(f=>({name:f,rep:Factions[f]?.playerReputation??0})),
             factionInvitations:[...Player.factionInvitations],installed:Player.augmentations.map(a=>({name:a.name,level:a.level})),queued:Player.queuedAugmentations.map(a=>({name:a.name,level:a.level})),lastAugReset:Player.lastAugReset,
-            activeWork:Player.currentWork?.type??null,sleeves:Player.sleeves.map(s=>({sync:s.sync,shock:s.shock,work:s.currentWork?.type??null,skills:{...s.skills}})),
+            activeWork:Player.currentWork?.type??null,workDetail:Player.currentWork?{type:Player.currentWork.type,crime:(Player.currentWork as any).crimeType,faction:(Player.currentWork as any).factionName,focus:Player.focus}:null,affordableAugs,sleeves:Player.sleeves.map(s=>({sync:s.sync,shock:s.shock,work:s.currentWork?.type??null,skills:{...s.skills}})),
             nodeIncome:{...Player.moneySourceB},stock:{wse:Player.hasWseAccount,tix:Player.hasTixApiAccess,full:Player.has4SDataTixApi,grossLong,grossShort,liquidatable,walletPlusLiquidation:Player.money+liquidatable},hashes:Player.hashManager.hashes,purchasedServers:Player.purchasedServers.length,bladeburner:!!Player.bladeburner,corporation:!!Player.corporation,homePrograms:[...home.programs],
-            gang:Player.gang?{members:Player.gang.members.length,territory:Player.gang.getTerritory(),power:Player.gang.getPower(),respect:Player.gang.respect,wantedPenalty:Player.gang.getWantedPenalty()}:null,workers:workerScripts.size,rooted:all.filter(s=>s.hasAdminRights).length,homeRam:home.maxRam,homeUsed:home.ramUsed,cashSources:{...Player.moneySourceA},
+            handoff:handoffStatus,homeRamUpgradeCost:Player.getUpgradeHomeRamCost(),gang:Player.gang?{deathsObservedDuringEngineUpdates:gangDeaths,members:Player.gang.members.length,territory:Player.gang.getTerritory(),power:Player.gang.getPower(),respect:Player.gang.respect,wantedPenalty:Player.gang.getWantedPenalty()}:null,workers:workerScripts.size,rooted:all.filter(s=>s.hasAdminRights).length,homeRam:home.maxRam,homeUsed:home.ramUsed,cashSources:{...Player.moneySourceA},
             running:[...workerScripts.values()].map(w=>({name:w.name,host:w.hostname,threads:w.scriptRef.threads})).slice(0,30)});
     };
-    let launch:any;
+    let launch:any;const ramCatalog:Record<string,number|null>={};
     try{
         observe();
         if(mode==="smoke"){
-            home.writeToScriptFile("native-child.js" as ScriptFilePath,'export async function main(ns){await ns.sleep(1000); ns.write("/Temp/native-child.txt", "child-complete", "w");}');
+            home.writeToScriptFile("native-child.js" as ScriptFilePath,'export async function main(ns){const start=Date.now();const perf=performance.now();await ns.sleep(1000); ns.write("/Temp/native-child.txt", JSON.stringify({start,end:Date.now(),constructed:new Date().getTime(),perfDelta:performance.now()-perf,random:Math.random()}), "w");}');
             home.writeToScriptFile("native-parent.js" as ScriptFilePath,'export async function main(ns){const p=ns.run("native-child.js");ns.write("/Temp/native-parent.txt",String(p),"w");await ns.sleep(2000);}');
             launch=runNative("native-parent.js");
         }else{
             const count=installRepo(process.env.HACK_SCRIPTS!,home);
             console.log("HACK_INSTALLED",count);
+            for(const name of ["autopilot.js","daemon/daemon.js","gangs/gangs.js","sleeve/sleeve.js","work-for-factions.js","stocks/stockmaster.js","hacking/hwgw-manager.js","hacking/hwgw-prep.js","Tasks/contractor.js","faction-manager.js"]){
+                const file=home.scripts.get(name as ScriptFilePath);if(file)ramCatalog[name]=file.getRamUsage(home.scripts);
+            }
+            console.log("NATIVE_RAM_CATALOG "+JSON.stringify(ramCatalog));
             const args=JSON.parse(process.env.HACK_ARGS_JSON||"[]");
             // This is a native engine, not a DOM. Disable the existing optional stock HUD
             // without changing its trading rules or worker RAM cost.
@@ -148,8 +191,19 @@ test("BitNode progression pilot: native autopilot, worker scheduling, and game e
         for(let elapsed=0;elapsed<duration;elapsed+=sampleSec){
             await jest.advanceTimersByTimeAsync(Math.min(sampleSec,duration-elapsed)*1000);
             observe();console.log("HACK_SAMPLE "+JSON.stringify(trace.at(-1)));
+            if((Date.now()-started)/1000>=stopAt)break;
         }
-        if(mode==="smoke")expect(home.textFiles.get("Temp/native-child.txt" as TextFilePath)?.text).toBe("child-complete");
+        if(mode==="smoke"){
+            const probe=JSON.parse(home.textFiles.get("Temp/native-child.txt" as TextFilePath)?.text??"null");
+            expect(probe.start).toBeGreaterThanOrEqual(started);
+            expect(probe.start).toBeLessThanOrEqual(started+1000);
+            expect(probe.end-probe.start).toBe(1000);
+            expect(probe.constructed).toBe(probe.end);
+            expect(probe.perfDelta).toBe(1000);
+            expect(probe.random).toBeGreaterThanOrEqual(0);
+            expect(probe.random).toBeLessThan(1);
+            console.log("NATIVE_WORKER_CLOCK_PROBE "+JSON.stringify(probe));
+        }
         else{
             expect(consoleErrors.filter(e=>/Error occurred while attempting to compile|Unexpected error|Script crashed/.test(e))).toEqual([]);
             expect(trace.some(t=>t.workers>0)).toBe(true);
@@ -158,11 +212,12 @@ test("BitNode progression pilot: native autopilot, worker scheduling, and game e
             if(process.env.HACK_REQUIRE_GANG==="1")expect(Player.gang?.members.length).toBeGreaterThan(0);
             if(process.env.BN_REQUIRE_AUTOPILOT==="1")expect(trace.some(t=>t.running.some((w:any)=>w.name==="autopilot.js"))).toBe(true);
         }
-        expect(cycleCount).toBe(duration*5);
+        expect(cycleCount).toBe(((Date.now()-started)/1000)*5);
+        if(process.env.BN_STOP_GANG_MEMBERS){expect(Player.gang?.members.length).toBeGreaterThanOrEqual(Number(process.env.BN_STOP_GANG_MEMBERS));if(process.env.BN_REQUIRE_HOME_RAM)expect(home.maxRam).toBeGreaterThanOrEqual(Number(process.env.BN_REQUIRE_HOME_RAM));}
         expect(launch.pid).toBeGreaterThan(0);
     }finally{
         clearInterval(cycle);observe();
-        const result={mode,node,initialSeed:(12345678+Number(process.env.HACK_SEED||0))>>>0,seed,sourceSha:sha,nativeHome,startingHome,startingCash,startingHack,startingProfile,fixture,milestones,launch,duration,cycleCount,trace,workers:workerLog,errors,consoleErrors,nativeErrors:ErrorState.Errors.map(x=>({script:x.scriptName,message:x.message.slice(0,500)})),ending:{cash:Player.money,hack:Player.skills.hacking,corporation:!!Player.corporation}};
+        const result={mode,node,workerClock:"virtual Date/new Date/performance.now/seeded Math.random",initialSeed:(12345678+Number(process.env.HACK_SEED||0))>>>0,seed,sourceSha:sha,nativeHome,startingHome,startingCash,startingHack,startingProfile,fixture,milestones,ramCatalog,launch,duration,cycleCount,trace,workers:workerLog,errors,consoleErrors,nativeErrors:ErrorState.Errors.map(x=>({script:x.scriptName,message:x.message.slice(0,500)})),ending:{cash:Player.money,hack:Player.skills.hacking,corporation:!!Player.corporation}};
         if(process.env.HACK_RESULT)writeFileSync(process.env.HACK_RESULT,JSON.stringify(result,null,2));
         if(process.env.HACK_STATE)writeFileSync(process.env.HACK_STATE,JSON.stringify({role:"native-hacking-state",node,seed,playerSave:JSON.stringify(Player,Replacer),allServersSave:saveAllServers(),virtualNow:Date.now(),result}));
         for(const ws of [...workerScripts.values()])killWorkerScript(ws);
