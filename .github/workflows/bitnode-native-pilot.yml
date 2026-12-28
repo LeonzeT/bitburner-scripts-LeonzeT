@@ -1,4 +1,4 @@
-name: BitNode import and virtual tick isolation
+name: BitNode analyzer Formulas fallback test
 on:
   push:
     branches: [bitnode-actions-pilot]
@@ -11,14 +11,14 @@ concurrency:
   group: bitnode-native-pilot-${{ github.ref }}
   cancel-in-progress: true
 jobs:
-  isolate:
+  analyzer:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     strategy:
       fail-fast: false
-      max-parallel: 3
+      max-parallel: 2
       matrix:
-        probe: [no-import, import-only, full]
+        probe: [default, forced-fallback]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -26,15 +26,15 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-      - name: Trace native import, worker main and first timer tick
+      - name: Trace actual native analyzer output
         env:
           PROBE: ${{ matrix.probe }}
-        run: bash tools/bitnode-engine-harness/run-ci.sh import-probe 0 off "$PROBE"
-      - name: Preserve bounded probe evidence
+        run: bash tools/bitnode-engine-harness/run-ci.sh analyzer-probe 0 off "$PROBE"
+      - name: Preserve bounded analyzer evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: native-import-${{ matrix.probe }}
+          name: native-analyzer-${{ matrix.probe }}
           path: ci-benchmark-results/
           retention-days: 7
           if-no-files-found: warn
