@@ -45,7 +45,7 @@ export function privateStageRequiredUpgrade(stageName, name) {
     return targets?.[keys[name]] ?? 0;
 }
 export async function main(ns) {
-    const opts = parseOptions(ns, [...R3.argsSchema, ['r3-capital-reserve-pct', 65], ['r3-offer-peak-pct', 98.5], ['r3-ready-stagnation', 6], ['r3-post-funding-product-mult', 1], ['r3-min-offer', 0], ['r3-require-ta2', false], ['r3-adaptive-ta2', false]], R3.ARG_ALIASES);
+    const opts = parseOptions(ns, [...R3.argsSchema, ['r3-capital-reserve-pct', 65], ['r3-offer-peak-pct', 98.5], ['r3-ready-stagnation', 6], ['r3-post-funding-product-mult', 1], ['r3-min-offer', 0], ['r3-require-ta2', false], ['r3-adaptive-ta2', false], ['r3-insight-budget-pct',0], ['r3-focus-ta2',false]], R3.ARG_ALIASES);
     const validRange = (value, lo, hi, fallback) => {
         const n = Number(value);
         return Number.isFinite(n) && n >= lo && n <= hi ? n : fallback;
@@ -56,6 +56,8 @@ export async function main(ns) {
     const postFundingProductMult = validRange(opts['r3-post-funding-product-mult'],1,10,1);
     const r3MinOffer = validRange(opts['r3-min-offer'],0,1e15,0);
     const r3RequireTa2=Boolean(opts['r3-require-ta2']);
+    const r3InsightBudgetFraction=validRange(opts['r3-insight-budget-pct'],0,5,0)/100;
+    const r3FocusTa2=Boolean(opts['r3-focus-ta2']);
     // Opt-in only. A strict TA2 mandate always takes precedence.
     const r3AdaptiveTa2=Boolean(opts['r3-adaptive-ta2'])&&!r3RequireTa2;
     let r3Updates=0;
@@ -2504,6 +2506,24 @@ export async function main(ns) {
         const funds = c.getCorporation().funds;
         return Math.max(C.ROUND2_POST_ACCEPT_BOOTSTRAP_RESERVE, funds * C.ROUND2_POST_ACCEPT_BOOTSTRAP_RESERVE_PCT, getR3CapitalFloor());
     }
+    // Optional capped research investment from accepted R2 proceeds.
+    // Reuse the persistent capital plan to keep the budget anchored across
+    // restarts; record each debit before purchase (conservative on crashes).
+    function investPostR2Insight() {
+        if(r3InsightBudgetFraction<=0||!capitalPlan||!hasDiv(C.DIV_TOBACCO)||c.hasResearched(C.DIV_TOBACCO,'Market-TA.II'))return;
+        if(!Number.isFinite(capitalPlan.insightSpent))capitalPlan.insightSpent=0;
+        const budget=capitalPlan.startingFunds*r3InsightBudgetFraction;
+        let count=0;
+        while(c.getUpgradeLevel('Project Insight')<30){
+            const cost=c.getUpgradeLevelCost('Project Insight');
+            if(!(cost>0&&cost<=budget-capitalPlan.insightSpent&&canSpend(cost,getPostRound2BootstrapReserve())))break;
+            capitalPlan.insightSpent+=cost;
+            ns.write(capitalFile,JSON.stringify(capitalPlan),'w');
+            try{c.levelUpgrade('Project Insight');count++;}
+            catch{break;}
+        }
+        if(count>0)log(ns,`R3_INSIGHT_INVEST ${JSON.stringify({count,level:c.getUpgradeLevel('Project Insight'),spent:capitalPlan.insightSpent,budget,reserve:getPostRound2BootstrapReserve(),cash:c.getCorporation().funds})}`,false);
+    }
     function getPostRound2TobaccoOfficeTarget(city) {
         return city === C.HQ_CITY ? C.ROUND2_POST_ACCEPT_TOB_HQ_OFFICE : C.ROUND2_POST_ACCEPT_TOB_SUPPORT_OFFICE;
     }
@@ -2824,6 +2844,11 @@ export async function main(ns) {
     }
     function tryResearch(div, queue) {
         try {
+            // After R2 funding, earmark Tobacco RP for TA2 and prerequisites,
+            // rather than spending it on unrelated drone/drug/overclock tech.
+            // Other divisions and post-TA2 queues retain the ordinary policy.
+            if(r3FocusTa2&&div===C.DIV_TOBACCO&&!c.hasResearched(div,'Market-TA.II'))
+                queue=['Hi-Tech R&D Laboratory','Market-TA.I','Market-TA.II'];
             let availableRp = c.getDivision(div).researchPoints;
             for (const name of queue) {
                 if (c.hasResearched(div, name))
@@ -3773,6 +3798,7 @@ export async function main(ns) {
     // 
     if (phase <= 5) {
         log(ns, 'INFO: Phase 5 - post-round-2 ramp...', true);
+        investPostR2Insight();
         let idleRampChecks = 0;
         while (!isPostRound2BootstrapReady()) {
             await waitCycles(1);
