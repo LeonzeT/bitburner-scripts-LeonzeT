@@ -1,4 +1,4 @@
-name: BitNode compact native module adapter and gated progression
+name: BitNode contract regression and three-install comparison
 on:
   push:
     branches: [bitnode-actions-pilot]
@@ -11,103 +11,41 @@ concurrency:
   group: bitnode-native-pilot-${{ github.ref }}
   cancel-in-progress: true
 jobs:
-  clock:
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '24'
-      - name: Validate native virtual worker clock with compact modules
-        run: bash tools/bitnode-engine-harness/run-ci.sh smoke 0 off
-      - name: Preserve native clock evidence
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: native-file-clock
-          path: ci-benchmark-results/
-          retention-days: 7
-          if-no-files-found: warn
-  regression:
+  contract:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     strategy:
       fail-fast: false
-      max-parallel: 6
       matrix:
-        probe: [absent-guarded, absent-forced, absent-original, present-guarded, present-original, present-forced]
+        probe: [legacy, direct]
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-          fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-      - name: Run native analyzer regression fixture
+      - name: Native Generate IP Addresses submission regression
         env:
           PROBE: ${{ matrix.probe }}
-        run: bash tools/bitnode-engine-harness/run-ci.sh analyzer-probe 0 off "$PROBE"
-      - name: Preserve regression evidence
+        run: bash tools/bitnode-engine-harness/run-ci.sh contract-probe 0 off "$PROBE"
+      - name: Preserve contract regression evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: native-regression-${{ matrix.probe }}
-          path: ci-benchmark-results/
-          retention-days: 7
-          if-no-files-found: warn
-  parity:
-    needs: [clock, regression]
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: native-regression-*
-          path: regression-results
-      - name: Require actual original/patched native ranking parity
-        run: python3 tools/bitnode-engine-harness/verify-ci-parity.py regression-results parity-results
-      - uses: actions/upload-artifact@v4
-        with:
-          name: native-formula-parity
-          path: parity-results/
-          retention-days: 7
-  startup:
-    needs: parity
-    runs-on: ubuntu-latest
-    timeout-minutes: 16
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '24'
-      - name: Full fresh BN2 autopilot for ten game minutes
-        run: bash tools/bitnode-engine-harness/run-ci.sh startup-check 0 off
-      - name: Preserve full startup evidence
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: native-guarded-startup
+          name: native-contract-${{ matrix.probe }}
           path: ci-benchmark-results/
           retention-days: 7
           if-no-files-found: warn
   comparison:
-    needs: startup
+    needs: contract
     runs-on: ubuntu-latest
-    timeout-minutes: 85
+    timeout-minutes: 110
     strategy:
       fail-fast: false
-      max-parallel: 4
+      max-parallel: 8
       matrix:
-        seed: [0, 42]
+        seed: [0, 42, 84, 126]
         policy: ['off', 'on']
     steps:
       - uses: actions/checkout@v4
@@ -116,12 +54,12 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-      - name: Fresh BN2 matched benchmark
+      - name: Fresh BN2 matched benchmark through third actual reset
         env:
           SEED: ${{ matrix.seed }}
           POLICY: ${{ matrix.policy }}
-        run: bash tools/bitnode-engine-harness/run-ci.sh comparison "$SEED" "$POLICY"
-      - name: Preserve matched evidence even after failure
+        run: bash tools/bitnode-engine-harness/run-ci.sh multi-comparison "$SEED" "$POLICY"
+      - name: Preserve actual reset and matched progression evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
@@ -130,8 +68,8 @@ jobs:
           retention-days: 7
           if-no-files-found: warn
   summarize:
-    needs: [startup, comparison]
-    if: always() && needs.startup.result == 'success'
+    needs: [contract, comparison]
+    if: always() && needs.contract.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -142,10 +80,10 @@ jobs:
         with:
           pattern: native-seed-*
           path: native-results
-      - name: Report matched checkpoints and observed installation milestones
-        run: python3 tools/bitnode-engine-harness/summarize-ci.py native-results comparison-results
+      - name: Compare observed augmentation reset sequences and progression
+        run: python3 tools/bitnode-engine-harness/summarize-multi-ci.py native-results comparison-results
       - uses: actions/upload-artifact@v4
         with:
-          name: native-comparison-summary
+          name: native-multi-summary
           path: comparison-results/
           retention-days: 7
