@@ -1,0 +1,215 @@
+name: Conditional native Source-File order pilot (five-credit common milestone)
+on:
+  push:
+    branches: [bitnode-sequence-pilot]
+    paths:
+      - 'tools/bitnode-sequence-harness/START-TIER1-20261229'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: bitnode-sequence-pilot-${{ github.ref }}
+  cancel-in-progress: false
+env:
+  HACK_SEED_PREIMPORT: '1'
+  HACK_HOST_YIELD_IMMEDIATE: '1'
+jobs:
+  static:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Confirm live runtime base and isolated selector changes
+        run: |
+          set -euo pipefail
+          base=6d482ab45d6f5e427c08a97a05a55f83a094b67e
+          git fetch --no-tags --depth=1 origin "$base"
+          git diff --exit-code "$base" HEAD -- . ':(exclude)autopilot.js' ':(exclude)bitnode-sequence-pilot.js' ':(exclude)tools/bitnode-sequence-harness/**' ':(exclude)tests/bitnode-sequence-pilot.test.mjs' ':(exclude).github/workflows/bitnode-sequence-pilot.yml'
+          node tests/bitnode-sequence-pilot.test.mjs
+          bash -n tools/bitnode-sequence-harness/run-sequence-native.sh tools/bitnode-sequence-harness/run-sequence-ci.sh
+          python3 -m py_compile tools/bitnode-sequence-harness/summarize-sequence-ci.py
+  fixture:
+    needs: static
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Native same-node and cross-node transition plumbing (synthetic prerequisites ONLY)
+        run: |
+          mkdir -p sequence-fixture-logs
+          set -o pipefail
+          timeout --kill-after=15s 10m bash tools/bitnode-sequence-harness/run-sequence-native.sh fixture 2>&1 | tee sequence-fixture-logs/fixture.log
+          grep -q 'NATIVE_SEQUENCE_FIXTURE_GATE legacy' sequence-fixture-logs/fixture.log
+          grep -q 'NATIVE_SEQUENCE_FIXTURE_GATE reordered' sequence-fixture-logs/fixture.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: sequence-transition-fixture
+          path: sequence-fixture-logs/
+          retention-days: 7
+          if-no-files-found: warn
+  gate:
+    needs: fixture
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        order: ['legacy','reordered']
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Actual native autopilot start, common SF inventory, real selector
+        env:
+          ORDER: ${{ matrix.order }}
+        run: |
+          bash tools/bitnode-sequence-harness/run-sequence-ci.sh gate "$ORDER" 0
+          python3 - "$ORDER" <<'PY'
+          import json,sys
+          from pathlib import Path
+          o=sys.argv[1]
+          d=Path("sequence-results")
+          r=json.loads((d/"workload.json").read_text())
+          p=r["startingProfile"]
+          expected={"1":2,"4":3,"5":1}
+          assert {str(n):l for n,l in p["sourceFiles"]}==expected
+          assert p["homeRam"]==32 and p["nativeHome"]==32 and p["skills"]["hacking"]==1 and p["cash"]==1262
+          assert not p["sleeves"] and p["karma"]==0 and not p["factions"]
+          assert r["node"]==(3 if o=="legacy" else 2) and r["cycleCount"]==3000 and r["trace"][-1]["seconds"]==600
+          assert r["sequenceName"]==o and r["preimportRng"] is True and r["sequenceFailure"] is None
+          assert r["sequenceTransitions"]==[] and not r["verifiedCommonGoal"]
+          observed=[s["sequence"]["selection"] for s in r["trace"] if s.get("sequence",{}).get("selection")]
+          assert observed and all(x["name"]==o and x["next"]["node"]==(3 if o=="legacy" else 1) and x["owned"]==expected for x in observed)
+          assert not any(r[k] for k in ("errors","consoleErrors","nativeErrors"))
+          print("NATIVE_SEQUENCE_START_GATE",o,"actual common inventory, native starting conditions, selector and 3000 cycles passed")
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: sequence-start-gate-${{ matrix.order }}
+          path: sequence-results/
+          retention-days: 7
+          if-no-files-found: warn
+  tier1_seed0:
+    needs: [static,fixture,gate]
+    runs-on: ubuntu-latest
+    timeout-minutes: 170
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        order: ['legacy','reordered']
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Seed 0 continuous native gameplay until exact common inventory or censor
+        env:
+          ORDER: ${{ matrix.order }}
+        run: bash tools/bitnode-sequence-harness/run-sequence-ci.sh tier1 "$ORDER" 0
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: sequence-seed-0-${{ matrix.order }}
+          path: sequence-results/
+          retention-days: 7
+          if-no-files-found: warn
+  stage1_summary:
+    needs: [static,fixture,gate,tier1_seed0]
+    if: always() && needs.static.result == 'success' && needs.fixture.result == 'success' && needs.gate.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    outputs:
+      both_complete: ${{ steps.result.outputs.complete }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: sequence-seed-0-*
+          path: sequence-stage1
+      - name: First seed viability and exact common milestone
+        id: result
+        run: |
+          python3 tools/bitnode-sequence-harness/summarize-sequence-ci.py sequence-stage1 sequence-stage1-summary
+          python3 - <<'PY'
+          import json,os
+          r=json.load(open("sequence-stage1-summary/sequence-summary.json"))
+          ok=r.get("comparisons",{}).get("0",{}).get("bothComplete",False)
+          with open(os.environ["GITHUB_OUTPUT"],"a") as f:f.write("complete="+str(ok).lower()+"\n")
+          print("SEQUENCE_HOLDOUT_GATE",ok)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sequence-stage1-summary
+          path: sequence-stage1-summary/
+          retention-days: 7
+  tier1_holdout:
+    needs: [stage1_summary]
+    # Do not spend a second long pair when the first cannot reach the common
+    # inventory. A censoring result is informative but not a speed ranking.
+    if: needs.stage1_summary.outputs.both_complete == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 170
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        order: ['legacy','reordered']
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Seed 42 native holdout to same exact common inventory
+        env:
+          ORDER: ${{ matrix.order }}
+        run: bash tools/bitnode-sequence-harness/run-sequence-ci.sh tier1 "$ORDER" 42
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: sequence-seed-42-${{ matrix.order }}
+          path: sequence-results/
+          retention-days: 7
+          if-no-files-found: warn
+  final_summary:
+    needs: [static,fixture,gate,stage1_summary,tier1_holdout]
+    if: always() && needs.static.result == 'success' && needs.fixture.result == 'success' && needs.gate.result == 'success' && needs.stage1_summary.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: sequence-seed-*
+          path: sequence-arms
+      - name: Compare exact attained source-file inventory and censored progress
+        run: python3 tools/bitnode-sequence-harness/summarize-sequence-ci.py sequence-arms sequence-summary
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sequence-final-summary
+          path: sequence-summary/
+          retention-days: 7
