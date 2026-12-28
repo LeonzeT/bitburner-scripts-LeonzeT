@@ -123,7 +123,7 @@ function installRepo(root:string,home:ReturnType<typeof GetServerOrThrow>){
                 home.writeToTextFile(relative(root,path) as TextFilePath,readFileSync(path,"utf8"));
             }else if(entry.isFile()&&entry.name.endsWith(".js")){
                 const name=relative(root,path);
-                const source=readFileSync(path,"utf8");
+                const source=readFileSync(process.env.HACK_ANALYZER_PROBE&&name==="analyze-hack.js"&&process.env.HACK_ANALYZER_ORIGINAL?process.env.HACK_ANALYZER_ORIGINAL:path,"utf8");
                 home.writeToScriptFile(name as ScriptFilePath,process.env.HACK_ANALYZER_PROBE&&name==="analyze-hack.js"?traceAnalyzer(source):source);count++;
             }
         }
@@ -177,6 +177,15 @@ test("BitNode progression pilot: native autopilot, worker scheduling, and game e
     }
     const home=GetServerOrThrow("home");
     const nativeHome=home.maxRam;
+    // Explicit, isolated analyzer regression fixture only; never grant a program
+    // to the actual progression smoke or matched benchmark.
+    if(process.env.HACK_ANALYZER_PRESENT==="1"){
+        if(!process.env.HACK_ANALYZER_PROBE||process.env.HACK_STRATEGY!=="analyze-hack.js")
+            throw Error("Program-present fixture is restricted to analyzer regression");
+        home.pushProgram("Formulas.exe" as (typeof home.programs)[number]);
+    }
+    if(process.env.HACK_ANALYZER_PROBE)
+        expect(home.programs.includes("Formulas.exe" as (typeof home.programs)[number])).toBe(process.env.HACK_ANALYZER_PRESENT==="1");
     if(process.env.HACK_HOME_RAM)home.maxRam=Number(process.env.HACK_HOME_RAM);
     const startingCash=Player.money, startingHack=Player.skills.hacking,startingHome=home.maxRam,startingAugReset=Player.lastAugReset;
     const startingProfile={cash:startingCash,skills:{...Player.skills},karma:Player.karma,homeRam:startingHome,nativeHome,sleeves:Player.sleeves.map(s=>({sync:s.sync,shock:s.shock,memory:s.memory})),factions:[...Player.factions],sourceFiles:[...Player.sourceFiles]};
@@ -328,6 +337,7 @@ test("BitNode progression pilot: native autopilot, worker scheduling, and game e
                 const result=JSON.parse(home.textFiles.get("Temp/analyze-hack.txt" as TextFilePath)?.text??"null");
                 expect(Array.isArray(result)).toBe(true);
                 expect(result.length).toBeGreaterThan(0);
+                startupDiagnostic("analyzer:output:raw",{count:result.length,sha:createHash("sha256").update(JSON.stringify(result)).digest("hex"),nonFinite:result.filter((v:any)=>typeof v.hostname!=="string"||!Number.isFinite(v.gainRate)||!Number.isFinite(v.expRate)).map((v:any)=>v.hostname)});
                 expect(result.every((v:any)=>typeof v.hostname==="string"&&Number.isFinite(v.gainRate)&&Number.isFinite(v.expRate))).toBe(true);
                 startupDiagnostic("analyzer:output:validated",{count:result.length,sha:createHash("sha256").update(JSON.stringify(result)).digest("hex"),rows:result});
             }else expect(trace.some(t=>t.workers>0)).toBe(true);
