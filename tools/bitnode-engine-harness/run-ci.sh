@@ -76,7 +76,12 @@ else
       export HACK_DURATION_SECONDS=600 HACK_SAMPLE_SECONDS=30 HACK_DIAG_JSONL="$out/startup.jsonl"
       host_limit=12m
     else
-      export HACK_DURATION_SECONDS=86400 HACK_REQUIRE_GANG=1 HACK_SAMPLE_SECONDS=180 HACK_WALL_TIMEOUT_MS=9000000
+      # Keep the original 24 h horizon by default; isolated long retry may
+      # choose 48 h. The prior 150-minute Jest / 155-minute shell caps remain.
+      horizon="${HACK_COMPLETION_HORIZON_SECONDS:-86400}"
+      [[ "$horizon" == 86400 || "$horizon" == 172800 ]]
+      export HACK_DURATION_SECONDS="$horizon" HACK_REQUIRE_GANG=1 HACK_SAMPLE_SECONDS=180 HACK_WALL_TIMEOUT_MS=9000000
+      if [[ "${HACK_COMPLETION_TIMING:-0}" == 1 ]]; then export HACK_PERF_DIR="$out"; fi
       host_limit=155m
     fi
   elif [[ "$mode" == startup-check ]]; then
@@ -125,11 +130,11 @@ else
 fi
 printf 'mode=%s\nseed=%s\npolicy=%s\nprobe=%s\nsource_files=synthetic SF1=3 SF4=3 SF10=3\nmodule_adapter=file-esm\nrevision=%s\nengine=5b36fe243bf74d3b667a9224f3a8579e61b24f28\n' "$mode" "$seed" "$policy" "$probe" "$(git -C "$root" rev-parse HEAD)" > "$out/manifest.txt"
 printf 'seed_preimport=%s\nhost_yield_immediate=%s\n' "${HACK_SEED_PREIMPORT:-0}" "${HACK_HOST_YIELD_IMMEDIATE:-0}" >> "$out/manifest.txt"
+printf 'duration_seconds=%s\nsample_seconds=%s\njest_wall_timeout_ms=%s\nshell_wall_limit=%s\nstrategy_config=%s\n' "$HACK_DURATION_SECONDS" "$HACK_SAMPLE_SECONDS" "$HACK_WALL_TIMEOUT_MS" "$host_limit" "${BN_AUTOPILOT_CONFIG_JSON:-}" >> "$out/manifest.txt"
 set +e
 timeout --kill-after=15s "$host_limit" bash "$root/tools/bitnode-engine-harness/run-bitnode.sh" "$profile" "$expected" "$root" 2 "$entry" "$args" 2>&1 | tee "$out/runner.log"
 rc=${PIPESTATUS[0]}
 set -e
-printf 'exit_code=%s\n' "$rc" >> "$out/manifest.txt"
 for work in "$BITNODE_WORK_PARENT"/bitnode-pilot.*; do
   [[ -d "$work" ]] || continue
   for f in "$work"/npm.log "$work"/results/workload.json; do
@@ -138,4 +143,5 @@ for work in "$BITNODE_WORK_PARENT"/bitnode-pilot.*; do
 done
 # No profile, native save, checkout, or secrets in uploaded artifacts.
 [[ "$rc" -ne 0 ]] || [[ -s "$out/workload.json" ]] || rc=1
+printf 'exit_code=%s\n' "$rc" >> "$out/manifest.txt"
 exit "$rc"
