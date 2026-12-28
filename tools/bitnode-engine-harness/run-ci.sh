@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # CI-only, synthetic Source-File fixture. No user save or secrets are read.
 set -euo pipefail
-mode="${1:?smoke, diagnostic, import-probe, or comparison}"
+mode="${1:?smoke, diagnostic, import-probe, analyzer-probe, or comparison}"
 seed="${2:-0}"
 policy="${3:-off}"
 probe="${4:-full}"
-[[ "$probe" == full || "$probe" == import-only || "$probe" == no-import ]]
-[[ "$mode" == smoke || "$mode" == diagnostic || "$mode" == import-probe || "$mode" == comparison ]]
+[[ "$probe" == full || "$probe" == import-only || "$probe" == no-import || "$probe" == default || "$probe" == forced-fallback ]]
+[[ "$mode" == smoke || "$mode" == diagnostic || "$mode" == import-probe || "$mode" == analyzer-probe || "$mode" == comparison ]]
 [[ "$seed" == 0 || "$seed" == 42 ]]
 [[ "$policy" == off || "$policy" == on ]]
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -28,12 +28,16 @@ export HACK_TRACE_JSONL="$out/samples.jsonl" HACK_SEED="$seed"
 export HACK_SAMPLE_SECONDS=180 HACK_WALL_TIMEOUT_MS=3600000
 config='{"gang-handoff-pilot":true,"idle-crime-pilot":true,"headless-pilot":true,"benchmark-skip-go":true,"disable-casino":true,"disable-casino-crimes":true,"disable-auto-destroy-bn":true,"no-tail-windows":true,"corp-mode":"off","disable-bladeburner":true}'
 host_limit=70m
+args='[]'
 if [[ "$mode" == smoke ]]; then
   export HACK_DURATION_SECONDS=60 HACK_SAMPLE_SECONDS=30
   entry=smoke
 else
   export BN_REQUIRE_AUTOPILOT=1 BN_SLEEVE_CASH_TARGET=300000
-  if [[ "$mode" == import-probe ]]; then
+  if [[ "$mode" == analyzer-probe ]]; then
+    export HACK_DURATION_SECONDS=2 HACK_SAMPLE_SECONDS=1 HACK_DIAG_JSONL="$out/startup.jsonl" HACK_IMPORT_PROBE="$probe" HACK_ANALYZER_PROBE="$probe"
+    host_limit=5m
+  elif [[ "$mode" == import-probe ]]; then
     export HACK_DURATION_SECONDS=5 HACK_SAMPLE_SECONDS=1 HACK_DIAG_JSONL="$out/startup.jsonl" HACK_IMPORT_PROBE="$probe"
     host_limit=5m
   elif [[ "$mode" == diagnostic ]]; then
@@ -44,7 +48,15 @@ else
   fi
   export BN_AUTOPILOT_CONFIG_JSON="$(python3 -c 'import json,sys; p=json.loads(sys.argv[1]); p["early-aug-budget-pilot"]=sys.argv[2]=="on"; print(json.dumps(p))' "$config" "$policy")"
   entry=autopilot.js
-  if [[ "$mode" == import-probe && "$probe" != full ]]; then
+  if [[ "$mode" == analyzer-probe ]]; then
+    unset BN_REQUIRE_AUTOPILOT
+    entry=analyze-hack.js
+    case "$probe" in
+      default) args='["--all","--silent"]' ;;
+      forced-fallback) args='["--all","--silent","--disable-formulas-api"]' ;;
+      *) exit 2 ;;
+    esac
+  elif [[ "$mode" == import-probe && "$probe" != full ]]; then
     unset BN_REQUIRE_AUTOPILOT
     case "$probe" in
       import-only) entry=native-import-probe.js ;;
@@ -54,7 +66,7 @@ else
 fi
 printf 'mode=%s\nseed=%s\npolicy=%s\nprobe=%s\nsource_files=synthetic SF1=3 SF4=3 SF10=3\nrevision=%s\nengine=5b36fe243bf74d3b667a9224f3a8579e61b24f28\n' "$mode" "$seed" "$policy" "$probe" "$(git -C "$root" rev-parse HEAD)" > "$out/manifest.txt"
 set +e
-timeout --kill-after=15s "$host_limit" bash "$root/tools/bitnode-engine-harness/run-bitnode.sh" "$profile" "$expected" "$root" 2 "$entry" '[]' 2>&1 | tee "$out/runner.log"
+timeout --kill-after=15s "$host_limit" bash "$root/tools/bitnode-engine-harness/run-bitnode.sh" "$profile" "$expected" "$root" 2 "$entry" "$args" 2>&1 | tee "$out/runner.log"
 rc=${PIPESTATUS[0]}
 set -e
 printf 'exit_code=%s\n' "$rc" >> "$out/manifest.txt"
