@@ -208,7 +208,10 @@ test("BitNode progression pilot: native autopilot, worker scheduling, and game e
         // Isolated synthetic admission regression, NOT a progression or user-save test.
         expect(node).toBe(2);expect(process.env.HACK_STRATEGY).toBe("autopilot.js");
         expect(Player.sourceFiles.get(3)).toBeGreaterThan(0);
-        home.maxRam=1024;Player.money=500e9;
+        // At 1 TiB the ordinary RAM manager immediately buys several upgrades,
+        // which defeats the intended temporary-crowding fixture. At 32 TiB
+        // the next native upgrade costs more than the supplied cash.
+        home.maxRam=32768;Player.money=500e9;
     }
     const startingCash=Player.money, startingHack=Player.skills.hacking,startingHome=home.maxRam,startingAugReset=Player.lastAugReset;
     const startingProfile={cash:startingCash,skills:{...Player.skills},karma:Player.karma,homeRam:startingHome,nativeHome,sleeves:Player.sleeves.map(s=>({sync:s.sync,shock:s.shock,memory:s.memory})),factions:[...Player.factions],sourceFiles:[...Player.sourceFiles]};
@@ -475,8 +478,8 @@ test("BitNode progression pilot: native autopilot, worker scheduling, and game e
                 const pending=trace.find(t=>t.corpFunding?.fundingReady&&t.corpFunding?.waitingRam&&t.corpRamStatus?.gap>=400&&!t.corporation);
                 const founded=trace.find(t=>t.corporation);
                 console.log("NATIVE_CORP_RAM_REGRESSION "+JSON.stringify({pending:pending?{seconds:pending.seconds,funding:pending.corpFunding,ram:pending.corpRamStatus}:null,founded:founded?{seconds:founded.seconds,cash:founded.cash}:null}));
-                expect(pending).toBeDefined();
-                expect(founded).toBeDefined();expect(founded.seconds).toBeGreaterThanOrEqual(120);
+                expect(pending).toBeDefined();expect(pending.homeRam).toBe(32768);
+                expect(founded).toBeDefined();expect(founded.seconds).toBeGreaterThanOrEqual(120);expect(founded.homeRam).toBe(32768);
                 expect(Player.corporation).toBeTruthy();
             }
         }
