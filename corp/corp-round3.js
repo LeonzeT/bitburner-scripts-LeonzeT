@@ -45,7 +45,7 @@ export function privateStageRequiredUpgrade(stageName, name) {
     return targets?.[keys[name]] ?? 0;
 }
 export async function main(ns) {
-    const opts = parseOptions(ns, [...R3.argsSchema, ['r3-capital-reserve-pct', 65], ['r3-offer-peak-pct', 98.5], ['r3-ready-stagnation', 6], ['r3-post-funding-product-mult', 1], ['r3-min-offer', 0], ['r3-require-ta2', false]], R3.ARG_ALIASES);
+    const opts = parseOptions(ns, [...R3.argsSchema, ['r3-capital-reserve-pct', 65], ['r3-offer-peak-pct', 98.5], ['r3-ready-stagnation', 6], ['r3-post-funding-product-mult', 1], ['r3-min-offer', 0], ['r3-require-ta2', false], ['r3-adaptive-ta2', false]], R3.ARG_ALIASES);
     const validRange = (value, lo, hi, fallback) => {
         const n = Number(value);
         return Number.isFinite(n) && n >= lo && n <= hi ? n : fallback;
@@ -56,6 +56,13 @@ export async function main(ns) {
     const postFundingProductMult = validRange(opts['r3-post-funding-product-mult'],1,10,1);
     const r3MinOffer = validRange(opts['r3-min-offer'],0,1e15,0);
     const r3RequireTa2=Boolean(opts['r3-require-ta2']);
+    // Opt-in only. A strict TA2 mandate always takes precedence.
+    const r3AdaptiveTa2=Boolean(opts['r3-adaptive-ta2'])&&!r3RequireTa2;
+    let r3Updates=0;
+    const researchSamples=[];
+    let adaptiveDecisionLogged=false;
+    let adaptiveRelease=false;
+    let adaptiveWaitDeadline=null;
     ns.disableLog('ALL');
     ns.clearLog();
     ns.ui.openTail();
@@ -1046,6 +1053,7 @@ export async function main(ns) {
     }
     async function nextCorpUpdate() {
         const completed = await c.nextUpdate();
+        if(r3AdaptiveTa2)r3Updates++;
         if (completed === 'START') boostMorale(C.DIV_TOBACCO, C.DIV_AGRI, C.DIV_CHEM);
         return completed;
     }
@@ -3585,6 +3593,66 @@ export async function main(ns) {
             return 0;
         return stagnantChecks + 1;
     }
+    // Measure generated RP, not change in the unspent point balance; purchases
+    // are charged exactly once. Count actual completed state updates rather
+    // than wall-clock time so bonus time cannot distort the ETA.
+    function observeR3Research() {
+        if (!r3AdaptiveTa2) return;
+        try {
+            const points=Number(c.getDivision(C.DIV_TOBACCO).researchPoints);
+            let spent=0;
+            for(const name of C.TOB_RESEARCH)if(c.hasResearched(C.DIV_TOBACCO,name))spent+=c.getResearchCost(C.DIV_TOBACCO,name);
+            if(!Number.isFinite(points+spent))return;
+            const gameSeconds=r3Updates*C.CYCLE_SECS/5;
+            if(researchSamples.at(-1)?.gameSeconds===gameSeconds)return;
+            researchSamples.push({gameSeconds,earned:points+spent});
+            // Watch a short window: staffing and morale changes can move RP
+            // throughput, so avoid extrapolating the entire pre-R3 period.
+            while(researchSamples.length>1&&gameSeconds-researchSamples[0].gameSeconds>600)researchSamples.shift();
+        } catch { }
+    }
+    function adaptiveR3Decision(offerFunds, corp, reserve) {
+        try {
+            if(c.hasResearched(C.DIV_TOBACCO,'Market-TA.II'))return {hold:false,reason:'TA2 already researched'};
+            if(adaptiveRelease)return {hold:false,reason:'previously released'};
+            const nowGameSeconds=r3Updates*C.CYCLE_SECS/5;
+            const first=researchSamples[0],last=researchSamples.at(-1);
+            if(!first||!last||last.gameSeconds-first.gameSeconds<120)
+                return {hold:false,reason:'insufficient RP measurements'};
+            const rate=(last.earned-first.earned)/(last.gameSeconds-first.gameSeconds);
+            if(!(rate>0&&Number.isFinite(rate)))return {hold:false,reason:'invalid RP rate'};
+            const remainingPrereq=['Hi-Tech R&D Laboratory','Market-TA.I','Market-TA.II']
+                .filter(name=>!c.hasResearched(C.DIV_TOBACCO,name));
+            let remaining=0;
+            for(const name of remainingPrereq)remaining+=c.getResearchCost(C.DIV_TOBACCO,name);
+            remaining=Math.max(0,remaining-Number(c.getDivision(C.DIV_TOBACCO).researchPoints));
+            // Remaining prerequisites plus point purchases are only an
+            // estimate; the normal research queue continues uninterrupted.
+            const eta=remaining/rate*1.15;
+            const cash=Number(corp.funds);
+            const offered=Number(offerFunds);
+            if(!(cash>=reserve&&corp.revenue-corp.expenses>0&&offered>0))
+                return {hold:false,reason:'capital/liquidity or profitability guard'};
+            // Conservative, benchmark-calibrated prior: TA2 can raise an
+            // ~11T quote by at least 4x, capped at 60T (below observed peaks).
+            // Native public mode-7 runs saved ~0.5h per IPO-cash doubling.
+            const projectedOffer=Math.max(offered,Math.min(4*offered,60e12));
+            const cashRatio=(cash+projectedOffer)/(cash+offered);
+            const benefit=Math.min(1.25*3600,0.5*3600*Math.log2(cashRatio));
+            // IPO still requires TA2. Earlier funding accelerates research:
+            // observed post-funding wait is 40-51% of pre-funding ETA.
+            // Charge 60% of remaining ETA as incremental cost; reserve a
+            // further 6 minutes for offer settlement/model uncertainty.
+            const incremental=eta*0.60+360;
+            const waitBudget=Math.max(0,Math.min(7200,(benefit-360)/0.60));
+            if(!(incremental<benefit&&eta<waitBudget))
+                return {hold:false,reason:'research delay exceeds projected growth saving',rate,remaining,eta,benefit,incremental,waitBudget};
+            if(adaptiveWaitDeadline===null)adaptiveWaitDeadline=nowGameSeconds+waitBudget;
+            if(nowGameSeconds+eta>adaptiveWaitDeadline)
+                return {hold:false,reason:'bounded hold budget exhausted',rate,remaining,eta,benefit,incremental,waitBudget};
+            return {hold:true,reason:'research ETA within projected growth saving',rate,remaining,eta,benefit,incremental,waitBudget};
+        }catch{return {hold:false,reason:'research or capital metrics unavailable'};}
+    }
     function shouldAcceptPrivateOffer({ round, offerFunds, bestOffer, readyBestOffer, threshold, missing, readyChecks, stagnantChecks, readyStagnantChecks, actionsTaken }) {
         if (actionsTaken > 0)
             return false;
@@ -3634,6 +3702,7 @@ export async function main(ns) {
             stagnantChecks = updatePrivateStageStagnation(offer.funds, previousBestOffer, stagnantChecks);
             await maintainPrivateInvestmentState(config.stageName, bestOffer);
             const corp = c.getCorporation();
+            if(round===3)observeR3Research();
             const policyThreshold = offerGoal(policy,round,getPrivateOfferThreshold(round, corp.funds ?? 0, corp.revenue ?? 0, useIncomeMode()),corp.funds);
             const threshold = round===3 ? Math.max(policyThreshold,r3MinOffer) : policyThreshold;
             const preScaleMissing = getPrivateStageMissing(config.stageName, { deferTa2: round === 3 && !r3RequireTa2 });
@@ -3681,6 +3750,15 @@ export async function main(ns) {
                 readyStagnantChecks,
                 actionsTaken: scaling.actions.length,
             })) {
+                if(round===3&&r3AdaptiveTa2){
+                    const decision=adaptiveR3Decision(offer.funds,corp,scaling.reserve);
+                    if(!adaptiveDecisionLogged||!decision.hold&&!adaptiveRelease){
+                        log(ns,`R3_ADAPTIVE_TA2 ${JSON.stringify({hold:decision.hold,offer:offer.funds,cash:corp.funds,gameSeconds:r3Updates*C.CYCLE_SECS/5,...decision})}`,false);
+                        adaptiveDecisionLogged=true;
+                    }
+                    if(decision.hold)continue;
+                    adaptiveRelease=true;
+                }
                 if (!confirmOffer(c,round,threshold)) { await ns.sleep(1000); continue; }
                 log(ns, `INFO: Accepted ${config.acceptedLabel} - received ${formatMoney(offer.funds)} ` +
                     `(threshold ${formatMoney(threshold)}).`, true, 'success');
