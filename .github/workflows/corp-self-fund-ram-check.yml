@@ -36,7 +36,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-      - name: Actual native self-funded founding after occupied RAM drains
+      - name: Actual native self-funded founding after occupied 32TiB RAM drains
         env:
           HACK_CORP_STARTUP_FIX: '1'
           HACK_FILE_MODULES: '1'
