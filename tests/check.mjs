@@ -169,7 +169,7 @@ const fakeHelpers={...helpers,instanceCount:async()=>1,getActiveSourceFiles:asyn
 const stub=new vm.SyntheticModule(Object.keys(fakeHelpers),function(){
     for(const [key,value] of Object.entries(fakeHelpers))this.setExport(key,value);
 });
-await trader.link(()=>stub);
+await trader.link(name=>name.endsWith('/helpers.js')?stub:modules.get(path.posix.resolve('/stocks',name).slice(1)));
 await trader.evaluate();
 const end=Error('end of ticks');
 await assert.rejects(trader.namespace.main({...home,getScriptName:()=> 'stocks/stockmaster.js',
@@ -229,9 +229,10 @@ const gang={inGang:()=>true,getMemberNames:()=>members.map(m=>m.name),getGangInf
     setMemberTask:(n,t)=>{members.find(m=>m.name===n).task=t;return true}};
 const gangHelpers={...helpers,tryGetBitNodeMultipliers:async()=>({GangSoftcap:1}),
     getNsDataThroughFile:async(_,code,file,args)=>vm.runInNewContext(code,{ns:{gang,args,getResetInfo:()=>({currentNode:2})}})};
-await gangScript.link(()=>new vm.SyntheticModule(Object.keys(gangHelpers),function(){
+const gangStub=new vm.SyntheticModule(Object.keys(gangHelpers),function(){
     for(const [key,value] of Object.entries(gangHelpers))this.setExport(key,value);
-}));
+});
+await gangScript.link(name=>name.endsWith('/helpers.js')?gangStub:modules.get(path.posix.resolve('/gangs',name).slice(1)));
 await gangScript.evaluate();
 await gangScript.namespace.startup({...ns,sleep:async()=>{gangInfo.respect+=0.01}});
 console.log('Starter gang',members.map(m=>m.task));
