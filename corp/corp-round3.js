@@ -45,7 +45,7 @@ export function privateStageRequiredUpgrade(stageName, name) {
     return targets?.[keys[name]] ?? 0;
 }
 export async function main(ns) {
-    const opts = parseOptions(ns, [...R3.argsSchema, ['r3-capital-reserve-pct', 65], ['r3-offer-peak-pct', 98.5], ['r3-ready-stagnation', 6], ['r3-post-funding-product-mult', 1], ['r3-min-offer', 0]], R3.ARG_ALIASES);
+    const opts = parseOptions(ns, [...R3.argsSchema, ['r3-capital-reserve-pct', 65], ['r3-offer-peak-pct', 98.5], ['r3-ready-stagnation', 6], ['r3-post-funding-product-mult', 1], ['r3-min-offer', 0], ['r3-require-ta2', false]], R3.ARG_ALIASES);
     const validRange = (value, lo, hi, fallback) => {
         const n = Number(value);
         return Number.isFinite(n) && n >= lo && n <= hi ? n : fallback;
@@ -55,6 +55,7 @@ export async function main(ns) {
     const r3ReadyStagnation = Math.ceil(validRange(opts['r3-ready-stagnation'], 0, 100, 6));
     const postFundingProductMult = validRange(opts['r3-post-funding-product-mult'],1,10,1);
     const r3MinOffer = validRange(opts['r3-min-offer'],0,1e15,0);
+    const r3RequireTa2=Boolean(opts['r3-require-ta2']);
     ns.disableLog('ALL');
     ns.clearLog();
     ns.ui.openTail();
@@ -3593,6 +3594,10 @@ export async function main(ns) {
             return false;
         if (readyChecks < C.PRIVATE_STAGE_ACCEPT_READY_CHECKS)
             return false;
+        if (round===3 && r3RequireTa2) {
+            try { if(!c.hasResearched(C.DIV_TOBACCO,"Market-TA.II"))return false; }
+            catch { return false; }
+        }
         // A newly ready trough is not a good reason to surrender fixed R3
         // equity. Preserve the observed high-water mark across spending and
         // readiness resets; require a short stable observation window.
@@ -3631,7 +3636,7 @@ export async function main(ns) {
             const corp = c.getCorporation();
             const policyThreshold = offerGoal(policy,round,getPrivateOfferThreshold(round, corp.funds ?? 0, corp.revenue ?? 0, useIncomeMode()),corp.funds);
             const threshold = round===3 ? Math.max(policyThreshold,r3MinOffer) : policyThreshold;
-            const preScaleMissing = getPrivateStageMissing(config.stageName, { deferTa2: round === 3 });
+            const preScaleMissing = getPrivateStageMissing(config.stageName, { deferTa2: round === 3 && !r3RequireTa2 });
             const scalingMaxActions = getPrivateStageEarlyBurstLimit(config.stageName, getPrivateStageReserve(config.stageName), offer.funds ?? 0, threshold, preScaleMissing, readyChecks);
             const scaling = runPrivateStageScalingBatch(config.stageName, {
                 offerFunds: offer.funds ?? 0,
@@ -3640,7 +3645,7 @@ export async function main(ns) {
                 stagnantChecks,
             }, scalingMaxActions);
             logPrivateStageActions(config.actionLabel, scaling.actions, scaling.reserve);
-            const missing = getPrivateStageMissing(config.stageName, { deferTa2: round === 3 });
+            const missing = getPrivateStageMissing(config.stageName, { deferTa2: round === 3 && !r3RequireTa2 });
             const stageReady = missing.length === 0 && scaling.actions.length === 0;
             if (stageReady) {
                 readyChecks++;
@@ -3659,7 +3664,7 @@ export async function main(ns) {
                 continue; // Read a fresh quote and balance after material settlement.
             }
             log(ns, `  Round ${offer.round} offer: ${formatMoney(offer.funds)} (best ${formatMoney(bestOffer)})`, false);
-            log(ns, `  Round ${offer.round} debug: ${formatPrivateStageDebug(config.stageName, corp, offer.funds ?? 0, bestOffer, bestReadyOffer, threshold, scaling.reserve, missing, readyChecks, stagnantChecks, { deferTa2: round === 3 })}`, false);
+            log(ns, `  Round ${offer.round} debug: ${formatPrivateStageDebug(config.stageName, corp, offer.funds ?? 0, bestOffer, bestReadyOffer, threshold, scaling.reserve, missing, readyChecks, stagnantChecks, { deferTa2: round === 3 && !r3RequireTa2 })}`, false);
             if ((offer.round ?? 0) > round) {
                 log(ns, `INFO: ${config.acceptedLabel} already accepted.`, true, 'info');
                 break;

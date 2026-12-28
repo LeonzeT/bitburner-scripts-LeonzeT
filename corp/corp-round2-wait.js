@@ -183,7 +183,9 @@ export function stepMaterialPrice(state, material, baseMarkup, utilization, cycl
 export async function main(ns) {
     let nextHandoff = null;
     const queueHandoff = (target,args) => {nextHandoff={target,args};};
-    const opts = parseOptions(ns, R2W.argsSchema, R2W.ARG_ALIASES);
+    const opts = parseOptions(ns, [...R2W.argsSchema,["round2-min-offer",0]], R2W.ARG_ALIASES);
+    const parsedMinimum=Number(opts["round2-min-offer"]);
+    const hardRound2Minimum=Number.isFinite(parsedMinimum)&&parsedMinimum>0?parsedMinimum:0;
     ns.disableLog('ALL');
     ns.clearLog();
     ns.ui.openTail();
@@ -1240,9 +1242,9 @@ export async function main(ns) {
             return shown.join(', ') + (list.length > shown.length ? ` (+${list.length - shown.length} more)` : '');
         }
         function getBn3HighBudgetAcceptTarget(offerFunds = latestRound2Offer) {
-            return isBn3HighBudgetForceSpikeEligible(offerFunds)
+            return Math.max(hardRound2Minimum,isBn3HighBudgetForceSpikeEligible(offerFunds)
                 ? (useBn3Hard5tGoal() ? R2W.ROUND2_BN3_HIGH_BUDGET_FORCE_SPIKE_ACCEPT_TARGET : offerGoal(policy,2,R2W.ROUND2_BN3_HIGH_BUDGET_FORCE_SPIKE_ACCEPT_TARGET))
-                : (useBn3Hard5tGoal() ? C.MIN_ROUND2 : offerGoal(policy,2,C.MIN_ROUND2));
+                : (useBn3Hard5tGoal() ? C.MIN_ROUND2 : offerGoal(policy,2,C.MIN_ROUND2)));
         }
         function resetBn3HighBudgetPostTargetState() {
             bn3HighBudgetPostTargetHoldActive = false;
@@ -8032,8 +8034,8 @@ export async function main(ns) {
                 const highBudgetAcceptDecision = offer.round === 2
                     ? getBn3HighBudgetPostTargetAcceptDecision(offer.funds, bestRound2Offer, stagnantRound2Checks)
                     : null;
-                const highBudgetAcceptTarget = highBudgetAcceptDecision?.acceptTarget ?? (useBn3Hard5tGoal() ? C.MIN_ROUND2 : offerGoal(policy,2,C.MIN_ROUND2));
-                if (offer.round === 2 &&
+                const highBudgetAcceptTarget = Math.max(hardRound2Minimum,highBudgetAcceptDecision?.acceptTarget ?? (useBn3Hard5tGoal() ? C.MIN_ROUND2 : offerGoal(policy,2,C.MIN_ROUND2)));
+                if (offer.round === 2 && offer.funds>=hardRound2Minimum &&
                     !highBudgetAcceptDecision?.hold &&
                     (offer.funds >= highBudgetAcceptTarget || (!useBn3HighBudgetRound2() && highBudgetAcceptDecision?.forceAccept))) {
                     if (!confirmOffer(c,2,Math.max(offer.funds,highBudgetAcceptTarget,300e9-c.getCorporation().funds))) { await ns.sleep(1000); continue; }
@@ -8045,8 +8047,8 @@ export async function main(ns) {
                 const bn3AcceptReason = offer.round === 2
                     ? getBn3Round2AcceptReason(offer.funds, bestRound2Offer, stagnantRound2Checks, bn3PragmaticFloorChecks)
                     : null;
-                if (bn3AcceptReason) {
-                    if (!confirmOffer(c,2,Math.max(offer.funds,300e9-c.getCorporation().funds))) { await ns.sleep(1000); continue; }
+                if (bn3AcceptReason && offer.funds>=hardRound2Minimum) {
+                    if (!confirmOffer(c,2,Math.max(offer.funds,hardRound2Minimum,300e9-c.getCorporation().funds))) { await ns.sleep(1000); continue; }
                     log(ns, `INFO: Accepted Round 2 BN3 ${bn3AcceptReason} - received ${formatMoney(offer.funds)} (best ${formatMoney(bestRound2Offer)}).`, true, 'success');
                     break;
                 }

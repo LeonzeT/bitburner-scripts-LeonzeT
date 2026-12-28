@@ -19,7 +19,7 @@ import { PRIVATE_STAGE_TARGETS, PRIVATE_STAGE_STRETCH_TARGETS, clamp, formatEta,
 import { COMMON as C, ROUND1_CONSTANTS as R1} from '/corp/corp-constants.js';
 // Names
 function parseOptions(ns) {
-    const defaults = Object.fromEntries(R1.argsSchema);
+    const defaults = Object.fromEntries([...R1.argsSchema,["round1-min-offer",0],["round1-high-growth",false],["round1-cash-recovery",false],["round1-exact-freeze",false],["round1-preferred-offer",0],["round1-adaptive",false]]);
     const opts = { ...defaults };
     for (let i = 0; i < ns.args.length; i++) {
         const arg = ns.args[i];
@@ -58,6 +58,13 @@ export async function main(ns) {
     ns.atExit(() => { try { releaseLock(); } catch { } });
 
     const policy = readProfile(ns);
+    const explicitRound1Minimum=Number(opts["round1-min-offer"]);
+    const hardRound1Minimum=Number.isFinite(explicitRound1Minimum)&&explicitRound1Minimum>0?explicitRound1Minimum:0;
+    const round1HighGrowth=Boolean(opts["round1-high-growth"])&&hardRound1Minimum>0;
+    const round1CashRecovery=Boolean(opts["round1-cash-recovery"])&&hardRound1Minimum>0;
+    const round1ExactFreeze=Boolean(opts["round1-exact-freeze"])&&hardRound1Minimum>0;
+    const preferredR1=Number(opts["round1-preferred-offer"]);
+    const adaptiveR1=Boolean(opts["round1-adaptive"])&&Number.isFinite(preferredR1)&&preferredR1>hardRound1Minimum&&hardRound1Minimum>0;
     let bn3HighBudgetRound2Locked = false;
     let bn3HighBudgetRound2StartFunds = 0;
     function log(ns, message, _terminal = false, _level = 'info') {
@@ -410,10 +417,10 @@ export async function main(ns) {
         return true;
     }
     function getRound1Target() {
-        return offerGoal(policy,1,C.ROUND1_ROUTE_TARGET);
+        return Math.max(offerGoal(policy,1,C.ROUND1_ROUTE_TARGET),hardRound1Minimum,adaptiveR1?preferredR1:0);
     }
     function getRound1SoftFloor() {
-        return offerGoal(policy,1,C.ROUND1_ROUTE_SOFT_FLOOR);
+        return Math.max(offerGoal(policy,1,C.ROUND1_ROUTE_SOFT_FLOOR),hardRound1Minimum);
     }
     function getRound1StagnationLimit() {
         return C.ROUND1_ROUTE_STAGNATION_LIMIT;
@@ -428,7 +435,7 @@ export async function main(ns) {
         return C.ROUND1_ROUTE_ADVERT_TARGET;
     }
     function getRound1FreezeRatio() {
-        return C.ROUND1_ROUTE_FREEZE_RATIO;
+        return round1HighGrowth||round1ExactFreeze?1:C.ROUND1_ROUTE_FREEZE_RATIO;
     }
 
     function getExperimentalRound1PrepCashReserve() {
@@ -2780,11 +2787,12 @@ export async function main(ns) {
             };
         }
         const stretch = shouldUseRound1Stretch(bestOffer, stagnantChecks);
-        const officeTarget = stretch ? C.ROUND1_REINVEST_OFFICE_STRETCH : C.ROUND1_REINVEST_OFFICE;
-        const warehouseTarget = stretch ? C.ROUND1_REINVEST_WAREHOUSE : getRound1WarehouseTarget();
-        const advertTarget = stretch ? C.ROUND1_REINVEST_ADVERT_STRETCH : C.ROUND1_REINVEST_ADVERT;
-        const smartFactoriesTarget = stretch ? C.ROUND1_REINVEST_SMART_FACTORIES_STRETCH : C.ROUND1_REINVEST_SMART_FACTORIES;
-        const smartStorageTarget = Math.max(getRound1SmartStorageTarget(), stretch ? C.ROUND1_REINVEST_SMART_STORAGE - 1 : C.ROUND1_REINVEST_SMART_STORAGE);
+        const highGrowth=round1HighGrowth&&stretch&&hardRound1Minimum>=500e9;
+        const officeTarget = highGrowth?12:stretch ? C.ROUND1_REINVEST_OFFICE_STRETCH : C.ROUND1_REINVEST_OFFICE;
+        const warehouseTarget = highGrowth?8:stretch ? C.ROUND1_REINVEST_WAREHOUSE : getRound1WarehouseTarget();
+        const advertTarget = highGrowth?10:stretch ? C.ROUND1_REINVEST_ADVERT_STRETCH : C.ROUND1_REINVEST_ADVERT;
+        const smartFactoriesTarget = highGrowth?8:stretch ? C.ROUND1_REINVEST_SMART_FACTORIES_STRETCH : C.ROUND1_REINVEST_SMART_FACTORIES;
+        const smartStorageTarget = highGrowth?6:Math.max(getRound1SmartStorageTarget(), stretch ? C.ROUND1_REINVEST_SMART_STORAGE - 1 : C.ROUND1_REINVEST_SMART_STORAGE);
         const reserve = getRound1ReinvestReserve(bestOffer);
         const materialFloor = -privateLimit(policy,1,c.getInvestmentOffer(),stretch ? C.ROUND1_REINVEST_MATERIAL_DEBT_STRETCH : C.ROUND1_REINVEST_MATERIAL_DEBT);
         const maxDebtPushSpend = stretch ? C.ROUND1_RE_PUSH_MAX_SPEND_STRETCH : C.ROUND1_RE_PUSH_MAX_SPEND;
@@ -2892,7 +2900,17 @@ export async function main(ns) {
                 round1ReinvestDebtSettleChecks--;
             }
             else if (currentOffer < bestOffer * C.ROUND1_RE_PUSH_OFFER_PCT) {
-                debtPushGateReason =
+                // A trimmed warehouse cannot restore a historical quote without
+                // rebuilding its boost stock. In the strict-target test only,
+                // allow a bounded, cash-funded recovery, never new debt.
+                const recoveryEligible=round1CashRecovery&&stagnantChecks>=24&&
+                    usage.avg<.72&&usage.peak<.88&&corpFunds()>reserve+1e9;
+                const recovery=recoveryEligible?await tryRound1ReinvestBoostTopUp(
+                    reserve,Math.min(2e9,corpFunds()-reserve),.78,.85):null;
+                if(recovery){
+                    round1ReinvestDebtSettleChecks=C.ROUND1_RE_PUSH_SETTLE_CHECKS;
+                    recordAction();actions.push(`Cash-only boost recovery: ${recovery.label} (${formatMoney(recovery.spend)})`);
+                }else debtPushGateReason =
                     `waiting for offer recovery (${formatMoney(currentOffer)} vs best ${formatMoney(bestOffer)})`;
             }
             else if (topUpWindowOpen) {
@@ -3447,6 +3465,18 @@ export async function main(ns) {
                 if (!confirmOffer(c,1,Math.max(offer.funds,100e9-c.getCorporation().funds))) { await ns.sleep(1000); continue; }
                 lockBn3HighBudgetRound2Profile(Number(offer.funds ?? 0));
                 log(ns, `INFO: Accepted Round 1 received ${formatMoney(offer.funds)}!`, true, 'success');
+                break;
+            }
+            // Explicit floor vs preferred stretch: never settle below the floor.
+            // Avoid waiting indefinitely for a slightly higher target once a
+            // healthy offer has plateaued close to its observed high-water mark.
+            const adaptiveNearPeak=adaptiveR1&&offer.round===1&&phase2PrepDone&&
+                stagnantChecks>=3&&offer.funds>=Math.max(hardRound1Minimum,round1SoftFloor,bestOffer*.99)&&
+                (bestOffer>=hardRound1Minimum*1.02||stagnantChecks>=12);
+            if(adaptiveNearPeak){
+                if(!confirmOffer(c,1,Math.max(offer.funds,hardRound1Minimum,100e9-c.getCorporation().funds))){await ns.sleep(1000);continue;}
+                lockBn3HighBudgetRound2Profile(Number(offer.funds??0));
+                log(ns,`INFO: Accepted adaptive Round 1 near-peak offer ${formatMoney(offer.funds)} (hard floor ${formatMoney(hardRound1Minimum)}, preferred ${formatMoney(round1Target)}).`,true,'success');
                 break;
             }
             const acceptExperimentalFrozenNearBest = offer.round === 1 &&
