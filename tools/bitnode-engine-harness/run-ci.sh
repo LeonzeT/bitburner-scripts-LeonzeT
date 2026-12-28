@@ -124,6 +124,7 @@ else
   fi
 fi
 printf 'mode=%s\nseed=%s\npolicy=%s\nprobe=%s\nsource_files=synthetic SF1=3 SF4=3 SF10=3\nmodule_adapter=file-esm\nrevision=%s\nengine=5b36fe243bf74d3b667a9224f3a8579e61b24f28\n' "$mode" "$seed" "$policy" "$probe" "$(git -C "$root" rev-parse HEAD)" > "$out/manifest.txt"
+printf 'seed_preimport=%s\nhost_yield_immediate=%s\n' "${HACK_SEED_PREIMPORT:-0}" "${HACK_HOST_YIELD_IMMEDIATE:-0}" >> "$out/manifest.txt"
 set +e
 timeout --kill-after=15s "$host_limit" bash "$root/tools/bitnode-engine-harness/run-bitnode.sh" "$profile" "$expected" "$root" 2 "$entry" "$args" 2>&1 | tee "$out/runner.log"
 rc=${PIPESTATUS[0]}
