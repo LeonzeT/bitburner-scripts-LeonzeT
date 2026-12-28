@@ -16,7 +16,9 @@ import {
     getActiveSourceFiles, tryGetBitNodeMultipliers, getStocksValue, unEscapeArrayArgs,
     formatMoney, formatDuration, formatNumber, getErrorInfo, tail, jsonReplacer
 } from './helpers.js'
+import { planFor as sequencePlanFor, nextTarget as sequenceNextTarget, projectVictory as sequenceProjectVictory } from './bitnode-sequence-pilot.js';
 const argsSchema = [ // The set of all command line arguments
+    ['bn-sequence-pilot', ''], // experimental legacy/reordered integer target selection; empty preserves old behavior
     ['gang-handoff-early-ram', false], // compare immediate affordable permanent RAM upgrade vs as-needed
     ['gang-handoff-pilot', false], // opt-in low-RAM native gang eligibility/launch and bounded RAM handoff
     ['early-aug-budget-pilot', false], // BN2 first-install protected savings and selective spending
@@ -252,9 +254,25 @@ export async function main(ns) {
         //    await initializeNewBitnode(ns);
         // Decide what the next-up bitnode should be
         const getSFLevel = bn => Number(bn + "." + ((dictOwnedSourceFiles[bn] || 0) + (resetInfo.currentNode == bn ? 1 : 0)));
-        const nextSfEarned = getSFLevel(resetInfo.currentNode);
-        const nextRecommendedSf = defaultBnOrder.find(v => v - Math.floor(v) > getSFLevel(Math.floor(v)) - Math.floor(v));
-        const nextRecommendedBn = Math.floor(nextRecommendedSf);
+        const sequenceName=options['bn-sequence-pilot'];
+        let nextSfEarned, nextRecommendedSf, nextRecommendedBn;
+        if(sequenceName) {
+            if(options['next-bn']) throw Error("The sequence pilot cannot be combined with --next-bn.");
+            const projected=sequenceProjectVictory(dictOwnedSourceFiles,resetInfo.currentNode);
+            nextSfEarned=`${resetInfo.currentNode}.${projected[resetInfo.currentNode]}`;
+            const target=sequenceNextTarget(sequencePlanFor(sequenceName),dictOwnedSourceFiles,resetInfo.currentNode);
+            if(!target) throw Error("The sequence pilot has no next target.");
+            nextRecommendedSf=target.token;
+            nextRecommendedBn=target.node;
+            // Journal the real source-file inventory and next plan decision.
+            ns.write('/Temp/bn-sequence-selection.txt',JSON.stringify({name:sequenceName,
+                current:resetInfo.currentNode,owned:dictOwnedSourceFiles,projected,next:target,
+                nodeReset:resetInfo.lastNodeReset}), 'w');
+        } else {
+            nextSfEarned=getSFLevel(resetInfo.currentNode);
+            nextRecommendedSf=defaultBnOrder.find(v => v - Math.floor(v) > getSFLevel(Math.floor(v)) - Math.floor(v));
+            nextRecommendedBn=Math.floor(nextRecommendedSf);
+        }
         nextBn = options['next-bn'] || nextRecommendedBn;
         log(ns, `INFO: After the current BN (${nextSfEarned}), the next recommended BN is ${nextRecommendedBn} until you have SF ${nextRecommendedSf}.` +
             `\nYou are currently earning SF${nextSfEarned}, and you already own the following source files: ` +
