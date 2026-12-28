@@ -1,7 +1,7 @@
-import { makeSupplyChain, batchInputDemand } from '/corp/corp-supply-chain.js';
+import { makeSupplyChain, batchInputDemand } from '/corp/public-corp-supply-chain.js';
 import { planBoostRefills, ta2SalesIncrement, eligibleDiscretionary, surplusAfterExport, materialSaleQuote } from '/corp/corp-public-policy.js';
-import { planCycleUpkeep } from '/corp/corp-morale-worker.js';
-import { makeWarehouseReliefFunctions } from '/corp/corp-warehouse-relief.js';
+import { planCycleUpkeep } from '/corp/public-corp-morale-worker.js';
+import { makeWarehouseReliefFunctions } from '/corp/public-corp-warehouse-relief.js';
 import { COMMON as C } from '/corp/corp-constants.js';
 import { workerLease } from "/corp/lifecycle.js";
 import { buyback, payout, readProfile } from '/corp/economics.js';
