@@ -7,7 +7,7 @@ export const TIER1_COMMON = Object.freeze({1:3,2:1,3:3,4:3,5:1});
 // BN15's ordinary daemon route is not presumed viable; a Labyrinth-specific
 // completion strategy would need its own native acceptance test first.
 export function parseTarget(token) {
-    if(typeof token!=="string") throw Error("Source-file targets must be strings or integer records, not decimals.");
+    if(typeof token!=="string") throw Error("Source-file targets must be strings declaring integer levels, not decimals.");
     const m=/^([1-9]\d*)\.([1-9]\d*|\*)$/.exec(token);
     if(!m) throw Error("Invalid Source-File target: "+token);
     const node=Number(m[1]), forever=m[2]==="*", level=forever?null:Number(m[2]);
