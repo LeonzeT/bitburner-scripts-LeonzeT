@@ -1,0 +1,154 @@
+name: Faster native BitNode completion trial (48h game horizon)
+on:
+  push:
+    branches: [bitnode-completion-fast-rng-pilot]
+    paths:
+      - '.github/workflows/bitnode-completion-fast-rng.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: bitnode-completion-fast-rng-${{ github.ref }}
+  cancel-in-progress: false
+env:
+  HACK_SEED_PREIMPORT: '1'
+  HACK_HOST_YIELD_IMMEDIATE: '1'
+  HACK_COMPLETION_HORIZON_SECONDS: '172800'
+  HACK_COMPLETION_TIMING: '1'
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Confirm runtime scripts exactly match earlier completion benchmark
+        shell: bash
+        run: |
+          set -euo pipefail
+          frozen=1d1801781bb07547f666c695f31efa9d3bb204e2
+          git fetch --no-tags --depth=1 origin "$frozen"
+          git diff --exit-code "$frozen" HEAD -- . ':(exclude)tools/bitnode-engine-harness/**' ':(exclude).github/workflows/**'
+          echo "FROZEN_STRATEGY_GATE exact runtime tree matches previous native completion run 52349407426"
+      - name: Native progression instrumentation and configuration gate
+        run: |
+          bash tools/bitnode-engine-harness/run-ci.sh completion-check 126 on
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          d=Path("ci-benchmark-results")
+          r=json.loads((d/"workload.json").read_text())
+          m=dict(l.split("=",1) for l in (d/"manifest.txt").read_text().splitlines() if "=" in l)
+          expected={"gang-handoff-pilot":True,"idle-crime-pilot":True,"headless-pilot":True,"benchmark-skip-go":True,
+                    "disable-casino":True,"disable-casino-crimes":True,"disable-auto-destroy-bn":False,"no-tail-windows":True,
+                    "corp-mode":"off","disable-bladeburner":True,"next-bn":1,"early-aug-budget-pilot":True}
+          assert r["node"]==2 and r["nodeTransition"] is None
+          assert r["cycleCount"]==3000 and r["trace"][-1]["seconds"]==600
+          assert all(s["nodeProgress"]["node"]==2 and "daemonHackReady" in s["nodeProgress"] for s in r["trace"])
+          assert r["preimportRng"] is True and m["seed_preimport"]==m["host_yield_immediate"]=="1"
+          assert m["engine"]=="5b36fe243bf74d3b667a9224f3a8579e61b24f28"
+          assert m["seed"]=="126" and m["policy"]=="on" and json.loads(m["strategy_config"])==expected
+          assert not any(r[k] for k in ("errors","consoleErrors","nativeErrors"))
+          print("FAST_COMPLETION_GATE native clock, source node, actual instrumentation and original strategy config validated")
+          PY
+      - name: Preserve instrumentation evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fast-native-completion-gate
+          path: ci-benchmark-results/
+          retention-days: 7
+          if-no-files-found: warn
+  regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Exact previously validated 3.5h native progression and reset regression
+        run: |
+          bash tools/bitnode-engine-harness/run-ci.sh timer-control 0 on
+          node - <<'JS'
+          const fs=require("node:fs"),{createHash}=require("node:crypto"),assert=require("node:assert/strict");
+          const dir="ci-benchmark-results/";
+          const rows=fs.readFileSync(dir+"samples.jsonl","utf8").trim().split(/\r?\n/).map(JSON.parse);
+          const r=JSON.parse(fs.readFileSync(dir+"workload.json","utf8"));
+          const stable=o=>Array.isArray(o)?o.map(stable):o&&typeof o==="object"?Object.fromEntries(Object.keys(o).sort().map(k=>[k,stable(o[k])])):o;
+          const hash=o=>createHash("sha256").update(JSON.stringify(stable(o))).digest("hex");
+          assert.equal(rows.length,70);assert.equal(r.cycleCount,63000);
+          assert.equal(r.preimportRng,true);assert.equal(r.seed,3011500821);
+          assert.equal(r.nodeTransition,null);
+          for(const k of ["errors","consoleErrors","nativeErrors"])assert.deepEqual(r[k],[]);
+          // Canonical hashes independently derived from raw HACK_SAMPLE and
+          // NATIVE_AUG_RESET logs of validated run 52388045359 / 162046879660.
+          const states=hash(rows),resets=hash(r.resetHistory);
+          console.log("FAST_NATIVE_REGRESSION_DIGEST",JSON.stringify({states,resets,seed:r.seed}));
+          assert.equal(states,"98193eb025bad206d4464186d8d8f659acb48100fadd3eccdcbbf373613f0486");
+          assert.equal(resets,"887b51f9b13995d7fb92c2d35e65091c6e66148a71b2315ed8321a91313200fd");
+          console.log("FAST_NATIVE_REGRESSION_GATE 70 complete state records, native reset and terminal RNG state exact");
+          JS
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: fast-native-regression
+          path: ci-benchmark-results/
+          retention-days: 7
+          if-no-files-found: warn
+  comparison:
+    needs: [gate,regression]
+    runs-on: ubuntu-latest
+    timeout-minutes: 170
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        seed: [0,126]
+        policy: ['off','on']
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Native progression until actual verified victory or bounded censor
+        env:
+          SEED: ${{ matrix.seed }}
+          POLICY: ${{ matrix.policy }}
+        run: bash tools/bitnode-engine-harness/run-ci.sh completion-comparison "$SEED" "$POLICY"
+      - name: Preserve native milestones, timing, reset history and timeout journals
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-seed-${{ matrix.seed }}-${{ matrix.policy }}
+          path: ci-benchmark-results/
+          retention-days: 7
+          if-no-files-found: warn
+  summarize:
+    needs: [gate,regression,comparison]
+    if: always() && needs.gate.result == 'success' && needs.regression.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: native-seed-*
+          path: native-results
+      - name: Native completion and censored common-clock progress
+        run: python3 tools/bitnode-engine-harness/summarize-fast-completion-ci.py native-results comparison-results
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fast-native-completion-summary
+          path: comparison-results/
+          retention-days: 7
