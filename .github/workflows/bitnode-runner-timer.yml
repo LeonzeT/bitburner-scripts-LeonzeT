@@ -1,0 +1,97 @@
+name: Native simulator host timer diagnostic
+on:
+  push:
+    branches: [bitnode-runner-timer-pilot]
+    paths:
+      - '.github/workflows/bitnode-runner-timer.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: bitnode-runner-timer-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Confirm real async timer resource tracing and virtual clock
+        run: |
+          bash tools/bitnode-engine-harness/run-ci.sh timer-gate 0 on
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          d=Path("ci-benchmark-results")
+          r=json.loads((d/"workload.json").read_text())
+          t=[json.loads(l) for l in (d/"host-timers.jsonl").read_text().splitlines()]
+          assert r["cycleCount"]==2700 and r["trace"][-1]["seconds"]==540
+          assert not any(r[k] for k in ("errors","consoleErrors","nativeErrors"))
+          assert len(t)==3 and all(x["virtualMs"]==180000 and x["hostMs"]>0 for x in t)
+          assert sum(b["fired"] for x in t for b in x["buckets"].values())>100
+          print("HOST_TIMER_GATE real timer resources, actual host durations, native virtual clock verified")
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: runner-timer-gate
+          path: ci-benchmark-results/
+          retention-days: 7
+          if-no-files-found: warn
+  comparison:
+    needs: gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arm: control
+            mode: timer-control
+          - arm: sampled
+            mode: timer-trace
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Matched native post-reset host timer tracing
+        env:
+          MODE: ${{ matrix.mode }}
+        run: bash tools/bitnode-engine-harness/run-ci.sh "$MODE" 0 on
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: runner-profile-${{ matrix.arm }}
+          path: ci-benchmark-results/
+          retention-days: 7
+          if-no-files-found: warn
+  summarize:
+    needs: [gate, comparison]
+    if: always() && needs.gate.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: runner-profile-*
+          path: profile-results
+      - name: Compare exact seeded state and aggregate real host timer origins
+        run: |
+          python3 tools/bitnode-engine-harness/summarize-runner-profile.py profile-results profile-summary
+          python3 tools/bitnode-engine-harness/summarize-timer-ci.py profile-results profile-summary
+      - uses: actions/upload-artifact@v4
+        with:
+          name: runner-timer-summary
+          path: profile-summary/
+          retention-days: 7
