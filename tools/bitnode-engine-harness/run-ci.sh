@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # CI-only, synthetic Source-File fixture. No user save or secrets are read.
 set -euo pipefail
-mode="${1:?smoke, diagnostic, import-probe, analyzer-probe, startup-check, contract-probe, comparison, or multi-comparison}"
+mode="${1:?smoke, diagnostic, import-probe, analyzer-probe, startup-check, contract-probe, comparison, multi-comparison, completion-check, or completion-comparison}"
 seed="${2:-0}"
 policy="${3:-off}"
 probe="${4:-full}"
 [[ "$probe" == full || "$probe" == import-only || "$probe" == no-import || "$probe" == default || "$probe" == forced-fallback || "$probe" == legacy || "$probe" == direct || "$probe" == absent-original || "$probe" == absent-guarded || "$probe" == absent-forced || "$probe" == present-guarded || "$probe" == present-original || "$probe" == present-forced ]]
-[[ "$mode" == smoke || "$mode" == diagnostic || "$mode" == import-probe || "$mode" == analyzer-probe || "$mode" == startup-check || "$mode" == contract-probe || "$mode" == comparison || "$mode" == multi-comparison ]]
+[[ "$mode" == smoke || "$mode" == diagnostic || "$mode" == import-probe || "$mode" == analyzer-probe || "$mode" == startup-check || "$mode" == contract-probe || "$mode" == comparison || "$mode" == multi-comparison || "$mode" == completion-check || "$mode" == completion-comparison ]]
 [[ "$seed" == 0 || "$seed" == 42 || "$seed" == 84 || "$seed" == 126 ]]
 [[ "$policy" == off || "$policy" == on ]]
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -44,6 +44,18 @@ else
   elif [[ "$mode" == multi-comparison ]]; then
     export HACK_DURATION_SECONDS=43200 HACK_REQUIRE_GANG=1 BN_STOP_RESET_COUNT=3 BN_POST_RESET_SECONDS=900 HACK_WALL_TIMEOUT_MS=5400000
     host_limit=95m
+  elif [[ "$mode" == completion-check || "$mode" == completion-comparison ]]; then
+    # Native victory is only enabled on the fresh synthetic benchmark.
+    # No gifted progress; change the observation window, not the strategy.
+    export BN_OBSERVE_COMPLETION=1
+    config="$(python3 -c 'import json,sys; p=json.loads(sys.argv[1]); p["disable-auto-destroy-bn"]=False; p["next-bn"]=1; print(json.dumps(p))' "$config")"
+    if [[ "$mode" == completion-check ]]; then
+      export HACK_DURATION_SECONDS=600 HACK_SAMPLE_SECONDS=30 HACK_DIAG_JSONL="$out/startup.jsonl"
+      host_limit=12m
+    else
+      export HACK_DURATION_SECONDS=86400 HACK_REQUIRE_GANG=1 HACK_SAMPLE_SECONDS=180 HACK_WALL_TIMEOUT_MS=9000000
+      host_limit=155m
+    fi
   elif [[ "$mode" == startup-check ]]; then
     export HACK_DURATION_SECONDS=600 HACK_SAMPLE_SECONDS=30 HACK_DIAG_JSONL="$out/startup.jsonl"
     host_limit=12m
