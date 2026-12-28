@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # CI-only, synthetic Source-File fixture. No user save or secrets are read.
 set -euo pipefail
-mode="${1:?smoke, diagnostic, import-probe, analyzer-probe, startup-check, or comparison}"
+mode="${1:?smoke, diagnostic, import-probe, analyzer-probe, startup-check, contract-probe, comparison, or multi-comparison}"
 seed="${2:-0}"
 policy="${3:-off}"
 probe="${4:-full}"
-[[ "$probe" == full || "$probe" == import-only || "$probe" == no-import || "$probe" == default || "$probe" == forced-fallback || "$probe" == absent-original || "$probe" == absent-guarded || "$probe" == absent-forced || "$probe" == present-guarded || "$probe" == present-original || "$probe" == present-forced ]]
-[[ "$mode" == smoke || "$mode" == diagnostic || "$mode" == import-probe || "$mode" == analyzer-probe || "$mode" == startup-check || "$mode" == comparison ]]
-[[ "$seed" == 0 || "$seed" == 42 ]]
+[[ "$probe" == full || "$probe" == import-only || "$probe" == no-import || "$probe" == default || "$probe" == forced-fallback || "$probe" == legacy || "$probe" == direct || "$probe" == absent-original || "$probe" == absent-guarded || "$probe" == absent-forced || "$probe" == present-guarded || "$probe" == present-original || "$probe" == present-forced ]]
+[[ "$mode" == smoke || "$mode" == diagnostic || "$mode" == import-probe || "$mode" == analyzer-probe || "$mode" == startup-check || "$mode" == contract-probe || "$mode" == comparison || "$mode" == multi-comparison ]]
+[[ "$seed" == 0 || "$seed" == 42 || "$seed" == 84 || "$seed" == 126 ]]
 [[ "$policy" == off || "$policy" == on ]]
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 out="$root/ci-benchmark-results"
@@ -35,9 +35,15 @@ if [[ "$mode" == smoke ]]; then
   entry=smoke
 else
   export BN_REQUIRE_AUTOPILOT=1 BN_SLEEVE_CASH_TARGET=300000
-  if [[ "$mode" == analyzer-probe ]]; then
+  if [[ "$mode" == contract-probe ]]; then
+    export HACK_DURATION_SECONDS=5 HACK_SAMPLE_SECONDS=1 HACK_DIAG_JSONL="$out/startup.jsonl" HACK_CONTRACT_PROBE="$probe"
+    host_limit=5m
+  elif [[ "$mode" == analyzer-probe ]]; then
     export HACK_DURATION_SECONDS=2 HACK_SAMPLE_SECONDS=1 HACK_DIAG_JSONL="$out/startup.jsonl" HACK_IMPORT_PROBE="$probe" HACK_ANALYZER_PROBE="$probe"
     host_limit=5m
+  elif [[ "$mode" == multi-comparison ]]; then
+    export HACK_DURATION_SECONDS=43200 HACK_REQUIRE_GANG=1 BN_STOP_RESET_COUNT=3 BN_POST_RESET_SECONDS=900 HACK_WALL_TIMEOUT_MS=5400000
+    host_limit=95m
   elif [[ "$mode" == startup-check ]]; then
     export HACK_DURATION_SECONDS=600 HACK_SAMPLE_SECONDS=30 HACK_DIAG_JSONL="$out/startup.jsonl"
     host_limit=12m
@@ -52,7 +58,14 @@ else
   fi
   export BN_AUTOPILOT_CONFIG_JSON="$(python3 -c 'import json,sys; p=json.loads(sys.argv[1]); p["early-aug-budget-pilot"]=sys.argv[2]=="on"; print(json.dumps(p))' "$config" "$policy")"
   entry=autopilot.js
-  if [[ "$mode" == analyzer-probe ]]; then
+  if [[ "$mode" == contract-probe ]]; then
+    unset BN_REQUIRE_AUTOPILOT
+    case "$probe" in
+      legacy) entry=Tasks/contractor.js.solver.js ;;
+      direct) entry=coding-contracts.js ;;
+      *) exit 2 ;;
+    esac
+  elif [[ "$mode" == analyzer-probe ]]; then
     unset BN_REQUIRE_AUTOPILOT
     entry=analyze-hack.js
     case "$probe" in
