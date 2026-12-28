@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # CI-only, synthetic Source-File fixture. No user save or secrets are read.
 set -euo pipefail
-mode="${1:?smoke, diagnostic, import-probe, analyzer-probe, or comparison}"
+mode="${1:?smoke, diagnostic, import-probe, analyzer-probe, startup-check, or comparison}"
 seed="${2:-0}"
 policy="${3:-off}"
 probe="${4:-full}"
-[[ "$probe" == full || "$probe" == import-only || "$probe" == no-import || "$probe" == default || "$probe" == forced-fallback ]]
-[[ "$mode" == smoke || "$mode" == diagnostic || "$mode" == import-probe || "$mode" == analyzer-probe || "$mode" == comparison ]]
+[[ "$probe" == full || "$probe" == import-only || "$probe" == no-import || "$probe" == default || "$probe" == forced-fallback || "$probe" == absent-guarded || "$probe" == absent-forced || "$probe" == present-guarded || "$probe" == present-original || "$probe" == present-forced ]]
+[[ "$mode" == smoke || "$mode" == diagnostic || "$mode" == import-probe || "$mode" == analyzer-probe || "$mode" == startup-check || "$mode" == comparison ]]
 [[ "$seed" == 0 || "$seed" == 42 ]]
 [[ "$policy" == off || "$policy" == on ]]
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -37,6 +37,9 @@ else
   if [[ "$mode" == analyzer-probe ]]; then
     export HACK_DURATION_SECONDS=2 HACK_SAMPLE_SECONDS=1 HACK_DIAG_JSONL="$out/startup.jsonl" HACK_IMPORT_PROBE="$probe" HACK_ANALYZER_PROBE="$probe"
     host_limit=5m
+  elif [[ "$mode" == startup-check ]]; then
+    export HACK_DURATION_SECONDS=600 HACK_SAMPLE_SECONDS=30 HACK_DIAG_JSONL="$out/startup.jsonl"
+    host_limit=12m
   elif [[ "$mode" == import-probe ]]; then
     export HACK_DURATION_SECONDS=5 HACK_SAMPLE_SECONDS=1 HACK_DIAG_JSONL="$out/startup.jsonl" HACK_IMPORT_PROBE="$probe"
     host_limit=5m
@@ -52,8 +55,14 @@ else
     unset BN_REQUIRE_AUTOPILOT
     entry=analyze-hack.js
     case "$probe" in
-      default) args='["--all","--silent"]' ;;
-      forced-fallback) args='["--all","--silent","--disable-formulas-api"]' ;;
+      default|absent-guarded) args='["--all","--silent"]' ;;
+      forced-fallback|absent-forced) args='["--all","--silent","--disable-formulas-api"]' ;;
+      present-guarded) export HACK_ANALYZER_PRESENT=1; args='["--all","--silent"]' ;;
+      present-original)
+        export HACK_ANALYZER_PRESENT=1 HACK_ANALYZER_ORIGINAL="$RUNNER_TEMP/original-analyze-hack.js"
+        git -C "$root" show 429d1edc7dd985f6c04b4437449f34f52edfb768:analyze-hack.js > "$HACK_ANALYZER_ORIGINAL"
+        args='["--all","--silent"]' ;;
+      present-forced) export HACK_ANALYZER_PRESENT=1; args='["--all","--silent","--disable-formulas-api"]' ;;
       *) exit 2 ;;
     esac
   elif [[ "$mode" == import-probe && "$probe" != full ]]; then
