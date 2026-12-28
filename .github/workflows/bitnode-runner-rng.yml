@@ -1,0 +1,197 @@
+name: Native pre-import RNG capture and matched timer fidelity
+on:
+  push:
+    branches: [bitnode-runner-rng-pilot]
+    paths:
+      - '.github/workflows/bitnode-runner-rng.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: bitnode-runner-rng-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  proof:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Native probe consumes pre-import seeded RNG across processes
+        shell: bash
+        run: |
+          set -euo pipefail
+          here="$GITHUB_WORKSPACE/tools/bitnode-engine-harness"
+          engine="$RUNNER_TEMP/rng-proof-engine"
+          logs="$GITHUB_WORKSPACE/rng-proof-logs"
+          mkdir -p "$logs"
+          git clone --quiet --depth 1 --branch v3.0.2 https://github.com/bitburner-official/bitburner-src.git "$engine"
+          cd "$engine"
+          test "$(git rev-parse HEAD)" = 5b36fe243bf74d3b667a9224f3a8579e61b24f28
+          npm ci --cache "$RUNNER_TEMP/npm-cache" --ignore-scripts --no-audit --no-fund > "$logs/npm.log" 2>&1
+          cp "$here/RunnerNativeProbeRng.test.ts" "$here/RunnerSeedBootstrap.cjs" test/jest/
+          cp "$here/jest.runner-rng.config.cjs" .
+          for mode in late preimport; do
+            for trial in 0-a 0-b 42-a; do
+              seed=${trial%-*}
+              args=(--runInBand)
+              if [[ "$mode" == preimport ]]; then args+=(--config "$engine/jest.runner-rng.config.cjs"); fi
+              echo "Starting $mode/$trial"
+              HACK_PROBE_MODE="$mode" HACK_SEED="$seed" timeout --kill-after=10s 150s \
+                ./node_modules/.bin/jest "${args[@]}" test/jest/RunnerNativeProbeRng.test.ts 2>&1 | tee "$logs/$mode-$trial.log"
+            done
+          done
+          python3 - "$logs" <<'PY'
+          import json,sys
+          from pathlib import Path
+          root=Path(sys.argv[1])
+          data={}
+          for mode in ("late","preimport"):
+              for trial in ("0-a","0-b","42-a"):
+                  lines=(root/f"{mode}-{trial}.log").read_text().splitlines()
+                  rows=[json.loads(l.split("PROBE_RNG_EVIDENCE ",1)[1]) for l in lines if "PROBE_RNG_EVIDENCE " in l]
+                  assert len(rows)==1,(mode,trial,len(rows))
+                  data[mode,trial]=rows[0]
+          for trial in ("0-a","0-b","42-a"):
+              late,pre=data["late",trial],data["preimport",trial]
+              assert late["observed"]["calls"]==0 and late["actual"]!=late["expected"]
+              assert pre["observed"]["calls"]==120 and pre["observed"]["state"]==pre["expectedState"] and pre["actual"]==pre["expected"]
+          assert data["late","0-a"]["actual"]!=data["late","0-b"]["actual"]
+          assert data["preimport","0-a"]["actual"]==data["preimport","0-b"]["actual"]
+          assert data["preimport","0-a"]["actual"]!=data["preimport","42-a"]["actual"]
+          print("PROBE_RNG_GATE same-seed late replacement diverges and consumes zero seeded draws; pre-import replay exact (120 draws) and different seed distinct")
+          (root/"rng-proof.json").write_text(json.dumps({f"{m}-{t}":v for (m,t),v in data.items()},indent=2)+"\n")
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: rng-probe-proof
+          path: rng-proof-logs/
+          retention-days: 7
+          if-no-files-found: warn
+  clock:
+    needs: proof
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        timer: ['0','1']
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Exact virtual worker clock with pre-import seeded native runner
+        env:
+          HACK_SEED_PREIMPORT: '1'
+          HACK_HOST_YIELD_IMMEDIATE: ${{ matrix.timer }}
+        run: |
+          bash tools/bitnode-engine-harness/run-ci.sh smoke 0 off
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          r=json.loads(Path("ci-benchmark-results/workload.json").read_text())
+          assert r["preimportRng"] is True and not any(r[k] for k in ("errors","consoleErrors","nativeErrors"))
+          print("RNG_CLOCK_GATE pre-import RNG and actual worker clock passed")
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: rng-clock-${{ matrix.timer }}
+          path: ci-benchmark-results/
+          retention-days: 7
+          if-no-files-found: warn
+  comparison:
+    needs: [proof,clock]
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - seed: 0
+            runner: original
+            instrument: control
+            mode: timer-control
+            timer: '0'
+          - seed: 0
+            runner: original
+            instrument: trace
+            mode: timer-trace
+            timer: '0'
+          - seed: 0
+            runner: immediate
+            instrument: control
+            mode: timer-control
+            timer: '1'
+          - seed: 0
+            runner: immediate
+            instrument: trace
+            mode: timer-trace
+            timer: '1'
+          - seed: 42
+            runner: original
+            instrument: control
+            mode: timer-control
+            timer: '0'
+          - seed: 42
+            runner: immediate
+            instrument: control
+            mode: timer-control
+            timer: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Matched synthetic native progression, 12600 game seconds
+        env:
+          MODE: ${{ matrix.mode }}
+          SEED: ${{ matrix.seed }}
+          HACK_SEED_PREIMPORT: '1'
+          HACK_HOST_YIELD_IMMEDIATE: ${{ matrix.timer }}
+        run: |
+          bash tools/bitnode-engine-harness/run-ci.sh "$MODE" "$SEED" on
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          r=json.loads(Path("ci-benchmark-results/workload.json").read_text())
+          assert r["preimportRng"] is True and r["cycleCount"]==63000
+          assert not any(r[k] for k in ("errors","consoleErrors","nativeErrors"))
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: rng-arm-${{ matrix.seed }}-${{ matrix.runner }}-${{ matrix.instrument }}
+          path: ci-benchmark-results/
+          retention-days: 7
+          if-no-files-found: warn
+  summarize:
+    needs: [proof,clock,comparison]
+    if: always() && needs.proof.result == 'success' && needs.clock.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: rng-arm-*
+          path: rng-results
+      - name: Exact same-seed checkpoint, repeated trajectory and holdout comparison
+        run: python3 tools/bitnode-engine-harness/summarize-rng-ci.py rng-results rng-summary
+      - uses: actions/upload-artifact@v4
+        with:
+          name: runner-rng-summary
+          path: rng-summary/
+          retention-days: 7
