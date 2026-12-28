@@ -6,7 +6,7 @@ seed="${2:-0}"
 policy="${3:-off}"
 probe="${4:-full}"
 [[ "$probe" == full || "$probe" == import-only || "$probe" == no-import || "$probe" == default || "$probe" == forced-fallback || "$probe" == legacy || "$probe" == direct || "$probe" == absent-original || "$probe" == absent-guarded || "$probe" == absent-forced || "$probe" == present-guarded || "$probe" == present-original || "$probe" == present-forced ]]
-[[ "$mode" == smoke || "$mode" == diagnostic || "$mode" == import-probe || "$mode" == analyzer-probe || "$mode" == startup-check || "$mode" == contract-probe || "$mode" == comparison || "$mode" == multi-comparison || "$mode" == completion-check || "$mode" == completion-comparison || "$mode" == profile-gate || "$mode" == profile-control || "$mode" == profile-sampled ]]
+[[ "$mode" == smoke || "$mode" == diagnostic || "$mode" == import-probe || "$mode" == analyzer-probe || "$mode" == startup-check || "$mode" == contract-probe || "$mode" == comparison || "$mode" == multi-comparison || "$mode" == completion-check || "$mode" == completion-comparison || "$mode" == profile-gate || "$mode" == profile-control || "$mode" == profile-sampled || "$mode" == timer-gate || "$mode" == timer-control || "$mode" == timer-trace ]]
 [[ "$seed" == 0 || "$seed" == 42 || "$seed" == 84 || "$seed" == 126 ]]
 [[ "$policy" == off || "$policy" == on ]]
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -44,6 +44,17 @@ else
   elif [[ "$mode" == multi-comparison ]]; then
     export HACK_DURATION_SECONDS=43200 HACK_REQUIRE_GANG=1 BN_STOP_RESET_COUNT=3 BN_POST_RESET_SECONDS=900 HACK_WALL_TIMEOUT_MS=5400000
     host_limit=95m
+  elif [[ "$mode" == timer-gate || "$mode" == timer-control || "$mode" == timer-trace ]]; then
+    export HACK_PERF_DIR="$out" BN_OBSERVE_COMPLETION=1 HACK_SAMPLE_SECONDS=180
+    config="$(python3 -c 'import json,sys; p=json.loads(sys.argv[1]); p["disable-auto-destroy-bn"]=False; p["next-bn"]=1; print(json.dumps(p))' "$config")"
+    if [[ "$mode" == timer-gate ]]; then
+      export HACK_DURATION_SECONDS=540 HACK_HOST_TIMER_TRACE=1 HACK_HOST_TIMER_START=0 HACK_HOST_TIMER_END=540
+      host_limit=12m
+    else
+      export HACK_DURATION_SECONDS=12600 HACK_REQUIRE_GANG=1 HACK_WALL_TIMEOUT_MS=3600000
+      host_limit=65m
+      if [[ "$mode" == timer-trace ]]; then export HACK_HOST_TIMER_TRACE=1 HACK_HOST_TIMER_START=10620 HACK_HOST_TIMER_END=11520; fi
+    fi
   elif [[ "$mode" == profile-gate || "$mode" == profile-control || "$mode" == profile-sampled ]]; then
     export HACK_PERF_DIR="$out" BN_OBSERVE_COMPLETION=1
     config="$(python3 -c 'import json,sys; p=json.loads(sys.argv[1]); p["disable-auto-destroy-bn"]=False; p["next-bn"]=1; print(json.dumps(p))' "$config")"
