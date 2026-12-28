@@ -6,7 +6,8 @@ import { createHash } from "node:crypto";
 import { resolve, relative } from "node:path";
 import { Player } from "../../src/Player";
 import { getSellTransactionGain } from "../../src/StockMarket/StockMarketHelpers";
-import { FactionName, PositionType } from "../../src/Enums";
+import { FactionName, PositionType, CodingContractName } from "../../src/Enums";
+import { CodingContract, CodingContractRewardType } from "../../src/CodingContract/Contract";
 import { enterBitNode } from "../../src/RedPill";
 import { getDefaultBitNodeOptions } from "../../src/BitNode/BitNodeUtils";
 import { GetServerOrThrow, GetAllServers, saveAllServers } from "../../src/Server/AllServers";
@@ -259,6 +260,7 @@ test("BitNode progression pilot: native autopilot, worker scheduling, and game e
             handoff:handoffStatus,homeRamUpgradeCost:Player.getUpgradeHomeRamCost(),gang:Player.gang?{deathsObservedDuringEngineUpdates:gangDeaths,members:Player.gang.members.length,territory:Player.gang.getTerritory(),power:Player.gang.getPower(),respect:Player.gang.respect,wantedPenalty:Player.gang.getWantedPenalty()}:null,workers:workerScripts.size,rooted:all.filter(s=>s.hasAdminRights).length,homeRam:home.maxRam,homeUsed:home.ramUsed,cashSources:{...Player.moneySourceA},
             running:[...workerScripts.values()].map(w=>({name:w.name,host:w.hostname,threads:w.scriptRef.threads})).slice(0,30)});
     };
+    const contractFixtures:CodingContract[]=[];
     let launch:any;const ramCatalog:Record<string,number|null>={};
     try{
         startupDiagnostic("initial:beforeObserve",{startingHome,startingCash,startingHack,mode});
@@ -278,7 +280,20 @@ test("BitNode progression pilot: native autopilot, worker scheduling, and game e
             }
             console.log("NATIVE_RAM_CATALOG "+JSON.stringify(ramCatalog));
             startupDiagnostic("catalog:complete",{ramCatalog});
-            const args=JSON.parse(process.env.HACK_ARGS_JSON||"[]");
+            let args=JSON.parse(process.env.HACK_ARGS_JSON||"[]");
+            if(process.env.HACK_CONTRACT_PROBE){
+                // Native, fixed test contracts only in isolated regression runs.
+                expect(["Tasks/contractor.js.solver.js","coding-contracts.js"]).toContain(mode);
+                const inputs=["25525511135","0000","101023","2252215287","999999999999"];
+                for(const [i,input] of inputs.entries()){
+                    const contract=new CodingContract("ip-regression-"+i+".cct",CodingContractName.GenerateIPAddresses,{type:CodingContractRewardType.Money});
+                    contract.state=input;
+                    home.addContract(contract);
+                    contractFixtures.push(contract);
+                }
+                if(mode==="Tasks/contractor.js.solver.js")args=[JSON.stringify(contractFixtures.map(c=>({contract:c.fn,hostname:"home",type:c.type,dataJson:JSON.stringify(c.getData())})))];
+                startupDiagnostic("contract:fixture",{mode,inputs,expected:contractFixtures.map(c=>c.getAnswer())});
+            }
             // Persist the test's chosen options so the actual native reset
             // callback (which launches a bare entrypoint) retains the policy.
             startupDiagnostic("config:beforeAutopilot");
@@ -353,6 +368,12 @@ test("BitNode progression pilot: native autopilot, worker scheduling, and game e
                 startupDiagnostic("analyzer:output:raw",{count:result.length,sha:createHash("sha256").update(JSON.stringify(result)).digest("hex"),nonFinite:result.filter((v:any)=>typeof v.hostname!=="string"||!Number.isFinite(v.gainRate)||!Number.isFinite(v.expRate)).map((v:any)=>v.hostname)});
                 expect(result.every((v:any)=>typeof v.hostname==="string"&&Number.isFinite(v.gainRate)&&Number.isFinite(v.expRate))).toBe(true);
                 startupDiagnostic("analyzer:output:validated",{count:result.length,sha:createHash("sha256").update(JSON.stringify(result)).digest("hex"),rows:result});
+            }else if(process.env.HACK_CONTRACT_PROBE){
+                expect(contractFixtures.length).toBe(5);
+                expect(contractFixtures.every(c=>!home.getContract(c.fn)&&c.tries===0)).toBe(true);
+                expect(Player.money).toBeGreaterThan(startingCash);
+                expect(consoleErrors).toEqual([]);
+                startupDiagnostic("contract:allSolved",{mode,count:contractFixtures.length,reward:Player.money-startingCash,allFirstTry:true});
             }else expect(trace.some(t=>t.workers>0)).toBe(true);
             expect(ErrorState.Errors.map(x=>({script:x.scriptName,message:x.message.slice(0,300)}))).toEqual([]);
             if(process.env.HACK_IMPORT_PROBE&&["native-noimport-probe.js","native-import-probe.js"].includes(mode)){
