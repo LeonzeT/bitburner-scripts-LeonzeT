@@ -27,7 +27,7 @@ test("matched R2 staffing experiment using native corporation engine", async () 
   setPlayer(loadPlayer(fixture.playerSave));loadAllServers(fixture.allServersSave);initBitNodeMultipliers();
   expect(Player.bitNodeN).toBe(3);expect(Player.corporation!.fundingRound).toBe(1);
   const initialStates=fixture.initialStates;
-  const variant=["candidate","advert","tempo","price","price-ram"].includes(process.env.CORP_R2_STRATEGY||"")?process.env.CORP_R2_STRATEGY!:"baseline";
+  const variant=["candidate","advert","tempo","price","price-ram","target","ta2"].includes(process.env.CORP_R2_STRATEGY||"")?process.env.CORP_R2_STRATEGY!:"baseline";
   const scriptDir="r2-"+variant+"-scripts";
   const root=resolve(__dirname,scriptDir);
   const home=GetServerOrThrow("home");
@@ -143,7 +143,7 @@ test("matched R2 staffing experiment using native corporation engine", async () 
       if(k==="acceptInvestmentOffer")return()=>{
         const c=Player.corporation!;
         const o=c.getInvestmentOffer();
-        const before={...o,corpFunds:c.funds,playerShares:c.numShares,atStates:states};
+        const before={...o,corpFunds:c.funds,playerShares:c.numShares,atStates:states,ta2:c.divisions.get("Tobacco")?.researched.has("Market-TA.II" as any)??false};
         const ok=realApi.acceptInvestmentOffer();
         if(ok){offers.push({...before,peak:peaks[o.round]||o.funds,sharesAfter:c.numShares,fundsAfter:c.funds,capitalPerShare:o.funds/o.shares});console.log("FRESH_ACCEPT "+JSON.stringify(offers.at(-1)));}
         return ok;
@@ -197,7 +197,11 @@ test("matched R2 staffing experiment using native corporation engine", async () 
         }));
         break;
       }
-      handoff=null;const proc=worker(name,next.args);
+      handoff=null;
+      const stageArgs=[...next.args];
+      if(name==="corp/corp-round2-wait.js"&&process.env.CORP_R2_MIN_OFFER)stageArgs.push("--round2-min-offer",String(process.env.CORP_R2_MIN_OFFER));
+      if(name==="corp/corp-round2-wait.js"&&process.env.CORP_R2_REQUIRE_TA2==="1")stageArgs.push("--round2-require-ta2");
+      const proc=worker(name,stageArgs);
       stages.push({name,ram:proc.ram,states,phase:proc.native.read("/corp-setup-phase.txt")});
       const module=require("./"+scriptDir+"/"+name);await module.main(proc.ns);
       await flushAux();
@@ -216,6 +220,7 @@ test("matched R2 staffing experiment using native corporation engine", async () 
   expect(c?.public).toBe(false);
   expect(c?.numShares).toBe(550_000_000);
   expect(offers.length).toBe(2);
-  expect(offers.find(x=>x.round===2)?.funds).toBeGreaterThanOrEqual(7.5e12);
+  expect(offers.find(x=>x.round===2)?.funds).toBeGreaterThanOrEqual(Math.max(7.5e12,Number(process.env.CORP_R2_MIN_OFFER||0)));
   expect(auxLaunchFailures).toBe(0);
+  if(process.env.CORP_R2_REQUIRE_TA2==="1")expect(offers.find(x=>x.round===2)?.ta2).toBe(true);
 },600000);

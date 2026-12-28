@@ -26,7 +26,8 @@ for variant in baseline candidate; do
 done
 export CORP_PATHS="$candidate/script-paths.json"
 export NODE_OPTIONS="${NODE_OPTIONS:---max-old-space-size=4096}"
-for v in baseline candidate; do
+for v in ${CORP_R2_VARIANTS:-baseline candidate}; do
+  [[ "$v" = baseline || "$v" = candidate ]] || exit 2
   CORP_R2_STRATEGY="$v" CORP_R3_STATE_OUT="$work/r3-$v.json" CORP_FRESH_RESULT="$work/r2-$v.json" ./node_modules/.bin/jest --config jest.corp-milestone-r2.config.cjs --runInBand test/jest/CorpMilestoneR2.test.ts 2>&1 | tee "$work/r2-$v.log"
 done
 echo "Isolated R2 benchmark evidence: $work"

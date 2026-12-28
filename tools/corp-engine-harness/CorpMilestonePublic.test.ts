@@ -28,8 +28,8 @@ test("matched official-engine public corporation comparison", async () => {
   initBitNodeMultipliers();
   const corp=Player.corporation!;
   const home=GetServerOrThrow("home");
-  const variant=process.env.CORP_VARIANT==="early"?"early":process.env.CORP_VARIANT==="late"?"late":process.env.CORP_VARIANT==="candidate"?"candidate":"baseline";
-  const variantDir=variant==="early"?"early-scripts":variant==="late"?"late-scripts":variant==="candidate"?"candidate-scripts":"checkpoint-scripts";
+  const variant=process.env.CORP_VARIANT==="surge"?"surge":process.env.CORP_VARIANT==="early"?"early":process.env.CORP_VARIANT==="late"?"late":process.env.CORP_VARIANT==="candidate"?"candidate":"baseline";
+  const variantDir=variant==="surge"?"surge-scripts":variant==="early"?"early-scripts":variant==="late"?"late-scripts":variant==="candidate"?"candidate-scripts":"checkpoint-scripts";
   {
     // Install only exact candidate source files in this in-memory server, not the live game.
     const root=resolve(__dirname,variantDir);
@@ -61,9 +61,10 @@ test("matched official-engine public corporation comparison", async () => {
   const publicArgs:(string|number)[]=[...(fixture.publicArgs||[])];
   if(process.env.CORP_PUBLIC_MODE==="income"&&!publicArgs.includes("--income-mode")) publicArgs.push("--income-mode");
   if(process.env.CORP_PUBLIC_MODE==="auto"&&publicArgs.includes("--income-mode"))publicArgs.splice(publicArgs.indexOf("--income-mode"),1);
-  if(variant==="late"||variant==="early"){
+  if(variant==="late"||variant==="early"||variant==="surge"){
     publicArgs.push("--late-scale");
-    if(variant==="early")publicArgs.push("--early-scale");
+    if(variant==="early"||variant==="surge")publicArgs.push("--early-scale");
+    if(variant==="surge")publicArgs.push("--capital-surge-mode",Number(process.env.CORP_CAPITAL_SURGE_MODE||3));
     if(process.env.CORP_PUBLIC_MODE==="growth")publicArgs.push("--growth-mode");
   }
   const publicMode=publicArgs.includes("--growth-mode")?"growth":publicArgs.includes("--income-mode")?"income":"auto-hybrid";
@@ -172,7 +173,7 @@ test("matched official-engine public corporation comparison", async () => {
     };
     return Reflect.get(native,k);
   }});
-  const main=variant==="early"?require("./early-scripts/corp/corp-autopilot.js").main:variant==="late"?require("./late-scripts/corp/corp-autopilot.js").main:variant==="candidate"?require("./candidate-scripts/corp/corp-autopilot.js").main:require("./checkpoint-scripts/corp/corp-autopilot.js").main;
+  const main=variant==="surge"?require("./surge-scripts/corp/corp-autopilot.js").main:variant==="early"?require("./early-scripts/corp/corp-autopilot.js").main:variant==="late"?require("./late-scripts/corp/corp-autopilot.js").main:variant==="candidate"?require("./candidate-scripts/corp/corp-autopilot.js").main:require("./checkpoint-scripts/corp/corp-autopilot.js").main;
   trackMilestone();
   let termination="script returned";
   try {await main(ns);}catch(e){if(e===stop)termination="bounded horizon";else if(e===reach)termination="milestone reached";else throw e;}

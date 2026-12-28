@@ -28,7 +28,8 @@ test("fresh BN3 ownership-max funding benchmark using actual stage scripts", asy
   Player.sourceFiles.clear();
   for(const [n,level] of old.sourceFiles.data)Player.sourceFiles.set(n,level);
   let now=Date.UTC(2026,0,1);
-  let seed=12345678;
+  const initialSeed=(12345678+Number(process.env.CORP_FRESH_SEED_OFFSET||0))>>>0;
+  let seed=initialSeed;
   // Direct scoped clock/RNG functions avoid Jest storing millions of mock call records.
   Date.now=()=>now;
   Math.random=()=>{seed=(Math.imul(seed,1664525)+1013904223)>>>0;return seed/4294967296};
@@ -47,7 +48,7 @@ test("fresh BN3 ownership-max funding benchmark using actual stage scripts", asy
   }
   home.writeToScriptFile("helpers.js" as ScriptFilePath,readFileSync(resolve(root,"helpers.js"),"utf8"));
   home.writeToTextFile("script-paths.json" as TextFilePath,readFileSync(process.env.CORP_PATHS!,"utf8"));
-  const start={cash:Player.money,homeRam:home.maxRam,bitNode:Player.bitNodeN,sourceFiles:[...Player.sourceFiles]};
+  const start={cash:Player.money,homeRam:home.maxRam,bitNode:Player.bitNodeN,sourceFiles:[...Player.sourceFiles],initialSeed};
   let states=0,ticks=0,carry=0,stopped=false,handoff:any=null;
   const maxStates=Number(process.env.CORP_FRESH_MAX_STATES||150000);
   const stop=Error("FRESH_HARNESS_LIMIT");
@@ -92,7 +93,7 @@ test("fresh BN3 ownership-max funding benchmark using actual stage scripts", asy
     c.process();
     if(advanced){
       states++;observe();
-      if(states%10000===0){
+      if(states%Number(process.env.CORP_FRESH_SAMPLE_INTERVAL||10000)===0){
         const o=c.getInvestmentOffer();
         const p={states,round:o.round,offer:o.funds,peak:peaks[o.round],funds:c.funds,profit:c.revenue-c.expenses,shares:c.numShares};
         partial.push(p); console.log("FRESH_PROGRESS "+JSON.stringify(p));
@@ -185,7 +186,14 @@ test("fresh BN3 ownership-max funding benchmark using actual stage scripts", asy
         }));
         if(process.env.CORP_FRESH_STOP_BEFORE_R3==="1"){reason="R3 start fixture saved";break;}
       }
-      handoff=null;const proc=worker(name,next.args);
+      handoff=null;
+      const stageArgs=[...next.args];
+      if(name==="corp/corp-round1.js"&&process.env.CORP_R1_MIN_OFFER)stageArgs.push("--round1-min-offer",String(process.env.CORP_R1_MIN_OFFER));
+      if(name==="corp/corp-round1.js"&&process.env.CORP_R1_HIGH_GROWTH==="1")stageArgs.push("--round1-high-growth");
+      if(name==="corp/corp-round1.js"&&process.env.CORP_R1_CASH_RECOVERY==="1")stageArgs.push("--round1-cash-recovery");
+      if(name==="corp/corp-round1.js"&&process.env.CORP_R1_EXACT_FREEZE==="1")stageArgs.push("--round1-exact-freeze");
+      if(name==="corp/corp-round1.js"&&process.env.CORP_R1_PREFERRED_OFFER)stageArgs.push("--round1-preferred-offer",String(process.env.CORP_R1_PREFERRED_OFFER),"--round1-adaptive");
+      const proc=worker(name,stageArgs);
       stages.push({name,ram:proc.ram,states,phase:proc.native.read("/corp-setup-phase.txt")});
       const module=require("./fresh-scripts/"+name);await module.main(proc.ns);
       await flushAux();
@@ -205,6 +213,7 @@ test("fresh BN3 ownership-max funding benchmark using actual stage scripts", asy
   const beforeR2=process.env.CORP_FRESH_STOP_BEFORE_R2==="1";
   const required=beforeR2?1:beforeR3?2:stopRound||3;
   expect(offers.length).toBeGreaterThanOrEqual(required);
+  if(process.env.CORP_R1_MIN_OFFER)expect(offers.find(x=>x.round===1)?.funds).toBeGreaterThanOrEqual(Number(process.env.CORP_R1_MIN_OFFER));
   if(required>=2)expect(offers.find(x=>x.round===2)?.funds).toBeGreaterThanOrEqual(Number(process.env.CORP_FRESH_R2_GOAL||7.5e12));
   if(!stopRound&&!beforeR3&&!beforeR2)expect(c?.public).toBe(true);
   if(beforeR2)expect(reason).toBe("R2 start fixture saved");

@@ -397,3 +397,31 @@ Faster R2 + original R3 + early public reached $1Q at 46.687h; faster R2
 + protected 65% R3 reached $1Q at 51.670h with $11.116T R3 accepted,
 versus original R3 $6.015T. Actual milestone and native route results
 are recorded in `docs/corporation-early-scale-pilot.md`.
+
+
+### Investment target and research-gate experiments
+
+Fresh R1: `CORP_FRESH_SEED_OFFSET`, `CORP_R1_MIN_OFFER`,
+`CORP_R1_PREFERRED_OFFER` (enables adaptive stretch),
+`CORP_R1_CASH_RECOVERY=1`, `CORP_R1_EXACT_FREEZE=1` and
+`CORP_FRESH_STOP_BEFORE_R2=1`. Use a checkout with these optional flags.
+
+R2: `CORP_R2_MIN_OFFER`, `CORP_R2_VARIANTS=candidate` with the
+investment target checkout. The separate, unsuccessful R2-TA2 experiment
+also supports `CORP_R2_REQUIRE_TA2=1` when the experimental source patch
+is applied to the candidate; ordinary investment code intentionally
+does not expose it.
+
+R3: `CORP_R3_REQUIRE_TA2=1` with `CORP_R3_MIN_OFFER` and
+`CORP_R3_RESERVE_PCT`. For candidate-only flags use
+`CORP_PRIVATE_VARIANTS=candidate` and candidate-only milestone combos.
+Do not pass a strict acceptance switch to an older baseline that does not
+implement it.
+
+Public matched-capital experiments: supply `CORP_SURGE_CHECKOUT`
+for the experimental capital-surge script, set
+`CORP_MILESTONE_COMBOS="candidate:early candidate:surge"`,
+`CORP_CAPITAL_SURGE_MODE` to 1–6, `CORP_MILESTONE_TARGET=1e18`,
+and the actual early-scale checkout through `CORP_EARLY_CHECKOUT`.
+The surge variant uses the exact same serialized IPO fixture; mode 0
+is the normal code path. Always preserve fixture and result hashes.

@@ -1,9 +1,9 @@
 const official = require('./jest.config.js');
-const dir = process.env.CORP_VARIANT === 'early' ? 'early-scripts' : process.env.CORP_VARIANT === 'late' ? 'late-scripts' : process.env.CORP_VARIANT === 'candidate' ? 'candidate-scripts' : 'checkpoint-scripts';
+const dir = process.env.CORP_VARIANT === 'surge' ? 'surge-scripts' : process.env.CORP_VARIANT === 'early' ? 'early-scripts' : process.env.CORP_VARIANT === 'late' ? 'late-scripts' : process.env.CORP_VARIANT === 'candidate' ? 'candidate-scripts' : 'checkpoint-scripts';
 module.exports = {
   ...official,
   transform: {
-    '(checkpoint|candidate|late|early)-scripts/.*\\.js$': ['babel-jest', { presets: [['@babel/preset-env', { targets: { node: 'current' } }]], babelrc:false,configFile:false }],
+    '(checkpoint|candidate|late|early|surge)-scripts/.*\\.js$': ['babel-jest', { presets: [['@babel/preset-env', { targets: { node: 'current' } }]], babelrc:false,configFile:false }],
     ...official.transform,
   },
   moduleNameMapper: {
