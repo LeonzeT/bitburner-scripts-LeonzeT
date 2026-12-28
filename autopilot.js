@@ -1,6 +1,6 @@
 import { EARLY_AUG_BUDGET, readEarlyAugBudget, nextEarlyBudget } from "./policies/early-aug-budget.js";
 import { HANDOFF_RAM_FILE, readHandoffScratch } from "./gangs/handoff-ram.js";
-import { stageRamNeed, phaseWorker, reserveGap, corpRamFile } from "./corp/ram-policy.js";
+import { stageRamNeed, phaseWorker, reserveGap, corpRamFile, startupFundingRoom, attachFundingRoom, fundedStartupAllowed } from "./corp/ram-policy.js";
 import { countdownWindow, fitsCountdown, planCountdownRaid } from "./Infil/countdown-policy.js";
 import { NMI, PRIORITY_AUGS, AUG_RESERVE, managedMode, chooseAugGoal, extraAugTargets, chooseRaid, isManagedFactionWorker, inactiveBladeburner, safeBackgroundWork, readAugReserve, selectFactionWorkType, extendNmiPriority } from "./Infil/reputation-policy.js";
 import { installThresholds, readyToInstall, validInstallSnapshot, measureInstallIncome, raidChoices, planNextInstall, raidCompanyKey, markRejectedCompany, companyRejected, companySpecificRaidFailure, gameplayRaidFailure, forecastTraining } from './Infil/install-eta-policy.js';
@@ -8,7 +8,7 @@ import { candidates as adaptiveCandidates, chooseAdaptivePlan, estimateMarket, s
 import { BACKGROUND, backgroundFaction, backgroundOptions, backgroundRecord, beginRaidBackground, bindRaidBackground, clearRaidBackground, retainRaidBackground, backgroundHolding, sameBackgroundWork, forgetChangedBackground, backgroundNeedsChange } from "./Infil/background-work.js";
 import { LEASE, TELEMETRY, readLease, releaseLease, incompatibleController, classifyRaidBlockers } from './Infil/ui-lease.js';
 import { chooseBootstrapTarget, bootstrapAllowed, uiConflict, raidSafety, sampleRaidTraining } from './Infil/bootstrap-policy.js';
-import { profile as corpProfile, funding as planFunding, trend as corpTrend, opportunity as corpOpportunity } from '/corp/economics.js';
+import { profile as corpProfile, funding as planFunding, trend as corpTrend, opportunity as corpOpportunity, price as corpPrice } from '/corp/economics.js';
 import {
     setupComplete as isComplete } from "/corp/setup-state.js";
 import {
@@ -912,25 +912,35 @@ export async function main(ns) {
         const dragOverride=Number(options['corp-ram-income-drag']);
         const ramDrag=dragOverride>=0?Math.min(.75,dragOverride):
             Math.min(.5,.5*Math.max(needed,matureNeed)/homeRam);
-        corpPlan = planFunding(p,{cash:player.money,income:corpIncome,protectedCash,
+        const freeRam=getFreeHomeRam();
+        const room=startupFundingRoom(needed,homeRam,freeRam);
+        // Decide whether funding is worthwhile using physical capacity, not
+        // transient free RAM. Only launch once the reserved space actually clears.
+        corpPlan = attachFundingRoom(planFunding(p,{cash:player.money,income:corpIncome,protectedCash,
             horizon,mode,eligible,host,growth,saved:corpSaved,ramDrag,
-            ram:getFreeHomeRam() >= needed, blocked:!!(reservedPurchase || reservingMoneyForDaedalus)});
+            ram:room.capacity,blocked:!!(reservedPurchase || reservingMoneyForDaedalus)}),room,now,corpPrice+protectedCash);
         if (!corpPlan.reserve) corpSaved = 0;
-        else if (corpPlan.launch || mode === 'self') corpSaved = corpPlan.reserve;
+        else if (corpPlan.fundingReady || mode === 'self') corpSaved = corpPlan.reserve;
         else corpSaved = Math.min(corpPlan.reserve,Math.max(0,player.money-protectedCash),
             Math.max(corpSaved + Math.max(0,change) * corpPlan.fraction, (player.money-protectedCash)*corpPlan.fraction));
         const reserve = corpPlan.reserve ? Math.max(floor,protectedCash + corpSaved) : floor;
         ns.write('/Temp/corp-funding.txt',JSON.stringify({...corpPlan,now,node,corpSaved,protectedCash,
-            reserve,needed,corpIncome,sampleCount:corpRates.length},null,2),'w');
+            reserve,needed,homeRam,freeRam,corpIncome,sampleCount:corpRates.length},null,2),'w');
         return reserve;
+    }
+    function fundedCorpStartupAllowed(player) {
+        return fundedStartupAllowed(corpPlan,{now:Date.now(),cash:player.money,
+            reserve:Number(ns.read("reserve.txt")||0),mode:options["corp-mode"],
+            blocked:!!(reservedPurchase||reservingMoneyForDaedalus||seedActive)});
     }
     /** Ensure the right corporation script is running after resets and manual restarts.
      * Returns true if a corporation script was launched, so the caller can stop launching lower-priority scripts. */
-    function manageCorporationScripts(runningScripts) {
+    function manageCorporationScripts(runningScripts,player) {
         const exists = safe(() => ns.corporation.hasCorporation(), false);
         if (corpStages.some(name => findScriptHelper(name,runningScripts))) return false;
         if (!exists) {
             if (!corpPlan?.launch || reservedPurchase || reservingMoneyForDaedalus ||
+                (!corpPlan.seed&&!fundedCorpStartupAllowed(player)) ||
                 getFreeHomeRam() < corpRam('corp-round1') ||
                 ['corp','corp-setup','corp-autopilot'].some(name => findScriptHelper(name,runningScripts))) return false;
             return !!launchScriptHelper(ns,'corp-setup',[...(corpPlan.seed ? [] : ['--self-fund','--auto-funded']),...corpPilotLaunchArgs()]);
@@ -1087,7 +1097,8 @@ export async function main(ns) {
         const wantSeed=!hasCorp && resetInfo.currentNode===3 && options['corp-mode']!=='off' &&
             options['corp-mode']!=='self' && (ranCasino||options['disable-casino']) &&
             safe(() => ns.corporation.canCreateCorporation(false)==='Success',false);
-        const corpRequired=(hasCorp||wantSeed)?corpRam(hasCorp?activeStage:'corp-round1'):0;
+        const wantFunded=!hasCorp&&fundedCorpStartupAllowed(player);
+        const corpRequired=(hasCorp||wantSeed||wantFunded)?corpRam(hasCorp?activeStage:'corp-round1'):0;
         const corpActiveRam=[...corpStages,'corp','corp-setup','corp-autopilot'].reduce((sum,name)=>
             sum+(findScriptHelper(name,runningScripts)?getScriptRamSafe(name):0),0);
         const corpGap=reserveGap(corpRequired,corpActiveRam,homeRam,nmiCampaignActive(ns)?64:16);
@@ -1103,7 +1114,7 @@ export async function main(ns) {
         else if(options['gang-handoff-pilot'])ns.write(HANDOFF_RAM_FILE,'','w');
 
         openCorpScriptTails(runningScripts);
-        if (manageCorporationScripts(runningScripts)) return;
+        if (manageCorporationScripts(runningScripts,player)) return;
         if(await maybeGangHandoff(ns,player,runningScripts,corpGap))return;
         // Buy darkweb programs BEFORE stockmaster launches so crack programs get bought
         // with casino money. Crack programs unlock servers → more RAM → faster everything.
