@@ -32,5 +32,12 @@ console.log('HOST_YIELD_PATCH applied to disposable Sinon 10.3.0; virtual game t
 JS
 fi
 cp "$here/BitNodeProgressionPilot.test.ts" test/jest/
-HACK_PROFILE="$profile" HACK_PROFILE_SHA="$expected" HACK_NODE="$bn" HACK_SCRIPTS="$scripts" HACK_STRATEGY="$entry" HACK_ARGS_JSON="$args" HACK_DURATION_SECONDS="${HACK_DURATION_SECONDS:-3600}" HACK_SAMPLE_SECONDS="${HACK_SAMPLE_SECONDS:-120}" HACK_RESULT="$work/results/workload.json" ./node_modules/.bin/jest --runInBand test/jest/BitNodeProgressionPilot.test.ts 2>&1 | tee "$work/results/workload.log"
+# Use a dedicated test configuration only for the isolated pre-import experiment.
+jest_args=(--runInBand)
+if [[ "${HACK_SEED_PREIMPORT:-0}" == 1 ]]; then
+  cp "$here/RunnerSeedBootstrap.cjs" test/jest/
+  cp "$here/jest.runner-rng.config.cjs" .
+  jest_args+=(--config "$engine/jest.runner-rng.config.cjs")
+fi
+HACK_PROFILE="$profile" HACK_PROFILE_SHA="$expected" HACK_NODE="$bn" HACK_SCRIPTS="$scripts" HACK_STRATEGY="$entry" HACK_ARGS_JSON="$args" HACK_DURATION_SECONDS="${HACK_DURATION_SECONDS:-3600}" HACK_SAMPLE_SECONDS="${HACK_SAMPLE_SECONDS:-120}" HACK_RESULT="$work/results/workload.json" ./node_modules/.bin/jest "${jest_args[@]}" test/jest/BitNodeProgressionPilot.test.ts 2>&1 | tee "$work/results/workload.log"
 echo "Result: $work/results/workload.json"
