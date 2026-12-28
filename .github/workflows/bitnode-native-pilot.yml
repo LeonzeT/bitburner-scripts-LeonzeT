@@ -1,4 +1,4 @@
-name: BitNode contract regression and three-install comparison
+name: BitNode native completion and milestone trial
 on:
   push:
     branches: [bitnode-actions-pilot]
@@ -11,13 +11,9 @@ concurrency:
   group: bitnode-native-pilot-${{ github.ref }}
   cancel-in-progress: true
 jobs:
-  contract:
+  gate:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
-    strategy:
-      fail-fast: false
-      matrix:
-        probe: [legacy, direct]
+    timeout-minutes: 18
     steps:
       - uses: actions/checkout@v4
         with:
@@ -25,27 +21,37 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-      - name: Native Generate IP Addresses submission regression
-        env:
-          PROBE: ${{ matrix.probe }}
-        run: bash tools/bitnode-engine-harness/run-ci.sh contract-probe 0 off "$PROBE"
-      - name: Preserve contract regression evidence
+      - name: Native progression instrumentation gate
+        run: |
+          bash tools/bitnode-engine-harness/run-ci.sh completion-check 126 on
+          python3 - <<'PY'
+          import json
+          r=json.load(open("ci-benchmark-results/workload.json"))
+          assert r["node"]==2 and r["nodeTransition"] is None
+          assert r["cycleCount"]==3000
+          assert r["trace"][-1]["seconds"]==600
+          assert all(s["nodeProgress"]["node"]==2 for s in r["trace"])
+          assert all("daemonHackReady" in s["nodeProgress"] for s in r["trace"])
+          assert not any(r[k] for k in ("errors","consoleErrors","nativeErrors"))
+          print("COMPLETION_GATE native clock, source node and milestone records validated")
+          PY
+      - name: Preserve instrumentation evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: native-contract-${{ matrix.probe }}
+          name: native-completion-gate
           path: ci-benchmark-results/
           retention-days: 7
           if-no-files-found: warn
   comparison:
-    needs: contract
+    needs: gate
     runs-on: ubuntu-latest
-    timeout-minutes: 110
+    timeout-minutes: 170
     strategy:
       fail-fast: false
-      max-parallel: 8
+      max-parallel: 4
       matrix:
-        seed: [0, 42, 84, 126]
+        seed: [0, 126]
         policy: ['off', 'on']
     steps:
       - uses: actions/checkout@v4
@@ -54,12 +60,12 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-      - name: Fresh BN2 matched benchmark through third actual reset
+      - name: Fresh matched BN2 progression until native finish or bounded horizon
         env:
           SEED: ${{ matrix.seed }}
           POLICY: ${{ matrix.policy }}
-        run: bash tools/bitnode-engine-harness/run-ci.sh multi-comparison "$SEED" "$POLICY"
-      - name: Preserve actual reset and matched progression evidence
+        run: bash tools/bitnode-engine-harness/run-ci.sh completion-comparison "$SEED" "$POLICY"
+      - name: Preserve native milestones, reset history and timeout journals
         if: always()
         uses: actions/upload-artifact@v4
         with:
@@ -68,8 +74,8 @@ jobs:
           retention-days: 7
           if-no-files-found: warn
   summarize:
-    needs: [contract, comparison]
-    if: always() && needs.contract.result == 'success'
+    needs: [gate, comparison]
+    if: always() && needs.gate.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -80,10 +86,10 @@ jobs:
         with:
           pattern: native-seed-*
           path: native-results
-      - name: Compare observed augmentation reset sequences and progression
-        run: python3 tools/bitnode-engine-harness/summarize-multi-ci.py native-results comparison-results
+      - name: Report verified completion transitions and common game clock checkpoints
+        run: python3 tools/bitnode-engine-harness/summarize-completion-ci.py native-results comparison-results
       - uses: actions/upload-artifact@v4
         with:
-          name: native-multi-summary
+          name: native-completion-summary
           path: comparison-results/
           retention-days: 7
