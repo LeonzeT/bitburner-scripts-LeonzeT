@@ -1,0 +1,93 @@
+name: Isolated native simulator CPU profiling
+on:
+  push:
+    branches: [bitnode-runner-profile-pilot]
+    paths:
+      - '.github/workflows/bitnode-runner-profile.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: bitnode-runner-profile-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Validate native V8 CPU profiling and real timing clock
+        run: |
+          bash tools/bitnode-engine-harness/run-ci.sh profile-gate 0 on
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          d=Path("ci-benchmark-results")
+          r=json.loads((d/"workload.json").read_text())
+          p=json.loads((d/"0-540.cpuprofile").read_text())
+          t=[json.loads(l) for l in (d/"host-timing.jsonl").read_text().splitlines()]
+          assert r["cycleCount"]==2700 and r["trace"][-1]["seconds"]==540
+          assert not any(r[k] for k in ("errors","consoleErrors","nativeErrors"))
+          assert len(t)==3 and all(0 < x["advanceMs"] < 540000 for x in t)
+          assert len(p["samples"])>100 and len(p["samples"])==len(p["timeDeltas"])
+          assert 50 < sum(p["timeDeltas"])/1000 < 540000
+          print("PROFILER_GATE native clock, actual CPU samples and real wall timings verified")
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: runner-profile-gate
+          path: ci-benchmark-results/
+          retention-days: 7
+          if-no-files-found: warn
+  profile:
+    needs: gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        arm: [control, sampled]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Matched native 3.5 game-hour profile and control
+        env:
+          ARM: ${{ matrix.arm }}
+        run: bash tools/bitnode-engine-harness/run-ci.sh "profile-$ARM" 0 on
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: runner-profile-${{ matrix.arm }}
+          path: ci-benchmark-results/
+          retention-days: 7
+          if-no-files-found: warn
+  summarize:
+    needs: [gate, profile]
+    if: always() && needs.gate.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: runner-profile-*
+          path: profile-results
+      - name: Compare exact seeded gameplay and identify CPU hot paths
+        run: python3 tools/bitnode-engine-harness/summarize-runner-profile.py profile-results profile-summary
+      - uses: actions/upload-artifact@v4
+        with:
+          name: runner-profile-summary
+          path: profile-summary/
+          retention-days: 7
