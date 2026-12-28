@@ -924,7 +924,7 @@ export async function main(ns) {
         else corpSaved = Math.min(corpPlan.reserve,Math.max(0,player.money-protectedCash),
             Math.max(corpSaved + Math.max(0,change) * corpPlan.fraction, (player.money-protectedCash)*corpPlan.fraction));
         const reserve = corpPlan.reserve ? Math.max(floor,protectedCash + corpSaved) : floor;
-        ns.write('/Temp/corp-funding.txt',JSON.stringify({...corpPlan,now,node,corpSaved,protectedCash,
+        ns.write('/Temp/corp-funding.txt',JSON.stringify({...corpPlan,now,node,reset:resetInfo.lastAugReset,corpSaved,protectedCash,
             reserve,needed,homeRam,freeRam,corpIncome,sampleCount:corpRates.length},null,2),'w');
         return reserve;
     }
@@ -2770,15 +2770,26 @@ export async function main(ns) {
         if(p){earlyBudgetBank=p.floor;ns.write(EARLY_AUG_BUDGET,JSON.stringify(p),'w');}
         return p;
     }
+    function invalidateCorpFunding(reason) {
+        if(corpPlan?.fundingReady||corpPlan?.launch) {
+            corpPlan=null;
+            ns.write('/Temp/corp-funding.txt',JSON.stringify({reason,launch:false,fundingReady:false,
+                now:Date.now(),node:resetInfo.currentNode,reset:resetInfo.lastAugReset}),'w');
+        }
+    }
     function manageReservedMoney(ns, player, stocksValue) {
         lastSoftStockReserve=null;lastStockPortfolioValue=stocksValue;
         const early=refreshEarlyAugBudget(ns,player);
-        if (reservedPurchase) return; // Do not mess with money reserved for installing augmentations
+        if (reservedPurchase) { invalidateCorpFunding("augmentation purchase reserved"); return; } // Do not mess with money reserved for installing augmentations
         const currentReserve = Number(ns.read("reserve.txt") || 0);
-        if (reservingMoneyForDaedalus) // Reserve 100b to get the daedalus invite
+        if (reservingMoneyForDaedalus) { // Reserve 100b to get the daedalus invite
+            invalidateCorpFunding("Daedalus priority");
             return currentReserve == 100E9 ? true : ns.write("reserve.txt", 100E9, "w");
-        if (seedActive)
+        }
+        if (seedActive) {
+            invalidateCorpFunding("casino seed priority");
             return currentReserve === 300000 || ns.write('reserve.txt', 300000, 'w');
+        }
         // Otherwise, reserve money for stocks for a while, as it's our main source of income early in the BN
         // It also acts as a decent way to save up for augmentations
         // Scale the stock floor down when the casino windfall is absent or already spent.
