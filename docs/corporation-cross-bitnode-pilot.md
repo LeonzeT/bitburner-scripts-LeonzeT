@@ -38,3 +38,10 @@ BN9 (0.5 valuation, 0.75 dividend exponent) accepted R1 $240.071B and took the c
 An independent optional net-floor experiment recalculated the R1 working-capital threshold from actual cash while retaining the normalized investment minimum and native final $100B post-settlement check. BN11 accepted $67.990B at 7.751h with $100.024B net capital. The first attempt exposed a launcher/buildup ping-pong: the launcher incorrectly required the high-budget six-employee/product shell for the already-reconciled classic phase 4. The corrected launcher now uses the route's actual shell criteria (Chemical, Tobacco, Export for classic; existing strict checker for high), and all four reconciliation assertions pass. Repeating the exact low-valuation case progressed through phase 4 without the loop and was censored in R2 at 83.333h, peak $426.652B vs $750B floor and $2.031T cash. Net-floor is a separate opt-in prototype, not a default reduction of BN3's goals.
 
 `--round1-net-floor` is included but disabled by default; it is a bounded low-valuation experiment, not a policy recommendation for high-valuation BN3 or proof of completion in BN11.
+
+### Low-valuation cash promotion, opt-in
+
+`--round2-cash-promotion` starts the normal classic route, and once a private R2 corporation has at least $400B operating cash and a BitNode division capacity of at least 15, permits exactly one promotion to the high-budget route. It persists the high marker; restarts with the same explicit flag retain the decision. Without the flag the earlier route selection is unchanged. No acceptance floor is lowered.
+
+- BN9: classic-only censored at 83.333h in R2. Promotion accepted $3.782109T R2 at 33.542h, $14.582832T R3, IPO49.478h, Q68.603h; $1T/q56.089/57.076h. 30% equity, 18/18 routes; four public loss cycles, so robustness is not established.
+- BN11: original censored in R1; net-floor classic-only censored in R2. Net-floor plus cash promotion accepted R1 $67.989819B at7.751h, R2 $775.765949B at37.381h, R3 $2.477720T at57.126h, IPO57.134h with 30% equity. Public performance is measured separately.
