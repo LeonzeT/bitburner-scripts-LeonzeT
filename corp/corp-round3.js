@@ -1,3 +1,4 @@
+import { eligibleHighBudget } from '/corp/round2-route.js';
 import { makeSupplyChain, batchInputDemand } from '/corp/corp-supply-chain.js';
 import { planCycleUpkeep } from '/corp/corp-morale-worker.js';
 import { handoff } from "/corp/lifecycle.js";
@@ -367,7 +368,7 @@ export async function main(ns) {
             return true;
         const persistedRoute = getPersistedBn3Round2Route();
         if (persistedRoute === 'high')
-            return true;
+            return policy.expanded;
         if (persistedRoute === 'lean' || persistedRoute === 'classic')
             return false;
         if (bn3HighBudgetRound2Locked)
@@ -376,7 +377,7 @@ export async function main(ns) {
             const corp = c.getCorporation();
             if (!corp || corp.public)
                 return false;
-            return Number(corp.funds ?? 0) >= policy.expanded ? C.ROUND2_BN3_HIGH_BUDGET_FUNDS_TRIGGER : 0;
+            return eligibleHighBudget(policy, Number(corp.funds ?? 0), C.ROUND2_BN3_HIGH_BUDGET_FUNDS_TRIGGER);
         }
         catch {
             return false;
@@ -454,7 +455,7 @@ export async function main(ns) {
                 funds = 0;
             }
         }
-        if (!(opts['bn3-no-lean-tob-round2'] || funds >= policy.expanded ? C.ROUND2_BN3_HIGH_BUDGET_FUNDS_TRIGGER : 0 || inferred))
+        if (!(opts['bn3-no-lean-tob-round2'] || eligibleHighBudget(policy, funds, C.ROUND2_BN3_HIGH_BUDGET_FUNDS_TRIGGER) || (policy.expanded && inferred)))
             return false;
         bn3HighBudgetRound2Locked = true;
         bn3HighBudgetRound2StartFunds = Math.max(bn3HighBudgetRound2StartFunds, funds, inferred ? policy.expanded ? C.ROUND2_BN3_HIGH_BUDGET_FUNDS_TRIGGER : 0 : 0);

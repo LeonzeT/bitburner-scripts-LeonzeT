@@ -1,0 +1,16 @@
+import assert from 'node:assert/strict';
+import { round2Route, eligibleHighBudget } from '../corp/round2-route.js';
+const T=300e9,H={expanded:true},L={expanded:false};
+assert.equal(round2Route(H,T-1,T),'classic');
+assert.equal(round2Route(H,T,T),'high');
+assert.equal(round2Route(H,T+1,T),'high');
+assert.equal(round2Route(L,100e12,T),'classic');
+assert.equal(round2Route(H,1e9,T,'high'),'high');
+assert.equal(round2Route(H,1e12,T,'classic'),'classic');
+assert.equal(round2Route(H,1e12,T,'lean'),'classic');
+assert.equal(round2Route(L,100e12,T,'high'),'classic');
+assert.equal(round2Route(H,NaN,T),'classic');
+assert.equal(round2Route(H,Infinity,T),'classic');
+assert.equal(eligibleHighBudget(H,T-1,T),false);
+assert.equal(eligibleHighBudget(H,T,T),true);
+console.log('11 route decision, exact threshold and restart cases passed');

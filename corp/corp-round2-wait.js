@@ -1,3 +1,4 @@
+import { round2Route } from '/corp/round2-route.js';
 import { makeSupplyChain, batchInputDemand, boundExportRate as sharedBoundExportRate } from '/corp/corp-supply-chain.js';
 import { handoff } from "/corp/lifecycle.js";
 import { planAgriSupply, agriProductionPotential, awaitSupplyWindow } from "/corp/round1-supply.js";
@@ -746,16 +747,19 @@ export async function main(ns) {
             return useBn3Round2() && opts['bn3-headroom-fill'];
         }
         function useBn3HighBudgetRound2() {
-            return policy.expanded;
+            let funds=0;
+            try { funds=Number(c.getCorporation().funds??0); } catch {}
+            const route=String(readSetupRoute()?.bn3Round2??'').toLowerCase();
+            return round2Route(policy,funds,C.ROUND2_BN3_HIGH_BUDGET_FUNDS_TRIGGER,route)==='high';
         }
         function useBn3LeanTobRound2() {
             return false;
         }
         function useBn3ExpandedTobaccoRound2() {
-            return policy.expanded;
+            return useBn3HighBudgetRound2();
         }
         function useAggressiveRound2Targets() {
-            return policy.expanded;
+            return useBn3HighBudgetRound2();
         }
         function useBn3LeanTobSupport() {
             return false;
@@ -792,8 +796,14 @@ export async function main(ns) {
                     funds = 0;
                 }
             }
+            const route=String(readSetupRoute()?.bn3Round2??'').toLowerCase();
+            const selected=round2Route(policy,funds,C.ROUND2_BN3_HIGH_BUDGET_FUNDS_TRIGGER,route);
+            if(selected!=='high'){
+                if(route!=='classic')writeSetupRoute('classic',funds);
+                return false;
+            }
             bn3HighBudgetRound2Locked = true;
-            bn3HighBudgetRound2StartFunds = Math.max(bn3HighBudgetRound2StartFunds, funds, policy.expanded ? C.ROUND2_BN3_HIGH_BUDGET_FUNDS_TRIGGER : 0);
+            bn3HighBudgetRound2StartFunds = Math.max(bn3HighBudgetRound2StartFunds, funds, C.ROUND2_BN3_HIGH_BUDGET_FUNDS_TRIGGER);
             writeSetupRoute('high', bn3HighBudgetRound2StartFunds);
             return true;
         }
