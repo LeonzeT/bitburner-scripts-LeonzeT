@@ -1,0 +1,26 @@
+name: Frozen in-game package check
+on:
+  push:
+    branches: [in-game-tested-20261229]
+    paths:
+      - '.github/workflows/in-game-package-check.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Regenerate and verify all deployment hashes
+        run: |
+          python3 generate-manifest.py
+          git diff --exit-code -- manifest.json
+      - name: Validate deployed module imports and selected entrypoints
+        run: node --experimental-vm-modules tests/check.mjs
