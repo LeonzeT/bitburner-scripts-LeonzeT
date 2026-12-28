@@ -1,4 +1,4 @@
-name: BitNode guarded analyzer and gated progression
+name: BitNode compact native module adapter and gated progression
 on:
   push:
     branches: [bitnode-actions-pilot]
@@ -11,14 +11,34 @@ concurrency:
   group: bitnode-native-pilot-${{ github.ref }}
   cancel-in-progress: true
 jobs:
+  clock:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Validate native virtual worker clock with compact modules
+        run: bash tools/bitnode-engine-harness/run-ci.sh smoke 0 off
+      - name: Preserve native clock evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-file-clock
+          path: ci-benchmark-results/
+          retention-days: 7
+          if-no-files-found: warn
   regression:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     strategy:
       fail-fast: false
-      max-parallel: 5
+      max-parallel: 6
       matrix:
-        probe: [absent-guarded, absent-forced, present-guarded, present-original, present-forced]
+        probe: [absent-guarded, absent-forced, absent-original, present-guarded, present-original, present-forced]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -40,7 +60,7 @@ jobs:
           retention-days: 7
           if-no-files-found: warn
   parity:
-    needs: regression
+    needs: [clock, regression]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
