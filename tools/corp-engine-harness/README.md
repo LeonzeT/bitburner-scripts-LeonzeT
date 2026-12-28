@@ -441,3 +441,17 @@ Both private and public runs record bounded horizon outcomes; a censored
 result is not an estimate of time to target. Use CORP_FRESH_SEED_OFFSET,
 CORP_FRESH_MAX_STATES, CORP_PUBLIC_STATES and CORP_MILESTONE_TARGET for
 matched repeats. Do not import the derived fixtures into a live game.
+
+### Integrated opt-in strategy native tests
+
+Use `run-integrated-bn.sh profile-save.gz sha256 checkout 1 3 9` with
+the exact corp-integrated-growth-pilot checkout. Set
+`CORP_Q_FOCUSED=1` (default) for the delayed-payout Q-focused variant
+or 0 for ordinary payout. Low-valuation optional adaptation requires
+`CORP_LOW_PILOT=1` for representative nodes such as BN9/11.
+The actual corp-setup entry point expands its profile and supplies
+private/public flags; no flag injection into stage workers. Public tests
+assert the real IPO handoff includes the growth switches and expected
+timing policy. Source and native profile checks remain as above.
+The optional low route may exhibit public losses; don't infer global
+fitness from a single matched seed.
