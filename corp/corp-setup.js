@@ -1,3 +1,4 @@
+import { round2ShellReady } from '/corp/round2-route.js';
 import { handoff, workerLease, otherStage } from "/corp/lifecycle.js";
 import { setupComplete as isComplete } from "/corp/setup-state.js";
 const SETUP_PHASE_FILE = '/corp-setup-phase.txt';
@@ -75,6 +76,16 @@ function isRound2HighBudgetShellReady(ns) {
     } catch {
         return false;
     }
+}
+
+function isRound2RouteShellReady(ns) {
+    try {
+        const route=String(JSON.parse(ns.read(SETUP_ROUTE_FILE)||'null')?.bn3Round2??'').toLowerCase();
+        if(route==='classic'||route==='lean'){
+            return round2ShellReady({route,hasChem:hasDivision(ns,DIV_CHEM),hasTob:hasDivision(ns,DIV_TOBACCO),hasExport:ns.corporation.hasUnlock('Export'),highReady:false});
+        }
+        return round2ShellReady({route,highReady:isRound2HighBudgetShellReady(ns)});
+    } catch { return isRound2HighBudgetShellReady(ns); }
 }
 
 function normalizeScriptPath(path) {
@@ -192,7 +203,7 @@ export async function main(ns) {
             }
             if (info.offerRound <= 1 && hasLatePrivateSignals) {
                 info.target = phase >= 4 ? ROUND2_WAIT_SCRIPT
-                    : (isRound2HighBudgetShellReady(ns) ? ROUND2_WAIT_SCRIPT : ROUND2_BUILDOUT_SCRIPT);
+                    : (isRound2RouteShellReady(ns) ? ROUND2_WAIT_SCRIPT : ROUND2_BUILDOUT_SCRIPT);
                 info.reason = `investment round ${info.offerRound} conflicts with late private-stage structure`;
                 return info;
             }
@@ -202,7 +213,7 @@ export async function main(ns) {
                 return info;
             }
             if (info.offerRound <= 2) {
-                info.target = isRound2HighBudgetShellReady(ns) ? ROUND2_WAIT_SCRIPT : ROUND2_BUILDOUT_SCRIPT;
+                info.target = isRound2RouteShellReady(ns) ? ROUND2_WAIT_SCRIPT : ROUND2_BUILDOUT_SCRIPT;
                 info.reason = info.target === ROUND2_WAIT_SCRIPT
                     ? 'investment round 2 shell ready'
                     : 'investment round 2 shell incomplete';
@@ -219,7 +230,7 @@ export async function main(ns) {
             return info;
         }
         if (hasChem || hasTob || hasExport) {
-            info.target = isRound2HighBudgetShellReady(ns) ? ROUND2_WAIT_SCRIPT : ROUND2_BUILDOUT_SCRIPT;
+            info.target = isRound2RouteShellReady(ns) ? ROUND2_WAIT_SCRIPT : ROUND2_BUILDOUT_SCRIPT;
             info.reason = `${info.reason}; inferred late private-stage corp from divisions/unlocks`;
             return info;
         }

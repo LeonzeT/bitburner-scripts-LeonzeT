@@ -11,3 +11,11 @@ export function round2Route(profile, funds, threshold, persisted = null) {
 export function eligibleHighBudget(profile, funds, threshold) {
     return round2Route(profile, funds, threshold) === 'high';
 }
+
+// Keep the launcher and stage-specific phase reconciler on the same shell
+// requirements. The classic stage may deliberately defer first product or
+// larger HQ staffing until its wait worker can afford them.
+export function round2ShellReady({route,hasChem,hasTob,hasExport,highReady}) {
+    if(route==='classic'||route==='lean')return Boolean(hasChem&&hasTob&&hasExport);
+    return Boolean(highReady);
+}

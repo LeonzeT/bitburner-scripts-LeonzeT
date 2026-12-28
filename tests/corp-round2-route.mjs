@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { round2Route, eligibleHighBudget } from '../corp/round2-route.js';
+import { round2Route, eligibleHighBudget, round2ShellReady } from '../corp/round2-route.js';
 const T=300e9,H={expanded:true},L={expanded:false};
 assert.equal(round2Route(H,T-1,T),'classic');
 assert.equal(round2Route(H,T,T),'high');
@@ -14,3 +14,10 @@ assert.equal(round2Route(H,Infinity,T),'classic');
 assert.equal(eligibleHighBudget(H,T-1,T),false);
 assert.equal(eligibleHighBudget(H,T,T),true);
 console.log('11 route decision, exact threshold and restart cases passed');
+
+const shell={hasChem:true,hasTob:true,hasExport:true,highReady:false};
+assert.equal(round2ShellReady({...shell,route:'classic'}),true);
+assert.equal(round2ShellReady({...shell,route:'high'}),false);
+assert.equal(round2ShellReady({...shell,route:'classic',hasTob:false}),false);
+assert.equal(round2ShellReady({...shell,route:'high',highReady:true}),true);
+console.log('4 route-specific phase reconciliation cases passed');

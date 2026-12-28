@@ -28,3 +28,13 @@ Same public strategy: --late-scale --early-scale --capital-surge-mode 7 with tes
 ### First matched native outcomes: BN1 vs BN3 (seed 0)
 
 Both reached R1 $470.35797B, R2 $7.52421642T, R3 $12.13647475T and IPO at 37.7338889 game-hours, with high route persisted from $428.254B R2 entry. BN1 native self-funding charged $150B and retained 30% equity; BN3 seed funding retained 20%. Both public mode7 paths passed, zero loss cycles, 18/18 routes. BN1 reached $1T/$1q/$1Q in 40.064/41.203/43.953h vs BN3 40.120/41.248/44.114h. These are same starting profile/seed and post-founding times, not complete BitNode clears. Prior benchmark from a slightly different staged harness was adaptive seed0 44.078h; this fresh end-to-end replay is within 0.036h.
+
+### Lower-valuation screen and launcher reconciliation
+
+BN5 (0.75 valuation, 1.0 dividend exponent) completed: R1 $352.768B, R2 $5.652T, R3 $8.445T; IPO42.923h, T/q/Q45.623/47.151/49.537h; no public loss cycles, all supply routes ready, 30% retained.
+
+BN9 (0.5 valuation, 0.75 dividend exponent) accepted R1 $240.071B and took the classic route; censored at 83.333h in R2, peak $2.172T below additional $3.75T floor, operating cash $1.167T. BN11 (0.1 valuation) censored at 83.333h in R1, peak $79.727B under gross $100B working-capital buffer even with $1.680T cash. These results expose low-valuation growth limitations rather than just longer time to wealth. Do not apply the BN3 policy unmodified.
+
+An independent optional net-floor experiment recalculated the R1 working-capital threshold from actual cash while retaining the normalized investment minimum and native final $100B post-settlement check. BN11 accepted $67.990B at 7.751h with $100.024B net capital. The first attempt exposed a launcher/buildup ping-pong: the launcher incorrectly required the high-budget six-employee/product shell for the already-reconciled classic phase 4. The corrected launcher now uses the route's actual shell criteria (Chemical, Tobacco, Export for classic; existing strict checker for high), and all four reconciliation assertions pass. Repeating the exact low-valuation case progressed through phase 4 without the loop and was censored in R2 at 83.333h, peak $426.652B vs $750B floor and $2.031T cash. Net-floor is a separate opt-in prototype, not a default reduction of BN3's goals.
+
+`--round1-net-floor` is included but disabled by default; it is a bounded low-valuation experiment, not a policy recommendation for high-valuation BN3 or proof of completion in BN11.

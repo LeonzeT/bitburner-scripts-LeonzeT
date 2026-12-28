@@ -20,7 +20,7 @@ import { PRIVATE_STAGE_TARGETS, PRIVATE_STAGE_STRETCH_TARGETS, clamp, formatEta,
 import { COMMON as C, ROUND1_CONSTANTS as R1} from '/corp/corp-constants.js';
 // Names
 function parseOptions(ns) {
-    const defaults = Object.fromEntries([...R1.argsSchema,["round1-min-offer",0],["round1-high-growth",false],["round1-cash-recovery",false],["round1-exact-freeze",false],["round1-preferred-offer",0],["round1-adaptive",false]]);
+    const defaults = Object.fromEntries([...R1.argsSchema,["round1-min-offer",0],["round1-high-growth",false],["round1-cash-recovery",false],["round1-exact-freeze",false],["round1-preferred-offer",0],["round1-adaptive",false],["round1-net-floor",false]]);
     const opts = { ...defaults };
     for (let i = 0; i < ns.args.length; i++) {
         const arg = ns.args[i];
@@ -65,6 +65,9 @@ export async function main(ns) {
     const round1CashRecovery=Boolean(opts["round1-cash-recovery"])&&hardRound1Minimum>0;
     const round1ExactFreeze=Boolean(opts["round1-exact-freeze"])&&hardRound1Minimum>0;
     const preferredR1=Number(opts["round1-preferred-offer"]);
+    // Optional low-valuation rule: protect the actual funded reserve, not an
+    // unnecessarily large gross offer when retained cash already covers it.
+    const round1NetFloor=Boolean(opts["round1-net-floor"]);
     const adaptiveR1=Boolean(opts["round1-adaptive"])&&Number.isFinite(preferredR1)&&preferredR1>hardRound1Minimum&&hardRound1Minimum>0;
     let bn3HighBudgetRound2Locked = false;
     let bn3HighBudgetRound2StartFunds = 0;
@@ -418,10 +421,10 @@ export async function main(ns) {
         return true;
     }
     function getRound1Target() {
-        return Math.max(offerGoal(policy,1,C.ROUND1_ROUTE_TARGET),hardRound1Minimum,adaptiveR1?preferredR1:0);
+        return Math.max(offerGoal(policy,1,C.ROUND1_ROUTE_TARGET,round1NetFloor?Number(c.getCorporation().funds??0):0),hardRound1Minimum,adaptiveR1?preferredR1:0);
     }
     function getRound1SoftFloor() {
-        return Math.max(offerGoal(policy,1,C.ROUND1_ROUTE_SOFT_FLOOR),hardRound1Minimum);
+        return Math.max(offerGoal(policy,1,C.ROUND1_ROUTE_SOFT_FLOOR,round1NetFloor?Number(c.getCorporation().funds??0):0),hardRound1Minimum);
     }
     function getRound1StagnationLimit() {
         return C.ROUND1_ROUTE_STAGNATION_LIMIT;
@@ -3347,8 +3350,8 @@ export async function main(ns) {
             if (await fillPrivateAgriculture('recovery'))
                 maintainRound1AgriSupply(C.CITIES,0,C.CYCLE_SECS,'startup');
         }
-        const round1Target = getRound1Target();
-        const round1SoftFloor = getRound1SoftFloor();
+        let round1Target = getRound1Target();
+        let round1SoftFloor = getRound1SoftFloor();
         const round1StagnationLimit = getRound1StagnationLimit();
         const round1SmartStorageTarget = getRound1SmartStorageTarget();
         const round1WarehouseTarget = getRound1WarehouseTarget();
@@ -3398,6 +3401,7 @@ export async function main(ns) {
             maintainRound1AgriSupply(C.CITIES, !phase2PrepDone ? getExperimentalRound1PrepCashReserve() : 0, C.CYCLE_SECS, startupSupplyProfile);
             if(!lateRound1Window && ++offerCheckCycle%2===1) continue;
             const offer = c.getInvestmentOffer();
+            if(round1NetFloor){round1Target=getRound1Target();round1SoftFloor=getRound1SoftFloor();}
             const offerBasis = (() => {
                 try {
                     const corpNow = c.getCorporation();
