@@ -1,3 +1,4 @@
+import { earlyAugFloor } from "../policies/early-aug-budget.js";
 import { readAugReserve } from "../Infil/reputation-policy.js";
 import {
     freeHomeRam, stockRam, helperRam,
@@ -126,7 +127,7 @@ export async function main(ns) {
         do {
             await ns.sleep(sleepInterval);
             try {
-                const reserve = Math.max(readAugReserve(ns), options['reserve'] != null ? options['reserve'] : Number(ns.read("reserve.txt") || 0));
+                const reserve = Math.max(earlyAugFloor(ns),readAugReserve(ns), options['reserve'] != null ? options['reserve'] : Number(ns.read("reserve.txt") || 0));
                 player = await getPlayerInfo(ns);
                 success = await tryGetStockMarketAccess(ns, player.money - reserve);
             } catch (err) {
@@ -170,7 +171,7 @@ export async function main(ns) {
     let pre4s = true;
     while (true) {
         try {
-            const reserve = Math.max(readAugReserve(ns), options['reserve'] != null ? options['reserve'] : Number(ns.read("reserve.txt") || 0));
+            const reserve = Math.max(earlyAugFloor(ns),readAugReserve(ns), options['reserve'] != null ? options['reserve'] : Number(ns.read("reserve.txt") || 0));
             if (freeHomeRam(ns) + 1e-9 < stockRam(ns)) {
                 await ns.sleep(sleepInterval);
                 continue;
@@ -486,8 +487,17 @@ let buyStockWrapper = async (ns, sym, numShares) => await transactStock(ns, sym,
 let buyShortWrapper = async (ns, sym, numShares) => await transactStock(ns, sym, numShares, 'buyShort'); // ns.stock.buyShort(sym, numShares);
 let sellStockWrapper = async (ns, sym, numShares) => await transactStock(ns, sym, numShares, 'sellStock'); // ns.stock.sellStock(sym, numShares);
 let sellShortWrapper = async (ns, sym, numShares) => await transactStock(ns, sym, numShares, 'sellShort'); // ns.stock.sellShort(sym, numShares);
-let transactStock = async (ns, sym, numShares, action) =>
-    await getNsDataThroughFile(ns, `ns.stock.${action}(ns.args[0], ns.args[1])`, null, [sym, numShares]);
+let transactStock = async (ns, sym, numShares, action) => {
+    const floor=earlyAugFloor(ns);
+    if(floor>0&&(action==='buyStock'||action==='buyShort')){
+        const ram=helperRam(ns,'stock.getPurchaseCost','stock.'+action,'getServerMoneyAvailable');
+        if(freeHomeRam(ns)<ram)return 0;
+        return await getNsDataThroughFile(ns,
+            `ns.stock.getPurchaseCost(ns.args[0],ns.args[1],ns.args[3])<=ns.getServerMoneyAvailable('home')-ns.args[2] ? ns.stock.${action}(ns.args[0],ns.args[1]) : 0`,
+            '/Temp/early-aug-'+action+'.txt',[sym,numShares,floor,action==='buyStock'?'L':'S']);
+    }
+    return await getNsDataThroughFile(ns, `ns.stock.${action}(ns.args[0], ns.args[1])`, null, [sym, numShares]);
+};
 
 /** @param {NS} ns
  * Automatically buys either a short or long position depending on the outlook of the stock. */

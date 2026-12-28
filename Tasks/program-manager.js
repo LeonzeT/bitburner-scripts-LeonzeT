@@ -1,3 +1,4 @@
+import {readEarlyAugBudget, programAllowed} from "../policies/early-aug-budget.js";
 /** @param {NS} ns
  * Buys all programs available on the darkweb that we can afford and don't yet own. **/
 export async function main(ns) {
@@ -26,6 +27,10 @@ export async function main(ns) {
         for (const prog of programNames) {
             if (ns.fileExists(prog, "home")) continue;
             foundMissing = true;
+            const policy=readEarlyAugBudget(ns);
+            if(policy&&!programAllowed(policy,prog,ns.singularity.getDarkwebProgramCost(prog),ns.getPlayer().money)){
+                ns.print("Deferred "+prog+" for first-install savings.");continue;
+            }
             const bought = ns.singularity.purchaseProgram(prog);
             ns.tprint(`program-manager: purchaseProgram("${prog}") = ${bought}`);
             if (bought) ns.toast(`Purchased ${prog}`, 'success');

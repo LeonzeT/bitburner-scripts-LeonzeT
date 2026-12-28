@@ -1,3 +1,4 @@
+import { earlyAugFloor } from "./policies/early-aug-budget.js";
 // One daemon pass. Keep the existing host-manager CLI for manual purchases.
 export async function main(ns) {
     const [budget, reserve] = ns.args.slice(0, 2).map(Number);
@@ -19,7 +20,7 @@ export async function main(ns) {
             && Date.now() - lease.time < 30000) forecast = data.gains;
     } catch { /* No HWGW estimate. Keep the existing purchase policy. */ }
     for (; changes < 4; changes++) {
-        const protectedCash = Math.max(reserve, Number(ns.read('reserve.txt') || 0));
+        const protectedCash = Math.max(reserve, earlyAugFloor(ns), Number(ns.read('reserve.txt') || 0));
         const available = Math.min(budget - spent, ns.getServerMoneyAvailable('home') - protectedCash);
         hosts.sort((a,b) => a.ram - b.ram);
         const weakest = hosts[0];

@@ -1,3 +1,4 @@
+import { earlyAugFloor, protectEarlyReserve } from "../policies/early-aug-budget.js";
 /**
  * gangs.js — Gang management script.
  *
@@ -754,7 +755,7 @@ async function tryUpgradeMembers(ns, myGangInfo, dictMembers) {
         is4sBought = await getNsDataThroughFile(ns, 'ns.stock.has4SDataTixApi()');
 
     const player   = await getNsDataThroughFile(ns, 'ns.getPlayer()');
-    const reserve  = options['reserve'] ?? Number(ns.read('reserve.txt') || 0);
+    const reserve  = protectEarlyReserve(ns,options['reserve'] ?? Number(ns.read('reserve.txt') || 0));
     const cash     = Math.max(0, player.money - reserve);
     const budgetMult = (!is4sBought || resetInfo.currentNode === 8)
         ? options['no-4s-budget-multiplier'] : 1;

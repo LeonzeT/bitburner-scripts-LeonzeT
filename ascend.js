@@ -1,3 +1,4 @@
+import { EARLY_AUG_BUDGET } from "./policies/early-aug-budget.js";
 import {
     log, getConfiguration, getFilePath, runCommand, waitForProcessToComplete, getNsDataThroughFile,
     getActiveSourceFiles, getStockSymbols
@@ -47,6 +48,7 @@ export async function main(ns) {
 
     // Clear any global reserve so that all money can be spent
     await ns.write("reserve.txt", 0, "w");
+    ns.write(EARLY_AUG_BUDGET,"","w");
 
     // STEP 1: Liquidate Stocks and (SF9) Hacknet Hashes
     log(ns, 'Sell stocks and hashes...', true, 'info');

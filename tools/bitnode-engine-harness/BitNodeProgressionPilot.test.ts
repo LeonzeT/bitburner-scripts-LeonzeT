@@ -117,10 +117,17 @@ test("BitNode progression pilot: native autopilot, worker scheduling, and game e
     Settings.AutosaveInterval=0;Settings.SuppressAutosaveDisabledWarnings=true;
     Engine.Counters.autoSaveCounter=Number.MAX_SAFE_INTEGER;
     const duration=Number(process.env.HACK_DURATION_SECONDS||60),sampleSec=Number(process.env.HACK_SAMPLE_SECONDS||30);
-    const started=Date.now();const trace:any[]=[];let stopAt=Infinity;const milestones:Record<string,number>={};const mark=(k:string,condition:boolean)=>{if(condition&&milestones[k]===undefined)milestones[k]=(Date.now()-started)/1000;};const workerLog:Record<number,any>={};let cycleCount=0,gangDeaths=0;
+    const started=Date.now();const trace:any[]=[];let stopAt=Infinity;const milestones:Record<string,number>={};const mark=(k:string,condition:boolean)=>{if(condition&&milestones[k]===undefined)milestones[k]=(Date.now()-started)/1000;};const workerLog:Record<number,any>={};let cycleCount=0,gangDeaths=0;let firstPurchaseAt:number|null=null,firstResetAt:number|null=null;let firstPurchaseNames:string[]=[];let firstResetSnapshot:any=null;
     const cycle=setInterval(()=>{
         const gangMembersBefore=Player.gang?.members.length??0;
         Engine.updateGame(1);Player.lastUpdate=Date.now();
+        if(firstPurchaseAt===null&&Player.queuedAugmentations.length>0){
+            firstPurchaseAt=(Date.now()-started)/1000;firstPurchaseNames=Player.queuedAugmentations.map(a=>a.name);
+        }
+        if(firstResetAt===null&&Player.lastAugReset>startingAugReset){
+            firstResetAt=(Date.now()-started)/1000;
+            firstResetSnapshot={installed:Player.augmentations.map(a=>({name:a.name,level:a.level})),cash:Player.money,hack:Player.skills.hacking,homeRam:home.maxRam,gangMembers:Player.gang?.members.length??0};
+        }
         const gangMembersAfter=Player.gang?.members.length??0;
         if(gangMembersAfter<gangMembersBefore)gangDeaths+=gangMembersBefore-gangMembersAfter;
         if(GameCycleEvents.hasSubscribers())GameCycleEvents.emit();
@@ -130,10 +137,12 @@ test("BitNode progression pilot: native autopilot, worker scheduling, and game e
         for(const [pid,w] of workerScripts)workerLog[pid]={name:w.name,host:w.hostname,args:w.scriptRef.args,ram:w.scriptRef.ramUsage,logs:[...(w.scriptRef.logs??[])].slice(-5)};
         const all=GetAllServers();
         const handoff=home.textFiles.get("Temp/gang-handoff-status.txt" as TextFilePath)?.text;
-        let handoffStatus=null,affordableAugs=null;
+        let handoffStatus=null,affordableAugs=null,earlyBudget=null;
+        try{earlyBudget=JSON.parse(home.textFiles.get("Temp/early-aug-budget.txt" as TextFilePath)?.text??"null");}catch{}
         if(handoff)try{handoffStatus=JSON.parse(handoff);}catch{}
         const affordable=home.textFiles.get("Temp/affordable-augs.txt" as TextFilePath)?.text;
         if(affordable)try{const a=JSON.parse(affordable);affordableAugs={names:a.affordable_augs,count:a.affordable_count,unique:a.affordable_count_ex_nf,totalCost:a.total_aug_cost,withinCurrentCash:Number(a.total_aug_cost??Infinity)<=Player.money,queued:a.awaiting_install_augs};}catch{}
+        if(process.env.BN_STOP_AFTER_AUG_SECONDS&&firstResetAt!==null&&stopAt===Infinity)stopAt=firstResetAt+Number(process.env.BN_STOP_AFTER_AUG_SECONDS);
         if(process.env.BN_STOP_GANG_MEMBERS && (Player.gang?.members.length??0)>=Number(process.env.BN_STOP_GANG_MEMBERS)
             && (!process.env.BN_REQUIRE_HOME_RAM || home.maxRam>=Number(process.env.BN_REQUIRE_HOME_RAM)) && stopAt===Infinity)stopAt=(Date.now()-started)/1000+Number(process.env.BN_POST_GANG_SECONDS||0);
         for(const n of [300000,1e6,1e7,1e8,1e9,1e10,1e11,1e12])mark("wallet:"+n,Player.money>=n);
@@ -151,7 +160,7 @@ test("BitNode progression pilot: native autopilot, worker scheduling, and game e
         trace.push({seconds:(Date.now()-started)/1000,cycles:cycleCount,cash:Player.money,hack:Player.skills.hacking,hackingIncome:Player.moneySourceA.hacking,
             skills:{...Player.skills},karma:Player.karma,factions:Player.factions.map(f=>({name:f,rep:Factions[f]?.playerReputation??0})),
             factionInvitations:[...Player.factionInvitations],installed:Player.augmentations.map(a=>({name:a.name,level:a.level})),queued:Player.queuedAugmentations.map(a=>({name:a.name,level:a.level})),lastAugReset:Player.lastAugReset,
-            activeWork:Player.currentWork?.type??null,workDetail:Player.currentWork?{type:Player.currentWork.type,crime:(Player.currentWork as any).crimeType,faction:(Player.currentWork as any).factionName,focus:Player.focus}:null,affordableAugs,sleeves:Player.sleeves.map(s=>({sync:s.sync,shock:s.shock,work:s.currentWork?.type??null,skills:{...s.skills}})),
+            activeWork:Player.currentWork?.type??null,workDetail:Player.currentWork?{type:Player.currentWork.type,crime:(Player.currentWork as any).crimeType,faction:(Player.currentWork as any).factionName,focus:Player.focus}:null,affordableAugs,earlyBudget,firstPurchaseAt,firstPurchaseNames,firstResetAt,firstResetSnapshot,sleeves:Player.sleeves.map(s=>({sync:s.sync,shock:s.shock,work:s.currentWork?.type??null,skills:{...s.skills}})),
             nodeIncome:{...Player.moneySourceB},stock:{wse:Player.hasWseAccount,tix:Player.hasTixApiAccess,full:Player.has4SDataTixApi,grossLong,grossShort,liquidatable,walletPlusLiquidation:Player.money+liquidatable},hashes:Player.hashManager.hashes,purchasedServers:Player.purchasedServers.length,bladeburner:!!Player.bladeburner,corporation:!!Player.corporation,homePrograms:[...home.programs],
             handoff:handoffStatus,homeRamUpgradeCost:Player.getUpgradeHomeRamCost(),gang:Player.gang?{deathsObservedDuringEngineUpdates:gangDeaths,members:Player.gang.members.length,territory:Player.gang.getTerritory(),power:Player.gang.getPower(),respect:Player.gang.respect,wantedPenalty:Player.gang.getWantedPenalty()}:null,workers:workerScripts.size,rooted:all.filter(s=>s.hasAdminRights).length,homeRam:home.maxRam,homeUsed:home.ramUsed,cashSources:{...Player.moneySourceA},
             running:[...workerScripts.values()].map(w=>({name:w.name,host:w.hostname,threads:w.scriptRef.threads})).slice(0,30)});
@@ -171,6 +180,13 @@ test("BitNode progression pilot: native autopilot, worker scheduling, and game e
             }
             console.log("NATIVE_RAM_CATALOG "+JSON.stringify(ramCatalog));
             const args=JSON.parse(process.env.HACK_ARGS_JSON||"[]");
+            // Persist the test's chosen options so the actual native reset
+            // callback (which launches a bare entrypoint) retains the policy.
+            if(process.env.BN_AUTOPILOT_CONFIG_JSON){
+                const path="autopilot.js.config.txt" as TextFilePath;
+                const current=JSON.parse(home.textFiles.get(path)?.text??"{}");
+                home.writeToTextFile(path,JSON.stringify({...Array.isArray(current)?Object.fromEntries(current):current,...JSON.parse(process.env.BN_AUTOPILOT_CONFIG_JSON)}));
+            }
             // This is a native engine, not a DOM. Disable the existing optional stock HUD
             // without changing its trading rules or worker RAM cost.
             const stockConfig="stocks/stockmaster.js.config.txt" as TextFilePath;
@@ -217,7 +233,7 @@ test("BitNode progression pilot: native autopilot, worker scheduling, and game e
         expect(launch.pid).toBeGreaterThan(0);
     }finally{
         clearInterval(cycle);observe();
-        const result={mode,node,workerClock:"virtual Date/new Date/performance.now/seeded Math.random",initialSeed:(12345678+Number(process.env.HACK_SEED||0))>>>0,seed,sourceSha:sha,nativeHome,startingHome,startingCash,startingHack,startingProfile,fixture,milestones,ramCatalog,launch,duration,cycleCount,trace,workers:workerLog,errors,consoleErrors,nativeErrors:ErrorState.Errors.map(x=>({script:x.scriptName,message:x.message.slice(0,500)})),ending:{cash:Player.money,hack:Player.skills.hacking,corporation:!!Player.corporation}};
+        const result={mode,node,workerClock:"virtual Date/new Date/performance.now/seeded Math.random",initialSeed:(12345678+Number(process.env.HACK_SEED||0))>>>0,seed,sourceSha:sha,nativeHome,startingHome,startingCash,startingHack,startingProfile,fixture,milestones,firstPurchaseAt,firstPurchaseNames,firstResetAt,firstResetSnapshot,ramCatalog,launch,duration,cycleCount,trace,workers:workerLog,errors,consoleErrors,nativeErrors:ErrorState.Errors.map(x=>({script:x.scriptName,message:x.message.slice(0,500)})),ending:{cash:Player.money,hack:Player.skills.hacking,corporation:!!Player.corporation}};
         if(process.env.HACK_RESULT)writeFileSync(process.env.HACK_RESULT,JSON.stringify(result,null,2));
         if(process.env.HACK_STATE)writeFileSync(process.env.HACK_STATE,JSON.stringify({role:"native-hacking-state",node,seed,playerSave:JSON.stringify(Player,Replacer),allServersSave:saveAllServers(),virtualNow:Date.now(),result}));
         for(const ws of [...workerScripts.values()])killWorkerScript(ws);

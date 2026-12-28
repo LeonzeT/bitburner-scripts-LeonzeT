@@ -1,3 +1,4 @@
+import { earlyAugFloor, protectEarlyReserve } from "../policies/early-aug-budget.js";
 import { formatMoney, formatRam, getConfiguration, log } from '../helpers.js'
 
 const max_ram = 2 ** 30;
@@ -18,7 +19,7 @@ export async function main(ns) {
     if (!options) return; // Invalid options, or ran in --help mode.
     const reserve = (options['reserve'] != null ? options['reserve'] : Number(ns.read("reserve.txt") || 0));
     const money = ns.getServerMoneyAvailable('home');
-    let spendable = Math.min(money - reserve, money * options.budget);
+    let spendable = Math.min(money - protectEarlyReserve(ns,reserve), money * options.budget);
     if (isNaN(spendable))
         return log(ns, `ERROR: One of the arguments could not be parsed as a number: ${JSON.stringify(options)}`, true, 'error');
     if (spendable <= 0) return;
@@ -32,7 +33,7 @@ export async function main(ns) {
         if(nextRam>Math.min(max_ram,options["max-ram"]))return;
         const upgradeDesc = `home RAM from ${formatRam(currentRam)} to ${formatRam(nextRam)} (cost: ${formatMoney(cost)})`;
         // Another script may have spent cash while we slept after an upgrade.
-        spendable = Math.min(spendable, ns.getServerMoneyAvailable('home') - reserve);
+        spendable = Math.min(spendable, ns.getServerMoneyAvailable('home') - protectEarlyReserve(ns,reserve));
         if (!Number.isFinite(cost) || cost <= 0 || spendable < cost)
             return log(ns, `Money we're allowed to spend (${formatMoney(spendable)}) is less than the cost (${formatMoney(cost)}) to upgrade ${upgradeDesc}`);
         if (!ns.singularity.upgradeHomeRam())

@@ -1,3 +1,4 @@
+import {readEarlyAugBudget} from "./policies/early-aug-budget.js";
 import { getConfiguration, disableLogs, formatDuration, formatMoney, } from './helpers.js'
 
 let haveHacknetServers = true; // Cached flag after detecting whether we do (or don't) have hacknet servers
@@ -132,16 +133,18 @@ export function upgradeHacknet(ns, maxSpend, maxPayoffTimeSeconds = 3600 /* 3600
         setStatus(ns, `The next best purchase would be ${strPurchase}, but the cost exceeds the spending limit (${formatMoney(maxSpend)})`);
         return false; // Shut-down. As long as maxSpend doesn't change, we will never purchase another upgrade
     }
-    if (payoffTimeSeconds > maxPayoffTimeSeconds) {
+    const early=readEarlyAugBudget(ns);
+    if (payoffTimeSeconds > Math.min(maxPayoffTimeSeconds,early?.maxPayoffSeconds??Infinity)) {
         setStatus(ns, `The next best purchase would be ${strPurchase}, but the ${strPayoff} is worse than the limit (${formatDuration(1000 * maxPayoffTimeSeconds)})`);
         return false; // Shut-down. As long as maxPayoffTimeSeconds doesn't change, we will never purchase another upgrade
     }
-    const reserve = (options['reserve'] != null ? options['reserve'] : Number(ns.read("reserve.txt") || 0));
+    const originalReserve = options['reserve'] != null ? options['reserve'] : Number(ns.read("reserve.txt") || 0);
+    const reserve = early ? Math.max(early.floor,originalReserve) : originalReserve;
     const playerMoney = ns.getPlayer().money;
     if (cost > playerMoney - reserve) {
         setStatus(ns, `The next best purchase would be ${strPurchase}, but the cost exceeds the our ` +
             `current available funds` + (reserve == 0 ? '.' : ` (after reserving ${formatMoney(reserve)}).`));
-        return 0; //
+        return early?false:0; // Periodic manager retries when new income arrives.
     }
     let success = shouldBuyNewNode ? ns.hacknet.purchaseNode() !== -1 : bestUpgrade.upgrade(nodeToUpgrade, 1);
     if (success && options.toast) ns.toast(`Purchased ${strPurchase}`, 'success');

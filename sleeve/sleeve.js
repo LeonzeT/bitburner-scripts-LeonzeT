@@ -1,3 +1,4 @@
+import { earlyAugFloor, protectEarlyReserve } from "../policies/early-aug-budget.js";
 import { log, getConfiguration, instanceCount, disableLogs, getActiveSourceFiles, getNsDataThroughFile, runCommand, formatMoney, formatDuration } from '/helpers.js'
 
 const argsSchema = [
@@ -357,9 +358,10 @@ async function mainLoop(ns) {
         } catch { gangFaction = ''; }
     }
     if (playerInfo.money >= Number(options['startup-cash-target']) || Number(options['startup-cash-target']) <= 0 || options.crime) startupCashComplete = true;
-    const globalReserve = Number(ns.read("reserve.txt") || 0);
+    const globalReserve = protectEarlyReserve(ns,Number(ns.read("reserve.txt") || 0));
     const startupFloor = Math.max(0, Number(options['startup-cash-target']) || 0);
-    const augmentReserve = startupFloor > 0 ? Math.max(startupFloor, Number(options['reserve'] ?? globalReserve)) : Number(options['reserve'] ?? globalReserve);
+    const originalAugmentReserve = startupFloor > 0 ? Math.max(startupFloor, Number(options['reserve'] ?? globalReserve)) : Number(options['reserve'] ?? globalReserve);
+    const augmentReserve = earlyAugFloor(ns)>0 ? Math.max(earlyAugFloor(ns),originalAugmentReserve) : originalAugmentReserve;
     let budget = Math.max(0, playerInfo.money - augmentReserve) * Math.min(1, Math.max(0, options['aug-budget']));
     const initialBudget = budget;
     // v3.0.2 class rates: Powerhouse $2,400/s and ZB algorithms/leadership $1,600/s.
@@ -406,7 +408,8 @@ async function mainLoop(ns) {
         : options['training-cap-seconds'] * 1000;
     const configuredTrainingReserve = Number(options['training-reserve'] ??
         ((promptedForTrainingBudget ? ns.read(trainingReserveFile) : '') || globalReserve));
-    const trainingReserve = startupFloor > 0 ? Math.max(startupFloor, configuredTrainingReserve) : configuredTrainingReserve;
+    const originalTrainingReserve = startupFloor > 0 ? Math.max(startupFloor, configuredTrainingReserve) : configuredTrainingReserve;
+    const trainingReserve = earlyAugFloor(ns)>0 ? Math.max(earlyAugFloor(ns),originalTrainingReserve) : originalTrainingReserve;
     trainingTravelBudget = Math.max(0, playerInfo.money - trainingReserve - costByNextLoop);
     let canTrain = !options['disable-training'] && startupCashComplete &&
         playerInfo.money - costByNextLoop >= trainingReserve;

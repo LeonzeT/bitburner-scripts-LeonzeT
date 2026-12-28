@@ -1,3 +1,4 @@
+import { EARLY_AUG_BUDGET, readEarlyAugBudget, nextEarlyBudget } from "./policies/early-aug-budget.js";
 import { HANDOFF_RAM_FILE, readHandoffScratch } from "./gangs/handoff-ram.js";
 import { stageRamNeed, phaseWorker, reserveGap, corpRamFile } from "./corp/ram-policy.js";
 import { countdownWindow, fitsCountdown, planCountdownRaid } from "./Infil/countdown-policy.js";
@@ -18,6 +19,7 @@ import {
 const argsSchema = [ // The set of all command line arguments
     ['gang-handoff-early-ram', false], // compare immediate affordable permanent RAM upgrade vs as-needed
     ['gang-handoff-pilot', false], // opt-in low-RAM native gang eligibility/launch and bounded RAM handoff
+    ['early-aug-budget-pilot', false], // BN2 first-install protected savings and selective spending
     ['idle-crime-pilot', false], // opt-in player activity fallback when faction worker cannot fit early on
     ['benchmark-skip-go', false], // isolate other native subsystems while Go benchmark is not calibrated
     ['headless-pilot', false], // omit UI-only HUD and dashboard for native-engine benchmarks
@@ -1125,7 +1127,17 @@ export async function main(ns) {
             let boughtAny = false;
             for (const prog of darkwebPrograms) {
                 if (!ns.fileExists(prog, "home")) {
-                    const bought = await getNsDataThroughFile(ns,
+                    const policy=readEarlyAugBudget(ns);
+                    let bought;
+                    if(policy){
+                        const ram=helperRam(ns,'singularity.getDarkwebProgramCost','singularity.purchaseProgram','getServerMoneyAvailable');
+                        if(getFreeHomeRam()<ram)continue;
+                        // Use actual price and current liquid cash in the same native helper.
+                        const isCracker=['BruteSSH.exe','FTPCrack.exe','relaySMTP.exe','HTTPWorm.exe','SQLInject.exe'].includes(prog);
+                        bought=await getNsDataThroughFile(ns,
+                            '(()=>{const cost=ns.singularity.getDarkwebProgramCost(ns.args[0]),surplus=Math.max(0,ns.getServerMoneyAvailable("home")-ns.args[1]);return cost>=0&&cost<=surplus&&(ns.args[2]||cost<=surplus*.05)&&ns.singularity.purchaseProgram(ns.args[0]);})()',
+                            '/Temp/early-aug-program-purchase.txt',[prog,policy.floor,isCracker]);
+                    }else bought = await getNsDataThroughFile(ns,
                         `ns.singularity.purchaseProgram(ns.args[0])`, null, [prog]);
                     if (bought) {
                         log(ns, `SUCCESS: Purchased ${prog}`, true, 'success');
@@ -2725,8 +2737,31 @@ export async function main(ns) {
     /** Consolidated logic for all the times we want to reserve money
      * @param {NS} ns
      * @param {Player} player */
+    // Only the opt-in BN2 post-gang, first augmentation phase. Preserve
+    // casino, infiltration, Daedalus, corporation and ordinary install priorities.
+    let earlyBudgetBank=0;
+    function refreshEarlyAugBudget(ns,player){
+        if(!options['early-aug-budget-pilot'])return null;
+        const active=resetInfo.currentNode===2&&playerInGang&&(4 in unlockedSFs)&&
+            Math.abs(resetInfo.lastNodeReset-resetInfo.lastAugReset)<1000&&
+            (options['disable-casino']||ranCasino)&&!seedActive&&!managedMode(options['infiltration-mode'])&&
+            !reservingMoneyForDaedalus&&!safe(()=>ns.corporation.hasCorporation(),false);
+        if(!active){earlyBudgetBank=0;ns.write(EARLY_AUG_BUDGET,'','w');return null;}
+        let facman=null;try{facman=getFactionManagerOutput(ns);}catch{}
+        const current=validInstallSnapshot(facman,Date.now(),resetInfo.lastAugReset);
+        const quote=current?Math.max(0,Number(facman.total_aug_cost||0)+Number(facman.total_rep_cost||0)):0;
+        const thresholds=installThresholds(options,{node:resetInfo.currentNode,firstBN9:false,
+            ageMs:getTimeInAug(),sf11Level:dictOwnedSourceFiles[11]??0,playerInGang});
+        const old=readEarlyAugBudget(ns);
+        if(old?.reset===resetInfo.lastAugReset)earlyBudgetBank=Math.max(earlyBudgetBank,old.floor);
+        const p=nextEarlyBudget({cash:player.money,previous:earlyBudgetBank,quotedCost:quote,
+            ready:current&&readyToInstall(facman,thresholds),reservedPurchase,reset:resetInfo.lastAugReset,time:Date.now()});
+        if(p){earlyBudgetBank=p.floor;ns.write(EARLY_AUG_BUDGET,JSON.stringify(p),'w');}
+        return p;
+    }
     function manageReservedMoney(ns, player, stocksValue) {
         lastSoftStockReserve=null;lastStockPortfolioValue=stocksValue;
+        const early=refreshEarlyAugBudget(ns,player);
         if (reservedPurchase) return; // Do not mess with money reserved for installing augmentations
         const currentReserve = Number(ns.read("reserve.txt") || 0);
         if (reservingMoneyForDaedalus) // Reserve 100b to get the daedalus invite
@@ -2742,8 +2777,8 @@ export async function main(ns) {
         const reserveCap = 1E12; // As we start start to earn crazy money, we will hit the stock market cap, so cap the maximum reserve
         // Dynamically update reserved cash based on how much money is already converted to stocks.
         const stockOnly = Math.min(reserveCap, Math.max(0, player.money * minStockPercent, minStockValue - stocksValue));
-        const reserve = Math.max(readAugReserve(ns), corporationBudget(player, stocksValue,stockOnly));
-        if(reserve===stockOnly && !readAugReserve(ns) && !safe(()=>ns.corporation.hasCorporation(),false))
+        const reserve = Math.max(early?.floor??0,readAugReserve(ns), corporationBudget(player, stocksValue,stockOnly));
+        if(!early&&reserve===stockOnly && !readAugReserve(ns) && !safe(()=>ns.corporation.hasCorporation(),false))
             lastSoftStockReserve=reserve;
         return currentReserve == reserve ? true : ns.write("reserve.txt", reserve, "w"); // Reserve for stocks
         // NOTE: After several iterations, I decided that the above is actually best to keep in all scenarios:
