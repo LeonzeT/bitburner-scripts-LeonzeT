@@ -11,6 +11,8 @@
  *     At a full roster only, preserve long-run ascension compounding with a 2%
  *     predicted wanted-loss gate and a stronger recovery target; recruitment safeguards
  *     remain in place. This is a short-lived tolerance, not a hard bound on actual wanted.
+ *     For hacking gangs, use hacking-specific ascensions (not a charisma prerequisite)
+ *     and allow the same recovery buffer during recruitment, preserving recruit floors.
  *  B. Cha/dex training threshold ratio 0.8→1.1: Source task data shows optimal cha/dex ratio
  *     is 1.25 for Traffick Illegal Arms (best money: 25%cha/20%dex) and 1.0 for Human
  *     Trafficking (30%cha/30%dex). Previous 0.8× consistently undershot both tasks.
@@ -433,7 +435,7 @@ async function optimizeGangCrime(ns, myGangInfo) {
                 const result = ascResults[m.name];
                 if (!result) return false;
                 const info = memberInfosForCombat[m.name];
-                const statsList = [...importantStats, 'cha'];
+                const statsList = isHackGang ? importantStats : [...importantStats, 'cha'];
                 const maxAscPts = Math.max(...statsList.map(s => info?.[s + '_asc_points'] ?? 0));
                 const threshold = optimalAscendThreshold(maxAscPts);
                 if (!statsList.some(s => (result[s] ?? 0) >= threshold)) return true;
@@ -449,7 +451,7 @@ async function optimizeGangCrime(ns, myGangInfo) {
                 const getMaxRatio = m => {
                     const result = ascResults[m.name];
                     const info = memberInfosForCombat[m.name];
-                    const statsList = [...importantStats, 'cha'];
+                    const statsList = isHackGang ? importantStats : [...importantStats, 'cha'];
                     const maxAscPts = Math.max(...statsList.map(s => info?.[s + '_asc_points'] ?? 0));
                     const threshold = optimalAscendThreshold(maxAscPts);
                     return Math.max(...statsList.map(s => (result?.[s] ?? 0) / threshold));
@@ -555,11 +557,11 @@ async function optimizeGangCrime(ns, myGangInfo) {
 function wantedPolicy(g) {
     const w = g.wantedLevel, r = Math.max(0, g.respect);
     const loss = w / (w + r);
-    const bufferTarget = myGangMembers.length >= 12 ? 0.0075 : WANTED_PENALTY_THRESH;
+    const bufferTarget = myGangMembers.length >= 12 || isHackGang ? 0.0075 : WANTED_PENALTY_THRESH;
     const ratio = w / Math.max(1, r);
     if (w <= 1.05 || loss < bufferTarget)
         return {mode:'productive', ratio, strength:0, allowance: r < 200 ? 0.15 : Math.max(0, (r / 99 - w) / 100)};
-    if (loss < 0.03) return {mode:'gradual', ratio, strength:myGangMembers.length >= 12 ? 0.08 : 0, allowance:0};
+    if (loss < 0.03) return {mode:'gradual', ratio, strength:myGangMembers.length >= 12 || isHackGang ? 0.08 : 0, allowance:0};
     if (loss <= 0.05) return {mode:'active', ratio, strength:0.15, allowance:0};
     return {mode:'aggressive', ratio, strength:0.4, allowance:0};
 }
@@ -657,7 +659,7 @@ async function tryAscendMembers(ns, myGangInfo) {
         const info   = memberInfos[m];
         if (!result) continue;
 
-        const statsList = [...importantStats, 'cha'];
+        const statsList = isHackGang ? importantStats : [...importantStats, 'cha'];
         const maxAscPts = Math.max(...statsList.map(s => info?.[s + '_asc_points'] ?? 0));
         const threshold = optimalAscendThreshold(maxAscPts);
 
@@ -675,7 +677,7 @@ async function tryAscendMembers(ns, myGangInfo) {
         if (maxAscPts < 10000)       chaFloor = 1.005;
         else if (maxAscPts < 20000)  chaFloor = 1.001;
         else                         chaFloor = 0;
-        if (chaFloor > 0 && chaResult < chaFloor) {
+        if (!isHackGang && chaFloor > 0 && chaResult < chaFloor) {
             log(ns, `Holding ${m}: cha→×${chaResult.toFixed(3)} < ${chaFloor} (pts=${formatNumberShort(maxAscPts)}). Train cha.`);
             continue;
         }
@@ -702,9 +704,9 @@ async function tryAscendMembers(ns, myGangInfo) {
         if (earnedResp > 0 && myGangInfo.wantedLevel > 1.05) {
             const postRespect = currentRespect - earnedResp;
             const postPenalty = postRespect / (postRespect + myGangInfo.wantedLevel);
-            // Once recruitment is complete, permit a bounded 2% post-ascension wanted loss.
+            // After recruitment (or for hacking gangs), allow a bounded 2% predicted wanted loss.
             // The normal wanted-recovery controller immediately corrects drift; do not freeze compounding forever at 99%.
-            if (postPenalty < 1 - (myGangMembers.length >= 12 ? 0.02 : WANTED_PENALTY_THRESH)) {
+            if (postPenalty < 1 - (myGangMembers.length >= 12 || isHackGang ? 0.02 : WANTED_PENALTY_THRESH)) {
                 log(ns, `Holding ${m}: post-ascension penalty would be ${(postPenalty*100).toFixed(1)}%.`);
                 continue;
             }
@@ -1142,7 +1144,7 @@ function estimateEquipmentRoi(member, equip, g, weights, scales, ascResult) {
     }
 
     if (equip.type !== 'Augmentation') {
-        const statsList = [...importantStats, 'cha'];
+        const statsList = isHackGang ? importantStats : [...importantStats, 'cha'];
         const maxAscPts = Math.max(...statsList.map(s => member?.[s + '_asc_points'] ?? 0));
         const threshold = optimalAscendThreshold(maxAscPts);
         const maxAscResult = Math.max(...statsList.map(s => ascResult?.[s] ?? 1));

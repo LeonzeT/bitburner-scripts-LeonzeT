@@ -150,8 +150,17 @@ export async function main(ns) {
 
     let hudElement = null;
     if (!disableHud) {
-        hudElement = initializeHud();
-        ns.atExit(() => hudElement.parentElement.parentElement.parentElement.removeChild(hudElement.parentElement.parentElement));
+        try {
+            hudElement = initializeHud();
+            ns.atExit(() => {
+                const panel=hudElement?.parentElement?.parentElement;
+                if(panel?.parentElement) panel.parentElement.removeChild(panel);
+            });
+        } catch (err) {
+            // Display is optional, trading must remain available without a HUD.
+            hudElement = null;
+            ns.print("INFO: Stock HUD unavailable; trading continues without it.");
+        }
     }
 
     log(ns, `Welcome! Please note: all stock purchases will initially result in a Net (unrealized) Loss. This is not only due to commission, but because each stock has a 'spread' (difference in buy price and sell price). ` +

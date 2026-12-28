@@ -1,0 +1,63 @@
+diff --git a/autopilot.js b/autopilot.js
+index 95302fd..97dd259 100644
+--- a/autopilot.js
++++ b/autopilot.js
+@@ -15,6 +15,8 @@ import {
+     formatMoney, formatDuration, formatNumber, getErrorInfo, tail, jsonReplacer
+ } from './helpers.js'
+ const argsSchema = [ // The set of all command line arguments
++    ['benchmark-skip-go', false], // isolate other native subsystems while Go benchmark is not calibrated
++    ['headless-pilot', false], // omit UI-only HUD and dashboard for native-engine benchmarks
+     ['corp-growth-pilot', false], // experimental integrated strategy, default off
+     ['corp-q-focused', false], // optional first-income tradeoff
+     ['corp-low-valuation-pilot', false], // optional cash-aware low-valuation adaptation
+@@ -1088,6 +1090,7 @@ export async function main(ns) {
+                 "--fracH", (bitNodeMults.ScriptHackMoneyGain ?? 1) === 0 ? 0.001 : 0.1,
+                 "--fracB", (bitNodeMults.ScriptHackMoneyGain ?? 1) === 0 ? 0.001 : 0.15,
+                 "--reserve", pendingDarkwebReserve,
++                ...(options['headless-pilot'] ? ['--disableHud'] : []),
+             ]);
+         // Launch sleeves and allow them to also ignore the reserve so they can train up to boost gang unlock speed
+         if ((10 in unlockedSFs) && (2 in unlockedSFs) && !findScript(resolveScript('sleeve'))) {
+@@ -1210,6 +1213,8 @@ export async function main(ns) {
+             if (managedMode(options['infiltration-mode'])) daemonArgs.push('--infiltration-ui-lease');
+             daemonArgs.push('--disable-script', getFilePath(resolveScript('work-for-factions')));
+             daemonArgs.push('--disable-script', getFilePath(resolveScript('stockmaster')));
++            if (options['headless-pilot']) daemonArgs.push('--disable-script', getFilePath('stats.js'));
++            if (options['benchmark-skip-go']) daemonArgs.push('--disable-script', getFilePath('go.js'));
+             // When hwgw-manager.js is installed:
+             //   --skip-hwgw-exec-hosts  : daemon reads /Temp/hwgw-exec-hosts.txt and evicts its
+             //                            own workers from those servers, then suppresses all
+@@ -1364,7 +1369,7 @@ export async function main(ns) {
+         // Use resolveScript('dashboard') (the same path findScript resolves via getFilePath)
+         // NOT 'dashboard.js' — getFilePath('dashboard.js') resolves to a different path,
+         // causing findScript to always return undefined → relaunches every loop.
+-        if (effectiveHomeRam >= 128 && ns.fileExists(dashScript, 'home') && !findScript(resolveScript('dashboard'))) {
++        if (!options['headless-pilot'] && effectiveHomeRam >= 128 && ns.fileExists(dashScript, 'home') && !findScript(resolveScript('dashboard'))) {
+             launchOptional(ns, dashScript, [], false);
+         }
+         // Auto-launch the darknet crawler once DarkscapeNavigator.exe is available.
+diff --git a/stocks/stockmaster.js b/stocks/stockmaster.js
+index de82ce4..564c04b 100644
+--- a/stocks/stockmaster.js
++++ b/stocks/stockmaster.js
+@@ -150,8 +150,17 @@ export async function main(ns) {
+ 
+     let hudElement = null;
+     if (!disableHud) {
+-        hudElement = initializeHud();
+-        ns.atExit(() => hudElement.parentElement.parentElement.parentElement.removeChild(hudElement.parentElement.parentElement));
++        try {
++            hudElement = initializeHud();
++            ns.atExit(() => {
++                const panel=hudElement?.parentElement?.parentElement;
++                if(panel?.parentElement) panel.parentElement.removeChild(panel);
++            });
++        } catch (err) {
++            // Display is optional, trading must remain available without a HUD.
++            hudElement = null;
++            ns.print("INFO: Stock HUD unavailable; trading continues without it.");
++        }
+     }
+ 
+     log(ns, `Welcome! Please note: all stock purchases will initially result in a Net (unrealized) Loss. This is not only due to commission, but because each stock has a 'spread' (difference in buy price and sell price). ` +

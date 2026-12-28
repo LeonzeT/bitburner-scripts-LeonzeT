@@ -1,0 +1,20 @@
+{
+  "engine": "5b36fe243bf74d3b667a9224f3a8579e61b24f28",
+  "base": "55ca54ca0aab5cab3eb7dc631906c359649652ad",
+  "sha256": {
+    "autopilot.js": "fdb562db4b38317776e00c3ba748666d7ce7027b6a3c26476f0cc9880ad244b7",
+    "Tasks/contractor.js": "85510796d7e31e05271132833a207f51c518fc94f3aa1ec70198cd8f73c2502c",
+    "gangs/gangs.js": "c05a720a9792bd8d16748903cf6ebf1b91f82d93db1af19bc49033d3a94fa0a3",
+    "docs/bitnode-progression-pilot.md": "a2404f215d7eccc7901a90d8f009baaab47c386fb18006a2ab011344958e5ab9",
+    "sleeve/sleeve.js": "548a328d684b3a0665be515bcdbc2c295191baca5ddce835563b348e843622cc",
+    "stocks/stockmaster.js": "70f382ebbcb828852e958d8fc4b2eab92c6a3e91a9a3c5c85f712a8ab99406a8",
+    "tools/bitnode-engine-harness/run-gang.sh": "efbc8b3e799a0f7f2501957029361393c161bee4850443269887d54bc2ec3c1f",
+    "tools/bitnode-engine-harness/run-bitnode.sh": "99704294a66d434f8821822ff6af1c8f6a175b8d650d0fc4ea938af3e394834f",
+    "tools/bitnode-engine-harness/gang-native-helpers.js": "35630fc2f101b9eafb8a97a69f5d292c42924a0b78ce45ea864a61a1a36142e9",
+    "tools/bitnode-engine-harness/GangNative.test.ts": "b8eba2e3beaa1a1e7388d10bdcb9d299ac88b299ffcd6677386a67e422ff3a53",
+    "tools/bitnode-engine-harness/BitNodeProgressionPilot.test.ts": "79e6155437dcd2c58c42c60ea7d91045dd809222b16e77b94fd7f9d4e6af16b9",
+    "tools/bitnode-engine-harness/jest.gang-native.config.cjs": "58cd39514b465b9c843a6140e50022d745826616caf022b8131e284d22936acb",
+    "tools/bitnode-engine-harness/README.md": "a2197a642489dba47ed25e84ffd7efb147bec622ec6b12ac4a473f53c9892508",
+    "tools/bitnode-engine-harness/headless-overlay.patch": "798a0f8d8d25b2097037ad55468d7a52d2865d72c0a32393150821e3c0704922"
+  }
+}

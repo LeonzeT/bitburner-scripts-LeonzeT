@@ -15,6 +15,9 @@ import {
     formatMoney, formatDuration, formatNumber, getErrorInfo, tail, jsonReplacer
 } from './helpers.js'
 const argsSchema = [ // The set of all command line arguments
+    ['idle-crime-pilot', false], // opt-in player activity fallback when faction worker cannot fit early on
+    ['benchmark-skip-go', false], // isolate other native subsystems while Go benchmark is not calibrated
+    ['headless-pilot', false], // omit UI-only HUD and dashboard for native-engine benchmarks
     ['corp-growth-pilot', false], // experimental integrated strategy, default off
     ['corp-q-focused', false], // optional first-income tradeoff
     ['corp-low-valuation-pilot', false], // optional cash-aware low-valuation adaptation
@@ -1088,6 +1091,7 @@ export async function main(ns) {
                 "--fracH", (bitNodeMults.ScriptHackMoneyGain ?? 1) === 0 ? 0.001 : 0.1,
                 "--fracB", (bitNodeMults.ScriptHackMoneyGain ?? 1) === 0 ? 0.001 : 0.15,
                 "--reserve", pendingDarkwebReserve,
+                ...(options['headless-pilot'] ? ['--disableHud'] : []),
             ]);
         // Launch sleeves and allow them to also ignore the reserve so they can train up to boost gang unlock speed
         if ((10 in unlockedSFs) && (2 in unlockedSFs) && !findScript(resolveScript('sleeve'))) {
@@ -1210,6 +1214,8 @@ export async function main(ns) {
             if (managedMode(options['infiltration-mode'])) daemonArgs.push('--infiltration-ui-lease');
             daemonArgs.push('--disable-script', getFilePath(resolveScript('work-for-factions')));
             daemonArgs.push('--disable-script', getFilePath(resolveScript('stockmaster')));
+            if (options['headless-pilot']) daemonArgs.push('--disable-script', getFilePath('stats.js'));
+            if (options['benchmark-skip-go']) daemonArgs.push('--disable-script', getFilePath('go.js'));
             // When hwgw-manager.js is installed:
             //   --skip-hwgw-exec-hosts  : daemon reads /Temp/hwgw-exec-hosts.txt and evicts its
             //                            own workers from those servers, then suppresses all
@@ -1346,6 +1352,26 @@ export async function main(ns) {
             // NOTE: Default work-for-factions behaviour is to spend hashes on coding contracts, which suits us fine
             working = !!launchScriptHelper(ns, resolveScript('work-for-factions'), rushGang ? rushGangsArgs : workForFactionsArgs);
         }
+        // The normal faction worker owns player work whenever it can fit. On a small
+        // home, do not leave the player idle just because its manager needs more RAM.
+        // This bounded pilot never interrupts existing work, casino, or infiltration.
+        if (options['idle-crime-pilot'] && rushGang && !working &&
+                !findScript(resolveScript('work-for-factions')) && homeRam < 64 &&
+                (options['disable-casino'] || ranCasino) && !seedActive &&
+                !managedMode(options['infiltration-mode']) && !reservedPurchase &&
+                !reservingMoneyForDaedalus && !prioritizeHackForDaedalus && !prioritizeHackForWd &&
+                !playerInBladeburner && bitNodeMults.CrimeMoney > 0 &&
+                getTimeInAug() >= 60000 &&
+                getFreeHomeRam() >= helperRam(ns,'singularity.getCurrentWork','singularity.commitCrime')) {
+            try {
+                const started = await getNsDataThroughFile(ns,
+                    'ns.singularity.getCurrentWork() ? 0 : ns.singularity.commitCrime(ns.args[0],false)',
+                    '/Temp/idle-crime-pilot.txt',['Mug'],false,1);
+                if (started > 0) log(ns,'INFO: Idle player started Mug while faction manager awaits RAM.');
+            } catch (err) {
+                log_once(ns,'INFO: Idle-crime pilot deferred: '+String(err).split('\n')[0]);
+            }
+        }
         // Launch coding-contracts.js periodically to auto-solve .cct files found on network servers.
         // Requires SF4 (singularity) for getData/attempt API. Runs every 5 minutes; contracts spawn
         // roughly every 3-4 server restarts (~10-20 min) so this cadence catches them promptly.
@@ -1364,7 +1390,7 @@ export async function main(ns) {
         // Use resolveScript('dashboard') (the same path findScript resolves via getFilePath)
         // NOT 'dashboard.js' — getFilePath('dashboard.js') resolves to a different path,
         // causing findScript to always return undefined → relaunches every loop.
-        if (effectiveHomeRam >= 128 && ns.fileExists(dashScript, 'home') && !findScript(resolveScript('dashboard'))) {
+        if (!options['headless-pilot'] && effectiveHomeRam >= 128 && ns.fileExists(dashScript, 'home') && !findScript(resolveScript('dashboard'))) {
             launchOptional(ns, dashScript, [], false);
         }
         // Auto-launch the darknet crawler once DarkscapeNavigator.exe is available.
