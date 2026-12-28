@@ -1,4 +1,4 @@
-name: BitNode analyzer Formulas fallback test
+name: BitNode guarded analyzer and gated progression
 on:
   push:
     branches: [bitnode-actions-pilot]
@@ -11,14 +11,57 @@ concurrency:
   group: bitnode-native-pilot-${{ github.ref }}
   cancel-in-progress: true
 jobs:
-  analyzer:
+  regression:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     strategy:
       fail-fast: false
-      max-parallel: 2
+      max-parallel: 5
       matrix:
-        probe: [default, forced-fallback]
+        probe: [absent-guarded, absent-forced, present-guarded, present-original, present-forced]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Run native analyzer regression fixture
+        env:
+          PROBE: ${{ matrix.probe }}
+        run: bash tools/bitnode-engine-harness/run-ci.sh analyzer-probe 0 off "$PROBE"
+      - name: Preserve regression evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-regression-${{ matrix.probe }}
+          path: ci-benchmark-results/
+          retention-days: 7
+          if-no-files-found: warn
+  parity:
+    needs: regression
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: native-regression-*
+          path: regression-results
+      - name: Require actual original/patched native ranking parity
+        run: python3 tools/bitnode-engine-harness/verify-ci-parity.py regression-results parity-results
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-formula-parity
+          path: parity-results/
+          retention-days: 7
+  startup:
+    needs: parity
+    runs-on: ubuntu-latest
+    timeout-minutes: 16
     steps:
       - uses: actions/checkout@v4
         with:
@@ -26,15 +69,63 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-      - name: Trace actual native analyzer output
-        env:
-          PROBE: ${{ matrix.probe }}
-        run: bash tools/bitnode-engine-harness/run-ci.sh analyzer-probe 0 off "$PROBE"
-      - name: Preserve bounded analyzer evidence
+      - name: Full fresh BN2 autopilot for ten game minutes
+        run: bash tools/bitnode-engine-harness/run-ci.sh startup-check 0 off
+      - name: Preserve full startup evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: native-analyzer-${{ matrix.probe }}
+          name: native-guarded-startup
           path: ci-benchmark-results/
           retention-days: 7
           if-no-files-found: warn
+  comparison:
+    needs: startup
+    runs-on: ubuntu-latest
+    timeout-minutes: 85
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        seed: [0, 42]
+        policy: ['off', 'on']
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Fresh BN2 matched benchmark
+        env:
+          SEED: ${{ matrix.seed }}
+          POLICY: ${{ matrix.policy }}
+        run: bash tools/bitnode-engine-harness/run-ci.sh comparison "$SEED" "$POLICY"
+      - name: Preserve matched evidence even after failure
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-seed-${{ matrix.seed }}-${{ matrix.policy }}
+          path: ci-benchmark-results/
+          retention-days: 7
+          if-no-files-found: warn
+  summarize:
+    needs: [startup, comparison]
+    if: always() && needs.startup.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: native-seed-*
+          path: native-results
+      - name: Report matched checkpoints and observed installation milestones
+        run: python3 tools/bitnode-engine-harness/summarize-ci.py native-results comparison-results
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-comparison-summary
+          path: comparison-results/
+          retention-days: 7
