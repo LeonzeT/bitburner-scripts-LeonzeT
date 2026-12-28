@@ -176,9 +176,22 @@ function runNative(name:string,args:(number|string|boolean)[]=[]){
 }
 test("BitNode progression pilot: native autopilot, worker scheduling, and game economy",async()=>{
     jest.useFakeTimers({now:Date.UTC(2026,0,1)});
-    const originalRandom=Math.random;
+    // Opt-in Jest setupFiles bootstrap installs a stable RNG before native
+    // dependency imports, so retained Math.random references share this state.
+    // The test-body reset keeps initial gameplay RNG seed unchanged.
+    const boot=(globalThis as any).__runnerSeedControl as undefined | {
+        original:()=>number; reset:(value:number)=>void;
+        snapshot:()=>{state:number;calls:number}; installed:()=>boolean;
+    };
+    if(process.env.HACK_SEED_PREIMPORT==="1") {
+        expect(boot).toBeDefined();
+        expect(boot?.installed()).toBe(true);
+    } else expect(boot).toBeUndefined();
+    const originalRandom=boot?.original??Math.random;
     let seed=(12345678+Number(process.env.HACK_SEED||0))>>>0;
-    Math.random=()=>{seed=(Math.imul(seed,1664525)+1013904223)>>>0;return seed/4294967296;};
+    if(boot) boot.reset(seed);
+    else Math.random=()=>{seed=(Math.imul(seed,1664525)+1013904223)>>>0;return seed/4294967296;};
+    const currentSeed=()=>boot?.snapshot().state??seed;
     await installWorkerClock(Date.now());
     setupBasicTestingEnvironment();
     resetPidCounter();
@@ -565,9 +578,9 @@ test("BitNode progression pilot: native autopilot, worker scheduling, and game e
         startupDiagnostic("cleanup:begin");
         clearInterval(cycle);observe();
         startupDiagnostic("cleanup:observed",{seconds:trace.at(-1).seconds});
-        const result={mode,node,moduleAdapter:esmDir?"file-esm":"data-url",workerClock:"virtual Date/new Date/performance.now/seeded Math.random",initialSeed:(12345678+Number(process.env.HACK_SEED||0))>>>0,seed,sourceSha:sha,nativeHome,startingHome,startingCash,startingHack,startingProfile,fixture,milestones,firstPurchaseAt,firstPurchaseNames,firstResetAt,firstResetSnapshot,resetHistory,targetResets,ramCatalog,launch,duration,cycleCount,trace,workers:workerLog,errors,consoleErrors,nativeErrors:ErrorState.Errors.map(x=>({script:x.scriptName,message:x.message.slice(0,500)})),nodeTransition,ending:{cash:Player.money,hack:Player.skills.hacking,corporation:!!Player.corporation}};
+        const result={mode,node,moduleAdapter:esmDir?"file-esm":"data-url",workerClock:"virtual Date/new Date/performance.now/seeded Math.random",initialSeed:(12345678+Number(process.env.HACK_SEED||0))>>>0,seed:currentSeed(),preimportRng:!!boot,sourceSha:sha,nativeHome,startingHome,startingCash,startingHack,startingProfile,fixture,milestones,firstPurchaseAt,firstPurchaseNames,firstResetAt,firstResetSnapshot,resetHistory,targetResets,ramCatalog,launch,duration,cycleCount,trace,workers:workerLog,errors,consoleErrors,nativeErrors:ErrorState.Errors.map(x=>({script:x.scriptName,message:x.message.slice(0,500)})),nodeTransition,ending:{cash:Player.money,hack:Player.skills.hacking,corporation:!!Player.corporation}};
         if(process.env.HACK_RESULT)writeFileSync(process.env.HACK_RESULT,JSON.stringify(result,null,2));
-        if(process.env.HACK_STATE)writeFileSync(process.env.HACK_STATE,JSON.stringify({role:"native-hacking-state",node,seed,playerSave:JSON.stringify(Player,Replacer),allServersSave:saveAllServers(),virtualNow:Date.now(),result}));
+        if(process.env.HACK_STATE)writeFileSync(process.env.HACK_STATE,JSON.stringify({role:"native-hacking-state",node,seed:currentSeed(),playerSave:JSON.stringify(Player,Replacer),allServersSave:saveAllServers(),virtualNow:Date.now(),result}));
         for(const ws of [...workerScripts.values()])killWorkerScript(ws);
         unsubscribe();console.error=originalConsoleError;jest.useRealTimers();Math.random=originalRandom;
     }
