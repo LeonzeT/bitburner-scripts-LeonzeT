@@ -76,10 +76,23 @@ function installRepo(root:string,home:ReturnType<typeof GetServerOrThrow>){
     home.writeToTextFile("script-paths.json" as TextFilePath,readFileSync(resolve(root,"script-paths.json"),"utf8"));
     return count;
 }
+function startupDiagnostic(label:string,detail:Record<string,unknown>={}){
+    const path=process.env.HACK_DIAG_JSONL;
+    if(!path)return;
+    const line=JSON.stringify({label,virtualNow:Date.now(),...detail});
+    appendFileSync(path,line+"\n");
+    process.stdout.write("BN_STARTUP_DIAG "+line+"\n");
+}
 function runNative(name:string,args:(number|string|boolean)[]=[]){
+    startupDiagnostic("runNative:begin",{name});
     const home=GetServerOrThrow("home");const file=home.scripts.get(name as ScriptFilePath);if(!file)throw Error("missing script "+name);
-    const ram=file.getRamUsage(home.scripts);if(ram===null||ram<=0)throw Error("script RAM invalid: "+name+" "+ram);
+    startupDiagnostic("runNative:beforeRAM",{name});
+    const ram=file.getRamUsage(home.scripts);
+    startupDiagnostic("runNative:afterRAM",{name,ram});
+    if(ram===null||ram<=0)throw Error("script RAM invalid: "+name+" "+ram);
+    startupDiagnostic("runNative:beforeStartWorker",{name,ram});
     const pid=startWorkerScript(new RunningScript(file,ram,args),home);
+    startupDiagnostic("runNative:afterStartWorker",{name,pid});
     if(pid<=0)throw Error("native worker launch refused "+name+" RAM="+ram);
     return {pid,ram};
 }
@@ -167,7 +180,11 @@ test("BitNode progression pilot: native autopilot, worker scheduling, and game e
     };
     let launch:any;const ramCatalog:Record<string,number|null>={};
     try{
+        startupDiagnostic("initial:beforeObserve",{startingHome,startingCash,startingHack,mode});
         observe();
+        startupDiagnostic("initial:afterObserve",{initial:trace.at(-1)});
+        if(process.env.HACK_DIAG_JSONL&&process.env.HACK_TRACE_JSONL)
+            appendFileSync(process.env.HACK_TRACE_JSONL,JSON.stringify(trace.at(-1))+"\n");
         if(mode==="smoke"){
             home.writeToScriptFile("native-child.js" as ScriptFilePath,'export async function main(ns){const start=Date.now();const perf=performance.now();await ns.sleep(1000); ns.write("/Temp/native-child.txt", JSON.stringify({start,end:Date.now(),constructed:new Date().getTime(),perfDelta:performance.now()-perf,random:Math.random()}), "w");}');
             home.writeToScriptFile("native-parent.js" as ScriptFilePath,'export async function main(ns){const p=ns.run("native-child.js");ns.write("/Temp/native-parent.txt",String(p),"w");await ns.sleep(2000);}');
@@ -179,9 +196,11 @@ test("BitNode progression pilot: native autopilot, worker scheduling, and game e
                 const file=home.scripts.get(name as ScriptFilePath);if(file)ramCatalog[name]=file.getRamUsage(home.scripts);
             }
             console.log("NATIVE_RAM_CATALOG "+JSON.stringify(ramCatalog));
+            startupDiagnostic("catalog:complete",{ramCatalog});
             const args=JSON.parse(process.env.HACK_ARGS_JSON||"[]");
             // Persist the test's chosen options so the actual native reset
             // callback (which launches a bare entrypoint) retains the policy.
+            startupDiagnostic("config:beforeAutopilot");
             if(process.env.BN_AUTOPILOT_CONFIG_JSON){
                 const path="autopilot.js.config.txt" as TextFilePath;
                 const current=JSON.parse(home.textFiles.get(path)?.text??"{}");
@@ -189,24 +208,31 @@ test("BitNode progression pilot: native autopilot, worker scheduling, and game e
             }
             // This is a native engine, not a DOM. Disable the existing optional stock HUD
             // without changing its trading rules or worker RAM cost.
+            startupDiagnostic("config:afterAutopilot:beforeStock");
             const stockConfig="stocks/stockmaster.js.config.txt" as TextFilePath;
             const rawStockConfig=home.textFiles.get(stockConfig)?.text;
             const stockOverrides=rawStockConfig?JSON.parse(rawStockConfig):{};
             home.writeToTextFile(stockConfig,JSON.stringify({...Array.isArray(stockOverrides)?Object.fromEntries(stockOverrides):stockOverrides,disableHud:true}));
+            startupDiagnostic("config:afterStock:beforeSleeve");
             if(fixture.sleeveCashTarget>0){
                 const path="sleeve/sleeve.js.config.txt" as TextFilePath;
                 const before=home.textFiles.get(path)?.text;
                 const overrides=before?Object.fromEntries(Array.isArray(JSON.parse(before))?JSON.parse(before):Object.entries(JSON.parse(before))):{};
                 home.writeToTextFile(path,JSON.stringify({...overrides,"startup-cash-target":fixture.sleeveCashTarget}));
             }
+            startupDiagnostic("config:afterSleeve",{mode});
             if(mode==="multi"){
                 const launched=args.map((entry:any)=>({name:entry.name,...runNative(entry.name,entry.args??[])}));
                 launch={pid:launched[0].pid,workers:launched};
             }else launch=runNative(mode,args);
         }
+        startupDiagnostic("launch:complete",{launch});
         for(let elapsed=0;elapsed<duration;elapsed+=sampleSec){
+            startupDiagnostic("advance:begin",{elapsed,step:Math.min(sampleSec,duration-elapsed),workers:[...workerScripts.values()].map(w=>({name:w.name,host:w.hostname,logs:[...(w.scriptRef.logs??[])].slice(-2)})).slice(0,20)});
             await jest.advanceTimersByTimeAsync(Math.min(sampleSec,duration-elapsed)*1000);
+            startupDiagnostic("advance:complete",{elapsed,workers:workerScripts.size});
             observe();const sample=JSON.stringify(trace.at(-1));
+            startupDiagnostic("observe:complete",{seconds:trace.at(-1).seconds,workers:workerScripts.size});
             if(process.env.HACK_TRACE_JSONL)appendFileSync(process.env.HACK_TRACE_JSONL,sample+"\n");
             console.log("HACK_SAMPLE "+sample);
             if((Date.now()-started)/1000>=stopAt)break;
@@ -234,7 +260,9 @@ test("BitNode progression pilot: native autopilot, worker scheduling, and game e
         if(process.env.BN_STOP_GANG_MEMBERS){expect(Player.gang?.members.length).toBeGreaterThanOrEqual(Number(process.env.BN_STOP_GANG_MEMBERS));if(process.env.BN_REQUIRE_HOME_RAM)expect(home.maxRam).toBeGreaterThanOrEqual(Number(process.env.BN_REQUIRE_HOME_RAM));}
         expect(launch.pid).toBeGreaterThan(0);
     }finally{
+        startupDiagnostic("cleanup:begin");
         clearInterval(cycle);observe();
+        startupDiagnostic("cleanup:observed",{seconds:trace.at(-1).seconds});
         const result={mode,node,workerClock:"virtual Date/new Date/performance.now/seeded Math.random",initialSeed:(12345678+Number(process.env.HACK_SEED||0))>>>0,seed,sourceSha:sha,nativeHome,startingHome,startingCash,startingHack,startingProfile,fixture,milestones,firstPurchaseAt,firstPurchaseNames,firstResetAt,firstResetSnapshot,ramCatalog,launch,duration,cycleCount,trace,workers:workerLog,errors,consoleErrors,nativeErrors:ErrorState.Errors.map(x=>({script:x.scriptName,message:x.message.slice(0,500)})),ending:{cash:Player.money,hack:Player.skills.hacking,corporation:!!Player.corporation}};
         if(process.env.HACK_RESULT)writeFileSync(process.env.HACK_RESULT,JSON.stringify(result,null,2));
         if(process.env.HACK_STATE)writeFileSync(process.env.HACK_STATE,JSON.stringify({role:"native-hacking-state",node,seed,playerSave:JSON.stringify(Player,Replacer),allServersSave:saveAllServers(),virtualNow:Date.now(),result}));
