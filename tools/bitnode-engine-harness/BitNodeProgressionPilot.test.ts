@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync, readdirSync } from "node:fs";
+import { readFileSync, writeFileSync, appendFileSync, readdirSync } from "node:fs";
 import { gunzipSync } from "node:zlib";
 import { createHash } from "node:crypto";
 import { resolve, relative } from "node:path";
@@ -206,7 +206,9 @@ test("BitNode progression pilot: native autopilot, worker scheduling, and game e
         }
         for(let elapsed=0;elapsed<duration;elapsed+=sampleSec){
             await jest.advanceTimersByTimeAsync(Math.min(sampleSec,duration-elapsed)*1000);
-            observe();console.log("HACK_SAMPLE "+JSON.stringify(trace.at(-1)));
+            observe();const sample=JSON.stringify(trace.at(-1));
+            if(process.env.HACK_TRACE_JSONL)appendFileSync(process.env.HACK_TRACE_JSONL,sample+"\n");
+            console.log("HACK_SAMPLE "+sample);
             if((Date.now()-started)/1000>=stopAt)break;
         }
         if(mode==="smoke"){
@@ -239,4 +241,4 @@ test("BitNode progression pilot: native autopilot, worker scheduling, and game e
         for(const ws of [...workerScripts.values()])killWorkerScript(ws);
         unsubscribe();console.error=originalConsoleError;jest.useRealTimers();Math.random=originalRandom;
     }
-},600000);
+},Math.max(600000,Number(process.env.HACK_WALL_TIMEOUT_MS)||600000));

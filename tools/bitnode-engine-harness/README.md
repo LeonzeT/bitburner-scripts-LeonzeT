@@ -39,3 +39,15 @@ For a matched fresh native comparison, use the same checkout for both arms, no g
 ```
 
 Add `"early-aug-budget-pilot":true` only for the treatment. Use `BN_SLEEVE_CASH_TARGET=300000 HACK_REQUIRE_GANG=1 BN_REQUIRE_AUTOPILOT=1 HACK_DURATION_SECONDS=5400 HACK_SEED=0` and repeat with offset 42. Use autopilot entrypoint and `[]` arguments; config is written to the native filesystem so a normal reset restart gets the same flags. `BN_STOP_AFTER_AUG_SECONDS=900` optionally stops after observing the first actual augmentation reset plus 15 game-minutes. Quotes are not purchases: the newer trace records the first nonempty native purchase queue and first actual lastAugReset change independently. An unobserved milestone is right-censored at the actual last sample, not assigned a completion time. Casino, infiltration, Go, corporation and Bladeburner are excluded in this comparison; these are not whole-BitNode speed claims.
+
+For long runs, `HACK_WALL_TIMEOUT_MS=1800000` allows 30 host-clock minutes instead of Jest's default ten-minute cap. Set `HACK_TRACE_JSONL` to a unique, initially empty path to preserve samples as they happen even if Jest times out. The journal is evidence, not a full resume checkpoint. These settings change test infrastructure only, not the native game clock or policy.
+
+Initial pilot evidence (matched observations, seed offsets 0 and 42, native fresh BN2; identical source with toggle off/on):
+
+| Seed / game-time | Wallet off/on | Native wallet + liquidation off/on | Home RAM off/on | Hacking off/on | Quoted unique/total off vs on |
+|---|---:|---:|---:|---:|---:|
+| 0 / 90 min | $21.44M / $355.95M | $21.44M / $355.95M | 32 / 128 GB | 219 / 223 | 0/4 vs 2/8 |
+| 42 / 78 min | $9.21M / $364.00M | $9.21M / $935.46M | 64 / 128 GB | 226 / 231 | 0/5 vs 6/9 |
+| 0 extended / 129 min | $4.02M / $543.79M | $4.02M / $960.29M | 128 / 128 GB | 227 / 246 | 0/2 vs 6/9 |
+
+The first three 90-minute arms (seed 0 off/on and seed 42 on) completed with zero native or console errors. Seed 42 off hit the 600-second Jest wall timeout; the 78-minute comparison uses the last common logged sample. Extended seed 0 arms were stopped after extended host-time stalls, at 129 and 156 game-minutes respectively. The enabled policy reached the ordinary install threshold by the 153-minute sample (7 unique, 10 including NeuroFlux; native wallet + liquidation exceeded the $1.363B quoted augmentation cost at 156 minutes). Neither actual purchase nor install was observed. Thus this is evidence of improved liquidity, RAM, hacking income and progression toward an installation, **not proof of an earlier completed installation**. The longer timeout and sample journal were smoke-tested separately after these runs. No live game deployment.
