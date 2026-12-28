@@ -244,7 +244,7 @@ const state=new Map([['/Temp/pserv-list.txt','[]'],['/Temp/hackdata-cache.txt',J
     ['/Temp/bitNode-multipliers.txt',JSON.stringify({ScriptHackMoney:1,ScriptHackMoneyGain:1,ServerWeakenRate:1,ServerGrowthRate:1})]]);
 const launches=[];
 let sleeps=0;
-const sim={...ns,read:f=>state.get(f)||'',write:(f,v)=>state.set(f,v),pid:8,atExit:noop,flags:Object.fromEntries,args:[],
+const sim={...ns,read:f=>state.get(f)||'',write:(f,v)=>state.set(f,v),pid:8,atExit:noop,flags:Object.fromEntries,args:[],ps:()=>[],
     fileExists:f=>f.endsWith('.js'),getScriptRam:()=>1.75,scan:h=>h==='home'?['n00dles']:['home'],
     getServerMaxRam:()=>64,getServerUsedRam:()=>0,hasRootAccess:()=>true,serverExists:()=>true,scp:()=>true,
     getPlayer:()=>({skills:{hacking:90}}),getHackingLevel:()=>90,getServerMaxMoney:h=>h==='home'?0:1750000,
