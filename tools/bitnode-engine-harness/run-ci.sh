@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 # CI-only, synthetic Source-File fixture. No user save or secrets are read.
 set -euo pipefail
-mode="${1:?smoke, diagnostic, or comparison}"
+mode="${1:?smoke, diagnostic, import-probe, or comparison}"
 seed="${2:-0}"
 policy="${3:-off}"
-[[ "$mode" == smoke || "$mode" == diagnostic || "$mode" == comparison ]]
+probe="${4:-full}"
+[[ "$probe" == full || "$probe" == import-only || "$probe" == no-import ]]
+[[ "$mode" == smoke || "$mode" == diagnostic || "$mode" == import-probe || "$mode" == comparison ]]
 [[ "$seed" == 0 || "$seed" == 42 ]]
 [[ "$policy" == off || "$policy" == on ]]
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -31,7 +33,10 @@ if [[ "$mode" == smoke ]]; then
   entry=smoke
 else
   export BN_REQUIRE_AUTOPILOT=1 BN_SLEEVE_CASH_TARGET=300000
-  if [[ "$mode" == diagnostic ]]; then
+  if [[ "$mode" == import-probe ]]; then
+    export HACK_DURATION_SECONDS=5 HACK_SAMPLE_SECONDS=1 HACK_DIAG_JSONL="$out/startup.jsonl" HACK_IMPORT_PROBE="$probe"
+    host_limit=5m
+  elif [[ "$mode" == diagnostic ]]; then
     export HACK_DURATION_SECONDS=60 HACK_SAMPLE_SECONDS=1 HACK_DIAG_JSONL="$out/startup.jsonl"
     host_limit=5m
   else
@@ -39,8 +44,15 @@ else
   fi
   export BN_AUTOPILOT_CONFIG_JSON="$(python3 -c 'import json,sys; p=json.loads(sys.argv[1]); p["early-aug-budget-pilot"]=sys.argv[2]=="on"; print(json.dumps(p))' "$config" "$policy")"
   entry=autopilot.js
+  if [[ "$mode" == import-probe && "$probe" != full ]]; then
+    unset BN_REQUIRE_AUTOPILOT
+    case "$probe" in
+      import-only) entry=native-import-probe.js ;;
+      no-import) entry=native-noimport-probe.js ;;
+    esac
+  fi
 fi
-printf 'mode=%s\nseed=%s\npolicy=%s\nsource_files=synthetic SF1=3 SF4=3 SF10=3\nrevision=%s\nengine=5b36fe243bf74d3b667a9224f3a8579e61b24f28\n' "$mode" "$seed" "$policy" "$(git -C "$root" rev-parse HEAD)" > "$out/manifest.txt"
+printf 'mode=%s\nseed=%s\npolicy=%s\nprobe=%s\nsource_files=synthetic SF1=3 SF4=3 SF10=3\nrevision=%s\nengine=5b36fe243bf74d3b667a9224f3a8579e61b24f28\n' "$mode" "$seed" "$policy" "$probe" "$(git -C "$root" rev-parse HEAD)" > "$out/manifest.txt"
 set +e
 timeout --kill-after=15s "$host_limit" bash "$root/tools/bitnode-engine-harness/run-bitnode.sh" "$profile" "$expected" "$root" 2 "$entry" '[]' 2>&1 | tee "$out/runner.log"
 rc=${PIPESTATUS[0]}
