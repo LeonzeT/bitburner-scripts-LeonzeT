@@ -1,16 +1,16 @@
 /**
  * gangs.js — Gang management script.
  *
- * v10 Optimizations (combat gang — respect + power + stats + money + territory):
- *  A. ns.gang.nextUpdate() main loop: Replaces 200ms polling + all heuristic tick-detection
- *     state (territoryTickDetected, territoryTickWaitPadding, consecutiveTerritoryDetections,
- *     isReadyForNextTerritoryTick, lastOtherGangInfo, tickTimeout, re-sync logic).
- *     The game's own gang-cycle callback fires after each 2-second batch. Territory processes
- *     4 times per batch (every 100 cycles in a 400-cycle batch at 5ms/cycle). With 9 crime
- *     batches + 1 TW batch per cycle, members contribute to 4 territory events per TW window
- *     vs the previous approach of catching ~1 event via heuristic timing — 4× better TW
- *     power efficiency with zero re-sync failures. Eliminates ~100 lines of tick-detection
- *     state machine.
+ * Experimental startup improvements (native Bitburner v3.0.2):
+ *  A. Synchronize territory assignments to observed non-player gang power changes.
+ *     Normal updates are 2s; bonus-time updates are capped at 5s. Territory processes
+ *     every 100 game cycles (20 game-seconds), not four times every batch.
+ *     Remove the post-assignment polling wait that could shift fixed TW scheduling.
+ *     Train combat members toward defense 100 before charisma bootcamp and scale the
+ *     early flat charisma target to 100 until eight members are recruited.
+ *     At a full roster only, preserve long-run ascension compounding with a 2%
+ *     predicted wanted-loss gate and a stronger recovery target; recruitment safeguards
+ *     remain in place. This is a short-lived tolerance, not a hard bound on actual wanted.
  *  B. Cha/dex training threshold ratio 0.8→1.1: Source task data shows optimal cha/dex ratio
  *     is 1.25 for Traffick Illegal Arms (best money: 25%cha/20%dex) and 1.0 for Human
  *     Trafficking (30%cha/30%dex). Previous 0.8× consistently undershot both tasks.
@@ -77,10 +77,8 @@ const TERRITORY_TASK_WEIGHT   = 0.30;    // v9: max task score weight for stat-e
 // Additive gain = 0.75 * rand * territory * powerMult. At 30% territory, these two
 // average +0.56 power/tick vs +0.225 for typical gangs. Must be neutralised first.
 const HIGH_POWERMULT_GANGS    = new Set(['Speakers for the Dead', 'The Black Hand']);
-// v10: Crime batches between TW batches. 9 crime + 1 TW = ~20s cycle at 2s/batch.
-// During the TW batch, territory fires 4× (100-cycle events in a 400-cycle batch),
-// delivering 4× more power gain per TW window than the previous 1-event timing approach.
-const CRIME_BATCHES_PER_TW    = 9;
+// Territory fires every 100 game cycles (20s), not four times per ordinary batch.
+// Normal territory cycle is 20s; measured phase synchronization replaces fixed batch count.
 const WANTED_PENALTY_THRESH   = 0.01;    // Policy threshold for a 1% loss
 
 const GANG_PREFERENCE = [
@@ -131,38 +129,54 @@ export async function main(ns) {
         return log(ns, 'ERROR: SF2 required for gang access.');
 
     await initialize(ns);
-    log(ns, 'Gang manager starting... [v10: nextUpdate-driven, 4× TW efficiency, cha-ratio 1.1×dex, smart recovery]');
+    log(ns, 'Gang manager starting... [combat bootstrap, synchronized territory, smart recovery]');
 
-    // ── v10 Main Loop: nextUpdate()-driven, no polling ────────────────────────
-    // Structure per cycle (~20s): 9 crime batches + 1 TW batch.
-    // Each nextUpdate() resolves after the game processes one ~2s gang batch.
-    // Territory fires 4× per batch; all eligible members on TW during the TW batch
-    // contribute to all 4 events, vs the old approach catching ~1 event heuristically.
+    // Synchronize to real territory power changes. Don't spend normal crime batches on TW.
+    // Native v3.0.2 normal batches are 2s, bonus batches max 5s, territory every 20s.
+    let elapsed = null;
+    let residualUpperBound = 0;
+    let prior = await getNsDataThroughFile(ns, 'ns.gang.getAllGangInformation()');
+    let sinceMaintenance = 0;
     while (true) {
         try {
-            // ── Crime phase (9 batches ≈ 18s) ────────────────────────────────
-            for (let i = 0; i < CRIME_BATCHES_PER_TW; i++) {
-                await ns.gang.nextUpdate();
-                await crimePhaseMaintenance(ns);
+            const info = await getNsDataThroughFile(ns, 'ns.gang.getGangInformation()');
+            const bonus = ns.gang.getBonusTime() >= 2000;
+            const predictedBatch = bonus ? 5000 : 2000;
+            const rotate = !warfareFinished && myGangMembers.length > 3 &&
+                elapsed !== null && elapsed + predictedBatch + residualUpperBound >= 20000;
+            if (rotate) {
+                await enableOrDisableWarfare(ns, info);
+                await updateMemberActivities(ns, null, 'Territory Warfare', info);
             }
-
-            // ── TW phase (1 batch ≈ 2s, 4 territory events) ──────────────────
-            let gangInfoPreTW = await getNsDataThroughFile(ns, 'ns.gang.getGangInformation()');
-            await enableOrDisableWarfare(ns, gangInfoPreTW);
-            const rotate = !warfareFinished && myGangMembers.length > 3;
-            try {
-                if (rotate) await updateMemberActivities(ns, null, 'Territory Warfare', gangInfoPreTW);
-                await ns.gang.nextUpdate();
-            } finally {
-                // Planned assignments do not change during a temporary power tick.
-                if (rotate) await updateMemberActivities(ns);
+            let duration;
+            try { duration = await ns.gang.nextUpdate(); }
+            finally {
+                // A clash can remove a member during the native update. Refresh survivors
+                // before restoring assignments to avoid stale-member errors and a tight retry loop.
+                if (rotate) {
+                    myGangMembers = await getNsDataThroughFile(ns, 'ns.gang.getMemberNames()');
+                    await updateMemberActivities(ns);
+                }
             }
-
-            await onGangCycle(ns);
-        } catch (err) {
-            log(ns, `WARNING: Suppressed error in main loop:\n${err?.message ?? err}`, false, 'warning');
+            if (!Number.isFinite(duration) || duration <= 0) duration=2000;
+            sinceMaintenance+=duration;
+            const next = await getNsDataThroughFile(ns, 'ns.gang.getAllGangInformation()');
+            const changed = Object.keys(next).some(k=>k!==myGangFaction && next[k].power!==prior[k]?.power);
+            prior=next;
+            if(changed) {elapsed=0; residualUpperBound=Math.max(0,duration-2000);}
+            else if(elapsed!==null) elapsed+=duration;
+            await crimePhaseMaintenance(ns);
+            if(changed||sinceMaintenance>=20000) {
+                sinceMaintenance=0;
+                await onGangCycle(ns);
+            }
+        } catch(err) {
+            log(ns, 'WARNING: Gang cycle: '+(err?.message??err));
+            myGangMembers = await getNsDataThroughFile(ns, 'ns.gang.getMemberNames()');
+            await ns.sleep(200);
         }
     }
+
 }
 
 // ── Initialization ─────────────────────────────────────────────────────────────
@@ -323,7 +337,7 @@ async function updateMemberActivities(ns, dictMemberInfo = null, forceTask = nul
 }
 
 // ── Cycle counter (replaces Date.now()-based training timer) ───────────────────
-// v10: training window is now tracked in gang-cycle counts rather than wall-clock ms,
+// Training window uses optimizer-cycle counts rather than wall-clock ms,
 // since nextUpdate() handles all timing and the period isn't constant (bonus time compresses).
 let _currentCycle = 0;
 function getCurrentCycle() { return _currentCycle; }
@@ -360,7 +374,7 @@ async function optimizeGangCrime(ns, myGangInfo) {
     const trainCap = trainCount > 0 ? trainCount : allMembers.length;
     const maxChaTrainers = Math.min(trainCap, Math.max(0, allMembers.length - floor));
 
-    const flatChaThreshold = isHackGang ? options['hack-threshold'] : options['cha-threshold'];
+    const flatChaThreshold = isHackGang ? options['hack-threshold'] : Math.min(options['cha-threshold'], myGangMembers.length < 8 ? 100 : options['cha-threshold']);
     // v10: ratio 0.8→1.1. Source task data: TIA cha/dex = 25%/20% = 1.25, HT = 30%/30% = 1.0.
     // 1.1× is a calibrated midpoint that keeps cha competitive in both top money tasks.
     const memberChaThreshold = (m) => isHackGang
@@ -385,7 +399,7 @@ async function optimizeGangCrime(ns, myGangInfo) {
 
     const chaTrainSet = new Set(
         allMembers
-            .filter(m => (m[statKey] ?? 0) < memberChaThreshold(m) && !chaTrainExhausted.has(m.name))
+            .filter(m => (isHackGang || m.def >= DEF_WARFARE_FLOOR) && (m[statKey] ?? 0) < memberChaThreshold(m) && !chaTrainExhausted.has(m.name))
             .sort((a, b) => {
                 const ratioA = (a[statKey] ?? 0) / memberChaThreshold(a);
                 const ratioB = (b[statKey] ?? 0) / memberChaThreshold(b);
@@ -409,6 +423,7 @@ async function optimizeGangCrime(ns, myGangInfo) {
         Object.values(dictMembers)
             .filter(m => {
                 if (chaTrainSet.has(m.name)) return false;
+                if (!isHackGang && m.def < DEF_WARFARE_FLOOR) return true;
                 if (((lastMemberReset[m.name] ?? -Infinity) + trainCycles) > getCurrentCycle()) return false;
                 if ((m[statKey] ?? 0) < chaHackThreshold(m)) return false;
                 const chaExp = memberInfosForCombat[m.name]?.cha_exp ?? 0;
@@ -439,7 +454,7 @@ async function optimizeGangCrime(ns, myGangInfo) {
                     const threshold = optimalAscendThreshold(maxAscPts);
                     return Math.max(...statsList.map(s => (result?.[s] ?? 0) / threshold));
                 };
-                return getMaxRatio(b) - getMaxRatio(a);
+                return (!isHackGang && Math.min(a.def,b.def)<DEF_WARFARE_FLOOR) ? a.def-b.def : getMaxRatio(b) - getMaxRatio(a);
             })
             .slice(0, combatTrainCap)
             .map(m => m.name)
@@ -524,15 +539,11 @@ async function optimizeGangCrime(ns, myGangInfo) {
         myGangMembers.forEach(m => { assignedTasks[m] = plannedAssignments[m]; });
         const old = myGangInfo;
         await updateMemberActivities(ns, dictMembers);
-        myGangInfo = await waitForGameUpdate(ns, old);
         log(ns, `Optimized ${goalLabel}. Predicted wanted=${predictedWanted.toPrecision(3)} ` +
             `(mode=${policy.mode}), predicted rep=${formatNumberShort(predictedRespect)}, ` +
             `predicted money=${formatMoney(predictedMoney)}` +
             (objectiveWeights.power > 0 ? `, predicted expGain=${(baselineExpGain + optimized.expGain).toPrecision(3)}` : '') +
-            `. Actual wanted: ${old.wantedLevelGainRate.toPrecision(3)} ` +
-            `to ${myGangInfo.wantedLevelGainRate.toPrecision(3)}, rep: ${formatNumberShort(old.respectGainRate)} ` +
-            `to ${formatNumberShort(myGangInfo.respectGainRate)}, money: ${formatMoney(old.moneyGainRate)} ` +
-            `to ${formatMoney(myGangInfo.moneyGainRate)}.`);
+            `. Previous wanted: ${old.wantedLevelGainRate.toPrecision(3)}, rep: ${formatNumberShort(old.respectGainRate)}, money: ${formatMoney(old.moneyGainRate)}. Actual gains update next batch.`);
     } else {
         log(ns, `All ${myGangMembers.length} assignments already optimal for ${goalLabel}.`);
     }
@@ -544,10 +555,11 @@ async function optimizeGangCrime(ns, myGangInfo) {
 function wantedPolicy(g) {
     const w = g.wantedLevel, r = Math.max(0, g.respect);
     const loss = w / (w + r);
+    const bufferTarget = myGangMembers.length >= 12 ? 0.0075 : WANTED_PENALTY_THRESH;
     const ratio = w / Math.max(1, r);
-    if (w <= 1.05 || loss < WANTED_PENALTY_THRESH)
+    if (w <= 1.05 || loss < bufferTarget)
         return {mode:'productive', ratio, strength:0, allowance: r < 200 ? 0.15 : Math.max(0, (r / 99 - w) / 100)};
-    if (loss < 0.03) return {mode:'gradual', ratio, strength:0, allowance:0};
+    if (loss < 0.03) return {mode:'gradual', ratio, strength:myGangMembers.length >= 12 ? 0.08 : 0, allowance:0};
     if (loss <= 0.05) return {mode:'active', ratio, strength:0.15, allowance:0};
     return {mode:'aggressive', ratio, strength:0.4, allowance:0};
 }
@@ -690,7 +702,9 @@ async function tryAscendMembers(ns, myGangInfo) {
         if (earnedResp > 0 && myGangInfo.wantedLevel > 1.05) {
             const postRespect = currentRespect - earnedResp;
             const postPenalty = postRespect / (postRespect + myGangInfo.wantedLevel);
-            if (postPenalty < 1 - WANTED_PENALTY_THRESH) {
+            // Once recruitment is complete, permit a bounded 2% post-ascension wanted loss.
+            // The normal wanted-recovery controller immediately corrects drift; do not freeze compounding forever at 99%.
+            if (postPenalty < 1 - (myGangMembers.length >= 12 ? 0.02 : WANTED_PENALTY_THRESH)) {
                 log(ns, `Holding ${m}: post-ascension penalty would be ${(postPenalty*100).toFixed(1)}%.`);
                 continue;
             }
@@ -911,16 +925,6 @@ function writeDashboardDataLive(ns, myGangInfo) {
 }
 
 // ── Helpers ────────────────────────────────────────────────────────────────────
-async function waitForGameUpdate(ns, old) {
-    if (myGangMembers.every(m => assignedTasks[m]?.includes('Train'))) return old;
-    const deadline = Date.now() + 2500;
-    while (Date.now() < deadline) {
-        const latest = await getNsDataThroughFile(ns, 'ns.gang.getGangInformation()');
-        if (JSON.stringify(latest) !== JSON.stringify(old)) return latest;
-        await ns.sleep(100);
-    }
-    return await getNsDataThroughFile(ns, 'ns.gang.getGangInformation()');
-}
 
 const getWantedPenalty   = g => g.respect / (g.respect + g.wantedLevel);
 const getTerritoryPenalty = g => (0.2 * g.territory + 0.8) * multGangSoftcap;
