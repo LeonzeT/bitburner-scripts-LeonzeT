@@ -1,3 +1,4 @@
+import { buildFundingForecast } from './funding-forecast.js';
 // Bitburner 3.0.2. No Netscript dependencies. Dollar amounts, seconds, fractions.
 export function profile(node, live = {}, level = 1) {
     // Fallback when SF5 isn't available. Prefer the actual node over guessed defaults.
@@ -50,7 +51,7 @@ export function opportunity(data, fleet, now, reset, income, horizon) {
 }
 
 export function funding(p, {cash, income=0, protectedCash=0, horizon=86400, mode='auto',
-    eligible=true, ram=true, blocked=false, host=null, growth=0, saved=0}) {
+    eligible=true, ram=true, blocked=false, host=null, growth=0, saved=0, ramDrag=0}) {
     const seed = p.node === 3 && mode !== 'self';
     const wait = reason => ({reason, seed, reserve:0, launch:false, eta:null});
     if (mode === 'off' || !eligible || p.soft < .15 || !p.value || p.divisions < 3) return wait('unavailable');
@@ -78,24 +79,11 @@ export function funding(p, {cash, income=0, protectedCash=0, horizon=86400, mode
         return hi;
     }
     const cost=host?.cost || 0, gain=host?.gain || 0;
-    const bootstrap=3600/Math.sqrt(p.value);
-    // Forecast assumptions: $100B/s mature profit, 30% ownership, 20% payout.
-    const dividends=payout(100e9,.2,.3,p.soft-.15);
-    // Ramp up over 30 minutes. Model accounting upgrades only after their
-    // assumed unlock times, and only if a day's extra payout covers the cost.
-    function distributions(age) {
-        const t=Math.max(0,age-bootstrap);
-        let sum=dividends*(t<1800 ? t*t/3600 : t-900);
-        let exponent=p.soft-.15;
-        for (const [at,delta,cost] of [[14400,.05,500e12],[28800,.1,2e15]]) {
-            const extra=payout(100e9,.2,.3,exponent+delta)-payout(100e9,.2,.3,exponent);
-            if (extra*86400>=cost) {
-                sum+=Math.max(0,t-at)*extra;
-                exponent+=delta;
-            }
-        }
-        return sum;
-    }
+    const forecast=buildFundingForecast(p,{seed:false});
+    const distributions=forecast.distribution;
+    // Estimated opportunity loss from home worker RAM displacement. This is
+    // sensitivity input, not a precise hacking-RAM/fleet accounting claim.
+    const drag=Math.max(0,Math.min(.75,Number(ramDrag)||0));
     const first=when(cost-spare);
     const plans=[];
     for (const [strategy,fraction] of [['hacking',0],['corp-first',1],['split',.35],['host-first',0]]) {
@@ -104,8 +92,10 @@ export function funding(p, {cash, income=0, protectedCash=0, horizon=86400, mode
             when(Math.min(price+cost-spare, fraction===1 ? Infinity : (cost-spare+initial)/(1-fraction)));
         const launchAt = strategy==='hacking' ? Infinity : !host || fraction===1 ? when(price-spare) :
             when(price+cost-spare,hostAt,gain);
+        const displaced=t=>launchAt<=t?drag*Math.max(0,earned(t)-earned(launchAt)
+            + Math.max(0,t-Math.max(launchAt,hostAt))*gain):0;
         const value = t => (hostAt<=t ? (t-hostAt)*gain-cost : 0)
-            + (launchAt<=t ? distributions(t-launchAt)-price : 0);
+            + (launchAt<=t ? distributions(t-launchAt)-price-displaced(t) : 0);
         plans.push({strategy,fraction,hostAt,launchAt,value});
     }
     const baseline=plans[0].value;
@@ -115,14 +105,24 @@ export function funding(p, {cash, income=0, protectedCash=0, horizon=86400, mode
         if (t>horizon) continue;
         checkpoints[t]=Object.fromEntries(plans.map(x=>[x.strategy,Math.round(x.value(t)-baseline(t))]));
     }
-    const info={strategy:best.strategy,dividends,checkpoints,growth,host,
+    const bestCorp=plans.filter(x=>x.strategy!=="hacking").reduce((a,b)=>b.value(horizon)>a.value(horizon)?b:a);
+    const projectedAge=Number.isFinite(bestCorp.launchAt)?Math.max(0,horizon-bestCorp.launchAt):0;
+    const info={strategy:best.strategy,dividends:projectedAge>10?(distributions(projectedAge)-distributions(projectedAge-10))/10:0,
+        checkpoints,growth,host,ramDrag:drag,forecast:{version:forecast.version,
+            validatedNode:forecast.validatedNode,selfFunded:true,ownership:forecast.ownership,
+            timeScale:forecast.timeScale,incomeScale:forecast.incomeScale,
+            privateSeconds:forecast.privateSeconds,observedPublicSeconds:forecast.observedPublicSeconds,
+            projectedAge,projectedPayoutRange:forecast.range(projectedAge),
+            netAdvantage:Math.round(bestCorp.value(horizon)-baseline(horizon))},
         launchSeconds:Number.isFinite(best.launchAt)?best.launchAt:null};
     if (best===plans[0]) return {...wait('no projected advantage within window'),...info};
-    let lo=Math.max(best.launchAt,Number.isFinite(best.hostAt)?best.hostAt:0),hi=horizon;
-    for(let i=0;i<32;i++) {
+    // Earliest sustained crossover on a 15-minute grid; private cash
+    // opportunity and host purchase can introduce discontinuities.
+    let hi=horizon,lo=Math.max(0,horizon-900);
+    while(lo>0 && best.value(lo)>baseline(lo)){hi=lo;lo=Math.max(0,lo-900);}
+    for(let i=0;i<24;i++) {
         const mid=(lo+hi)/2;
-        if (best.value(mid)>baseline(mid)) hi=mid;
-        else lo=mid;
+        if(best.value(mid)>baseline(mid))hi=mid;else lo=mid;
     }
     const eta=Math.ceil(hi);
     if (best.strategy==='host-first' && spare<price+cost)
@@ -136,7 +136,8 @@ export function funding(p, {cash, income=0, protectedCash=0, horizon=86400, mode
 }
 
 export function payout(profit, rate, ownership, exponent) {
-    return Math.max(0,profit * 10 * rate * ownership) ** exponent / 10;
+    const gross=Math.max(0,profit*10*rate*ownership);
+    return gross>0?gross**exponent/10:0;
 }
 
 export function cycleValue(p, funds, assetRate, facilities) {

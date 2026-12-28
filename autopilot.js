@@ -16,7 +16,8 @@ import {
 } from './helpers.js'
 const argsSchema = [ // The set of all command line arguments
     ['corp-mode', 'auto'], // auto, self (force self-funding), off (no new corporation)
-    ['corp-hours', 24], // Planning horizon for corporate payback in hours
+    ['corp-hours', 24], // Planning horizon for self-funded corporation net payback (game hours)
+    ['corp-ram-income-drag', -1], // -1 conservative automatic bound; 0-0.75 override measured income loss
     ['next-bn', 0], // If we destroy the current BN, the next BN to start
     ['disable-auto-destroy-bn', false], // Set to true if you do not want to auto destroy this BN when done
     ['install-at-aug-count', 8], // Automatically install when we can afford this many new augmentations (with NF only counting as 1). Note: This number will automatically be increased by 1 for every level of SF11 you have (up to 3)
@@ -892,8 +893,16 @@ export async function main(ns) {
             now,resetInfo.lastAugReset,income,horizon),null);
         const protectedCash = Math.max(8e9, Math.min(20e9, floor));
         const needed = corpRam('corp-round1');
+        const matureNeed=corpRam('corp-autopilot');
+        const homeRam=Math.max(1,safe(()=>ns.getServerMaxRam("home"),1));
+        // Income displacement cannot be inferred exactly from occupied RAM:
+        // leased servers, stocks and idle home slots share the work. Treat
+        // half the projected home share (capped at 50%) as sensitivity only.
+        const dragOverride=Number(options['corp-ram-income-drag']);
+        const ramDrag=dragOverride>=0?Math.min(.75,dragOverride):
+            Math.min(.5,.5*Math.max(needed,matureNeed)/homeRam);
         corpPlan = planFunding(p,{cash:player.money,income:corpIncome,protectedCash,
-            horizon,mode,eligible,host,growth,saved:corpSaved,
+            horizon,mode,eligible,host,growth,saved:corpSaved,ramDrag,
             ram:getFreeHomeRam() >= needed, blocked:!!(reservedPurchase || reservingMoneyForDaedalus)});
         if (!corpPlan.reserve) corpSaved = 0;
         else if (corpPlan.launch || mode === 'self') corpSaved = corpPlan.reserve;

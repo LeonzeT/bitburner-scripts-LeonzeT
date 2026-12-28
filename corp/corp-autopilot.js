@@ -27,6 +27,7 @@ export async function main(ns) {
         ["early-scale",false],
         ["growth-mode",false],
         ["capital-surge-mode",0],
+        ["payout-timing-mode",0],
     ]);
 
     ns.disableLog("ALL");
@@ -40,6 +41,8 @@ export async function main(ns) {
     const lateScale = !!flags["late-scale"];
     const earlyScale = !!flags["early-scale"];
     const surgeMode=[1,2,3,4,5,6,7].includes(Number(flags["capital-surge-mode"]))?Number(flags["capital-surge-mode"]):0;
+
+    const payoutTimingMode=[1,2].includes(Number(flags["payout-timing-mode"]))?Number(flags["payout-timing-mode"]):0;
 
     const SNAPSHOT_FILE = "/Temp/dashboard-corp.txt";
     const UPDATE_MS     = 5000;
@@ -1708,7 +1711,14 @@ export async function main(ns) {
 
     function manageDividends(corp) {
         if (!isPublic(corp)) return;
-        const rate = targetDividendRate(corp) * (isIncomeStrategyActive() || policy.soft >= .9 ? 1 : .5);
+        let rate = targetDividendRate(corp) * (isIncomeStrategyActive() || policy.soft >= .9 ? 1 : .5);
+        // Optional public-only experiments. Default mode unchanged. Count
+        // normal completed START cycles, not wall-clock time.
+        const afterTax = hasUnlock("Shady Accounting")&&hasUnlock("Government Partnership");
+        if(payoutTimingMode===1&&!afterTax&&payoutCycleCount<1080)rate=0;
+        if(payoutTimingMode===2&&operatingProfit(corp)>0&&(corp.revenue??0)>0&&
+            operatingProfit(corp)/(corp.revenue??1)>.55&&corp.funds>=1e12&&
+            getIssuedShares(corp)<=0)rate=Math.max(rate,.5);
         if (rate !== corp.dividendRate) safe(() => api.issueDividends(rate));
         state.lastDividendRate = api.getCorporation().dividendRate;
     }
@@ -1927,6 +1937,20 @@ export async function main(ns) {
     ns.atExit(() => { try { ns.write(SNAPSHOT_FILE, "", "w"); } catch {} });
 
     let publicInitialized=false, supplyInitialized=false, refill={}, cycleCount=0, lastCycleSnapshot=0;
+    let payoutCycleCount=0;
+    const PAYOUT_TIMING_FILE="/Temp/corp-payout-timing.txt";
+    const payoutIdentity=()=>({node:policy.node,reset:ns.getResetInfo().lastNodeReset,name:getCorp()?.name??""});
+    function restorePayoutTiming(){
+        if(payoutTimingMode!==1)return;
+        const id=payoutIdentity(), prior=safe(()=>JSON.parse(ns.read(PAYOUT_TIMING_FILE)||"null"),null);
+        if(prior&&prior.node===id.node&&prior.reset===id.reset&&prior.name===id.name&&Number.isFinite(prior.cycles))
+            payoutCycleCount=Math.max(0,Math.min(1080,Math.floor(prior.cycles)));
+    }
+    function recordPayoutTiming(){
+        if(payoutTimingMode!==1||payoutCycleCount>=1080)return;
+        payoutCycleCount++;
+        ns.write(PAYOUT_TIMING_FILE,JSON.stringify({...payoutIdentity(),cycles:payoutCycleCount}),'w');
+    }
     while (true) {
         if (!api.hasCorporation()) {
             const notice = "Autopilot is waiting for a public corporation from corp-setup.js.";
@@ -1955,7 +1979,7 @@ export async function main(ns) {
             return; // do not occupy RAM or prevent setup from starting.
         }
         state.lastModeNotice = "";
-        if(!publicInitialized){stopAllBoostBuys();publicInitialized=true;}
+        if(!publicInitialized){stopAllBoostBuys();restorePayoutTiming();publicInitialized=true;}
         updateEconomicMode(corp);
 
         // Core management - always runs.
@@ -2025,7 +2049,7 @@ export async function main(ns) {
                     manageMaterialSales(AGRI);setupExports();
                     const upkeep=maintainOfficesAtStart();
                     const boost=refreshBoostsAtStart(getCorp()??latestCorp);
-                    refill=boost.flags;cycleCount++;
+                    refill=boost.flags;cycleCount++;recordPayoutTiming();
                     if(Date.now()-lastCycleSnapshot>=UPDATE_MS){lastCycleSnapshot=Date.now();
                         ns.write('/Temp/corp-public-cycle.txt',JSON.stringify({time:lastCycleSnapshot,cycleCount,upkeep,boostSpend:boost.spend,boostRequested:boost.requested,refill}),'w');}
                 }
