@@ -1,0 +1,63 @@
+name: BitNode native engine pilot
+on:
+  push:
+    branches: [bitnode-actions-pilot]
+    paths:
+      - '.github/workflows/bitnode-native-pilot.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: bitnode-native-pilot-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Validate native virtual worker clock
+        run: bash tools/bitnode-engine-harness/run-ci.sh smoke 0 off
+      - name: Preserve smoke evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-smoke
+          path: ci-benchmark-results/
+          retention-days: 7
+          if-no-files-found: warn
+  comparison:
+    needs: smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 85
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        seed: [0, 42]
+        policy: ['off', 'on']
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Fresh BN2 matched benchmark
+        env:
+          SEED: ${{ matrix.seed }}
+          POLICY: ${{ matrix.policy }}
+        run: bash tools/bitnode-engine-harness/run-ci.sh comparison "$SEED" "$POLICY"
+      - name: Preserve matched evidence even after failure
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-seed-${{ matrix.seed }}-${{ matrix.policy }}
+          path: ci-benchmark-results/
+          retention-days: 7
+          if-no-files-found: warn
