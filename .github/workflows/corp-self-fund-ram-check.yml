@@ -1,0 +1,72 @@
+name: Self-funded corporation startup RAM regression
+on:
+  push:
+    branches: [corp-self-fund-ram-fix]
+    paths:
+      - '.github/workflows/corp-self-fund-ram-check.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Deployment manifest and entry-point checks
+        run: |
+          python3 generate-manifest.py
+          git diff --exit-code -- manifest.json
+          node --experimental-vm-modules tests/check.mjs
+          node tests/corp-funding-native.test.mjs
+          node tests/corp-self-fund-ram.test.mjs
+  native:
+    needs: package
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Actual native self-funded founding after occupied RAM drains
+        env:
+          HACK_CORP_STARTUP_FIX: '1'
+          HACK_FILE_MODULES: '1'
+          HACK_DURATION_SECONDS: '360'
+          HACK_SAMPLE_SECONDS: '10'
+          HACK_WALL_TIMEOUT_MS: '900000'
+          BN_REQUIRE_AUTOPILOT: '1'
+          BN_AUTOPILOT_CONFIG_JSON: '{"corp-mode":"self","headless-pilot":true,"benchmark-skip-go":true,"disable-casino":true,"disable-casino-crimes":true,"disable-auto-destroy-bn":true,"no-tail-windows":true,"disable-bladeburner":true,"infiltration-mode":"off"}'
+        run: |
+          mkdir -p ci-regression "$RUNNER_TEMP/bitnode-work"
+          export BITNODE_WORK_PARENT="$RUNNER_TEMP/bitnode-work"
+          export HACK_TRACE_JSONL="$PWD/ci-regression/samples.jsonl" HACK_DIAG_JSONL="$PWD/ci-regression/diagnostic.jsonl"
+          profile="$RUNNER_TEMP/synthetic-corp-regression.gz"
+          python3 - "$profile" <<'PY'
+          import gzip, json, sys
+          p={"data":{"sourceFiles":{"data":[[1,3],[3,3],[4,3],[10,3]]}}}
+          with gzip.open(sys.argv[1],"wt",encoding="utf-8") as f: json.dump({"data":{"PlayerSave":json.dumps(p)}},f)
+          PY
+          set +e
+          timeout 20m bash tools/bitnode-engine-harness/run-bitnode.sh "$profile" "$(sha256sum "$profile"|cut -d' ' -f1)" "$PWD" 2 autopilot.js '[]' 2>&1 | tee ci-regression/runner.log
+          rc=${PIPESTATUS[0]}
+          set -e
+          for work in "$BITNODE_WORK_PARENT"/bitnode-pilot.*; do
+            [[ ! -f "$work/results/workload.json" ]] || cp "$work/results/workload.json" ci-regression/
+          done
+          exit "$rc"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: corp-self-fund-native-regression
+          path: ci-regression/
+          retention-days: 7
+          if-no-files-found: warn
