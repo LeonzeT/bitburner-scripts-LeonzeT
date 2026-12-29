@@ -22,6 +22,7 @@ jobs:
           set -euo pipefail
           base=e0af79e88678133156dc7bbc2f2f11762d7bbd96
           git merge-base --is-ancestor "$base" HEAD
+          git diff --exit-code 37de4c09b05e899bc734e6bc3a69ac0bb0a75ac6 HEAD -- . ':!tools/bitnode-sequence-harness/verify-r3-window.py' ':!tools/bitnode-sequence-harness/FRONTLOAD-R3-WINDOW-PROTOCOL-20261230.md' ':!.github/workflows/frontload-r3-window.yml'
           git diff --exit-code "$base" HEAD -- . ':!autopilot.js' ':!corp/corp-setup.js' ':!corp/corp-round3.js' ':!corp/private-decision-window.js' ':!tools/bitnode-sequence-harness/BitNodeSequencePilot.test.ts' ':!tools/bitnode-sequence-harness/run-r3-window-comparison.sh' ':!tools/bitnode-sequence-harness/verify-r3-window.py' ':!tools/bitnode-sequence-harness/FRONTLOAD-R3-WINDOW-PROTOCOL-20261230.md' ':!.github/workflows/frontload-r3-window.yml'
           git -c core.whitespace=cr-at-eol diff --check "$base" HEAD
           test "$(git hash-object corp/corp-round3.js)" = 8fc8e7a9ad3f44f203c078f00c37b27d2137bae4
@@ -53,7 +54,8 @@ jobs:
           items=[(18168597840,'frontload-frontload',52574465392,'96bed93bc3ec593e51d1370ec15aebddfd2b90c43bead03acfe0f6f81163ccf5'),
                  (18168327690,'frontload-completion-summary',52574465392,'18f4f4e5461288d8961466c7a2e58ef9fcad6517213da7356a1799d69c87e7e8'),
                  (18166761462,'frontload-frontload',52572170409,'8af7fef70a0f11408bc1514e3b108e78ca0dc00ab134560a210ba699a8697222'),
-                 (18165074354,'frontload-startup-summary',52572170409,'238777060143b7706cb9293ba978e023ced57157c959985bf9617a0cadf37606')]
+                 (18165074354,'frontload-startup-summary',52572170409,'238777060143b7706cb9293ba978e023ced57157c959985bf9617a0cadf37606'),
+                 (18175046588,'r3-window-startup-gate',52592510694,'71a8aa043599ef77ef205bbda5241a1e5fa6a4cdc1d46f5c199c465c88adc9dd')]
           for aid,name,rid,sha in items:
               a=json.loads(subprocess.check_output(['gh','api',f'repos/{os.environ["GITHUB_REPOSITORY"]}/actions/artifacts/{aid}']))
               assert a['id']==aid and a['name']==name and a['workflow_run']['id']==rid and a['digest']=='sha256:'+sha and not a['expired']
@@ -85,15 +87,18 @@ jobs:
           path: startup-summary
       - name: Verify immutable historical raw and startup evidence
         run: python3 tools/bitnode-sequence-harness/verify-r3-window.py preflight
-      - name: Exact actual native 8100s startup gate
-        run: |
-          export HACK_R3_HIST_SAMPLES="$PWD/historical/frontload-frontload/samples.jsonl"
-          bash tools/bitnode-sequence-harness/run-r3-window-comparison.sh frontload gate
-          python3 tools/bitnode-sequence-harness/verify-r3-window.py gate
+      - uses: actions/download-artifact@v4
+        with:
+          name: r3-window-startup-gate
+          run-id: 52592510694
+          github-token: ${{ github.token }}
+          path: frontload-results/frontload
+      - name: Read-only re-audit exact already-executed 8100 native startup artifact
+        run: python3 tools/bitnode-sequence-harness/verify-r3-window.py gate
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: r3-window-startup-gate
+          name: r3-window-startup-verified
           path: frontload-results/frontload/
           retention-days: 7
   candidate:
@@ -147,3 +152,5 @@ jobs:
           retention-days: 7
 
 # Retry preflight only: historical audit rawSha is canonical valid-row JSON hash.
+
+# Actual 8100 native gate already passed raw prefix/Jest in run52592510694; only old summary path was wrong. Reuse the immutable produced artifact, never rerun startup.
