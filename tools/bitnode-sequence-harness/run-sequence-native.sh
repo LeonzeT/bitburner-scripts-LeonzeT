@@ -29,6 +29,10 @@ if(source.split(anchor).length!==2)throw Error('Unexpected timer-source anchor')
 fs.writeFileSync(file,source.replace(anchor,'const originalSetTimeout = require("node:timers").setImmediate;'));
 console.log('HOST_YIELD_PATCH applied to disposable Sinon 10.3.0; virtual game timer logic unchanged');
 JS
+# Separate runner-only acceleration, default OFF. No change to gameplay or fixture gates.
+if [[ "${HACK_TIMER_SINGLE_SCAN:-0}" == 1 ]]; then
+  node "$here/patch-timer-single-scan.cjs"
+fi
 cp "$here/$file" "$here/RunnerSeedBootstrap.cjs" test/jest/
 cp "$root/bitnode-sequence-pilot.js" test/jest/SequencePlanUnderTest.js
 cp "$here/sequence-observer.js" test/jest/SequenceObserverUnderTest.js
