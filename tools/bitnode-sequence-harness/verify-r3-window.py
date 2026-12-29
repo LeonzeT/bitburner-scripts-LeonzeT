@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Read-only historical provenance and single candidate gate. No modeled gifts added."""
-import pathlib,json,sys,hashlib,math
+import pathlib,json,sys,hashlib,math,tempfile,os
 ROOT=pathlib.Path('.')
 BASE_REV='e0af79e88678133156dc7bbc2f2f11762d7bbd96'
 START_REV='c83723faa50fd3d8cfb17c7f45584568bbf0444e'
@@ -68,6 +68,8 @@ def main():
     assert mode in ('gate','tier1')
     cp=pathlib.Path('frontload-results/frontload')
     m=manifest(cp/'manifest.txt')
+    if mode=='gate':assert m['revision']=='37de4c09b05e899bc734e6bc3a69ac0bb0a75ac6','immutable already-executed startup artifact revision'
+    elif os.environ.get('GITHUB_SHA'):assert m['revision']==os.environ['GITHUB_SHA']
     actual_cfg=json.loads(m['strategy_config']);assert actual_cfg.pop('r3-decision-window') is True and actual_cfg==cfg
     assert m['seed']=='0' and m['timer_single_scan']==m['timer_indexed_queue']==m['ui_cash_model']=='1' and m['r3_decision_window']=='1'
     cutoff=8100 if mode=='gate' else PRE_R3
@@ -81,9 +83,16 @@ def main():
     original=pathlib.Path('tools/bitnode-sequence-harness/summarize-frontload-comparison.py').read_text()
     source=original.split("arms={lane:inspect(lane) for lane in ('control','frontload')}")[0]
     assert len(source)<len(original)
-    oldargs=sys.argv;sys.argv=[oldargs[0],'frontload-results',mode]
-    scope={};exec(compile(source,'historical-arm-inspector','exec'),scope)
-    arm=scope['inspect']('frontload');sys.argv=oldargs
+    oldargs=sys.argv
+    # Original inspector expects artifact layout root/frontload-frontload;
+    # actual runner output is frontload-results/frontload. Alias only for this
+    # read-only inspection; never move/rewrite the executed native evidence.
+    with tempfile.TemporaryDirectory(prefix='r3-inspect-') as tmp:
+        (pathlib.Path(tmp)/'frontload-frontload').symlink_to(cp.resolve(),target_is_directory=True)
+        sys.argv=[oldargs[0],tmp,mode]
+        scope={};exec(compile(source,'historical-arm-inspector','exec'),scope)
+        arm=scope['inspect']('frontload')
+    sys.argv=oldargs
     events=rows(cp/'corp-stage-events.jsonl') if (cp/'corp-stage-events.jsonl').exists() else []
     finance={}
     for kind in ('corp_created','funding_round','public_transition','dividend_rate','actual_r3_worker','private_decision','native_engine_dividend','between_tick_corp_ledger','other_engine_corp_ledger'):
