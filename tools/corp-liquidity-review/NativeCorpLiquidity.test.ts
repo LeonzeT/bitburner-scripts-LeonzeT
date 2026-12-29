@@ -191,3 +191,40 @@ test("corp off stock-only entrypoint does not liquidate for a fabricated stale r
         expect(Player.money).toBe(before);expect(!!Player.corporation).toBe(false);noErrors()
     }finally{killAll();jest.useRealTimers()}
 },30000);
+
+test("native guarded helper rejects inactive leases and prevents floor-breaking spending",async()=>{
+    try{
+        await init();await seedNative("long");
+        const home=Player.getHomeComputer();
+        const owner=launch("fixture-owner.js");
+        home.writeToScriptFile("fixture-guards.js" as ScriptFilePath,`
+            import {getNsDataThroughFile} from '/helpers.js';
+            import {liquidationCommand,guardedBuyCommand,guardedAccessCommand,noLeaseCommand} from '/corp/liquidity.js';
+            export async function main(ns){
+                const epoch=ns.getResetInfo(),r={version:1,mode:'self',owner:ns.args[0],stockPid:ns.pid,node:epoch.currentNode,
+                    aug:epoch.lastAugReset,nodeReset:epoch.lastNodeReset,now:Date.now(),protectedCash:8e9,floor:158e9,needed:64,state:'active'};
+                const rows=[];
+                for(const [kind,change] of [['hold',{state:'hold'}],['expired',{now:r.now-16000}],['wrongEpoch',{aug:r.aug-1}],['dead',{owner:999999}],['wrongStock',{stockPid:999999}],['ram',{needed:1e9}]]){
+                    ns.write('/Temp/corp-liquidity.txt',JSON.stringify({...r,...change}),'w');
+                    const before=ns.getServerMoneyAvailable('home'),result=await getNsDataThroughFile(ns,liquidationCommand(),'/Temp/fixture-guard-sale.txt',[ns.pid,'[]']);
+                    rows.push({kind,before,after:ns.getServerMoneyAvailable('home'),result});
+                }
+                ns.write('/Temp/corp-liquidity.txt',JSON.stringify({...r,now:Date.now()}),'w');
+                const sym=ns.stock.getSymbols()[0],before=ns.getServerMoneyAvailable('home');
+                const buy=await getNsDataThroughFile(ns,guardedBuyCommand('buyStock'),'/Temp/fixture-guard-buy.txt',[sym,1]);
+                const access=await getNsDataThroughFile(ns,guardedAccessCommand('purchase4SMarketData'),'/Temp/fixture-guard-access.txt',[1e9]);
+                const noLease=await getNsDataThroughFile(ns,noLeaseCommand('buyStock'),'/Temp/fixture-no-lease.txt',[sym,1,JSON.stringify(epoch)]);
+                rows.push({kind:'spend',before,after:ns.getServerMoneyAvailable('home'),buy,access,noLease});
+                ns.write('/Temp/fixture-guard-receipt.txt',JSON.stringify(rows),'w');
+            }
+        `);
+        launch("fixture-guards.js",[owner.pid]);
+        const ok=await until(()=>!!txt('/Temp/fixture-guard-receipt.txt'),10000);
+        if(!ok)throw Error("guard fixture failed "+JSON.stringify({errors:ErrorState.Errors.map(x=>({script:x.scriptName,message:x.message})),workers:[...workerScripts.values()].map(w=>({name:w.name,logs:w.scriptRef.logs.slice(-5)}))}));
+        const rows=JSON.parse(txt('/Temp/fixture-guard-receipt.txt'));
+        console.log("CORP_GUARD_NATIVE "+JSON.stringify(rows));
+        expect(rows.slice(0,6).every((x:any)=>x.before===x.after&&x.result.status==='inactive')).toBe(true);
+        expect(rows[6]).toMatchObject({kind:'spend',buy:-1,access:false,noLease:-1});
+        expect(rows[6].before).toBe(rows[6].after);noErrors()
+    }finally{killAll();jest.useRealTimers()}
+},30000);
