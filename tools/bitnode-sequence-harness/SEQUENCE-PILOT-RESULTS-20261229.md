@@ -1,0 +1,14 @@
+# Native BitNode sequence pilot — terminal evidence, 2026-12-29
+
+[Run 52419382422](https://github.com/LeonzeT/bitburner-scripts-LeonzeT/actions/runs/52419382422) on isolated bitnode-sequence-pilot. Frozen native engine v3.0.2 5b36fe243bf74d3b667a9224f3a8579e61b24f28, exact prior shared Source-File prefix 1.2/4.3/5.1 (synthetic starting inventory only); actual native transitions thereafter. Static tests (65 checks), compiled-worker transition fixture and no-gift native startup gates passed. Native fixture grants eligibility only to prove transition APIs and repeated same-node behavior; it does not count as competitive progression.
+
+Both seed0 tier1 arms terminated without attaining the common inventory (1.3/2.1/3.3/4.3/5.1). Historical legacy job162152301956, reordered162152302062. Summary jobs162220050264/162220253211.
+
+| Actual path | Status | Genuine earned credits | Native observation |
+|---|---|---|---|
+| Legacy 3.1→3.2→3.3→1.3→2.1 | Runtime terminal error | None | Actual BN3 at 7,839s, home32GB, hack112, cash1262, cumulative node income0; Tasks/contractor.js startup insufficient-RAM temp helper |
+| Reordered 2.1→1.3→3.1→3.2→3.3 | Right-censored wall cap (150m) | SF2 level1 | Actual BN2→BN1 at 86,506.12s, reset epoch1767312106120, inventory1.2/2.1/4.3/5.1. Last regular valid sample112,860s; BN1 age26,353.88s, hacking850, cash24.638T, no native/console/runtime errors. Invalid cleanup clock excluded. |
+
+Holdout skipped as neither seed0 arm attained exact goal; do not declare winning order, substitute isolated node speed or invent completion from censor. Reordered arm demonstrated genuine carryover after native transition, not repeated fresh fixture. It is incomplete. The old sequence runner used immediate host yield/Map/preimport seed but not the subsequently validated single-scan optimization.
+
+Legacy exact reported error is Tasks/contractor.js, "The temp script was not run (likely due to insufficient RAM)." Script "/Temp/scanAllServers.txt.js", args[], command invoking scanAllServers(ns). Actual frozen daemon periodicScripts lists contractor every27,000ms, minRamReq14.2; runPeriodicScripts updates lastRun even on unsuccessful admission and tries again at subsequent intervals. Contractor startup scan unguarded; later contract field helper RAM exceptions are caught. This is an actual transient admission fault, not by itself proof of a fatal daemon failure or permanent progression stall. Diagnostic must record exact error and only observe subsequent retry in a bounded lane, prove actual scan/contract enumeration via original contractor logs, record residual RAM and worker event/PID; recurring failure or no admission is not a success. No general errors waived. Separate fixture occupancy release/no-release observation, and natural replay without resource gifts, before any sequence retry. Existing strategy experiment remains untouched; no production defaults or full five-node rerun.
