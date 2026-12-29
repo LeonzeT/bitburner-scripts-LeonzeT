@@ -1,4 +1,4 @@
-import { readHandoffScratch } from "../gangs/handoff-ram.js";
+import { readHandoffScratch, readStartupScratch } from "../gangs/handoff-ram.js";
 import { readCorpRamGap } from "../corp/ram-policy.js";
 import { readLease, sensitiveScript } from '../Infil/ui-lease.js';
 import { position } from '../hacking/hwgw-plan.js';
@@ -67,6 +67,7 @@ const argsSchema = [
 
     ['x', false], // Focus on a strategy that produces the most hack EXP rather than money
     ['xp-only', false], // Same as above
+    ['startup-shared-ram-pilot', false], // measured shared home helper/periodic-lane reserve
     ['contractor-admission-pilot', false], // opt-in strict live contractor resident+helper headroom
     ['infiltration-ui-lease', false], // Respect an active experimental infiltration UI reservation
     ['initial-study-time', 10], // Seconds. Set to 0 to not do any studying at startup. By default, if early in an augmentation, will start with a little study to boost hack XP
@@ -690,7 +691,29 @@ export async function main(ns) {
         if(!tool.name.endsWith("Tasks/ram-manager.js")) scratch=Math.max(scratch,readCorpRamGap(ns));
         // The bounded upgrader itself must be allowed to use transient scratch;
         // otherwise a protected small home could never increase its capacity.
-        if(!tool.name.endsWith('Tasks/ram-manager.js'))scratch=Math.max(scratch,readHandoffScratch(ns));
+        if(!tool.name.endsWith('Tasks/ram-manager.js'))scratch=Math.max(scratch,readHandoffScratch(ns,Date.now(),!options['startup-shared-ram-pilot']));
+        const shared=options['startup-shared-ram-pilot']?readStartupScratch(ns):{core:0,lane:0,factionHelper:0,floor:0};
+        const homeRoute=homeServer.totalRam(true)>=32;
+        const isRamUpgrade=tool.name.endsWith("Tasks/ram-manager.js");
+        let sharedNeed=0;
+        const sharedAdmission=()=>{
+            if(!shared.floor||!homeRoute)return true;
+            const resident=ns.getScriptRam(tool.name,'home');
+            // Faction manager's actual peak helper, not its 2.85GB resident footprint.
+            const ownHelper=/(?:^|\/)faction-manager\.js$/.test(tool.name)?shared.factionHelper:
+                tool.name.endsWith('Tasks/contractor.js')?Math.max(helperRam(ns,'scan'),helperRam(ns,'codingcontract.getContractType'),helperRam(ns,'codingcontract.getData')):
+                /backdoor-all-servers|hacknet-upgrade-manager/.test(tool.name)?shared.factionHelper:0;
+            sharedNeed=Math.max(tool.cost,resident+ownHelper);
+            // An already active periodic worker owns its transient lane. Under pressure
+            // do not admit another competing lane, even though its resident would fit.
+            const activePeriodic=ns.ps('home').some(p=>/(?:^|\/)(?:faction-manager|contractor|contractor\.js\.solver|fleet|ram-manager|backdoor-all-servers|hacknet-upgrade-manager)\.js$/.test(p.filename));
+            const reserve=Math.max(scratch,shared.core+(activePeriodic&&!isRamUpgrade?shared.lane:0));
+            const free=ns.getServerMaxRam('home')-ns.getServerUsedRam('home');
+            if(!fitsHome(free,sharedNeed,reserve)){ns.print(`STARTUP_RAM_DEFER periodic ${tool.name} free=${free} need=${sharedNeed} reserve=${reserve}`);return false;}
+            return true;
+        };
+        if(!sharedAdmission())return false;
+        if (shared.floor&&!isRamUpgrade)scratch=Math.max(scratch,shared.core);
         if (options['contractor-admission-pilot'] && tool.name.endsWith('Tasks/contractor.js') && homeServer.totalRam(true) >= 32) {
             // Home route only; low-home arbitrary execution keeps its existing separate-host fit.
             const resident=ns.getScriptRam(tool.name,'home');
@@ -713,6 +736,7 @@ export async function main(ns) {
         }
         if (options['infiltration-ui-lease'] && sensitiveScript(tool.name) && readLease(ns)) return false;
         const lowHomeRam = homeServer.totalRam(true) < 32; // Special-case. In early BN1.1, when home RAM is <32 GB, allow certain scripts to be run on any host
+        if(!sharedAdmission())return false; // recheck live capacity after any fleet catalog helper
         const runResult = lowHomeRam ?
             (await arbitraryExecution(ns, tool, 1, args, getServerByName(backupServerName).hasRoot() ? backupServerName : daemonHost)) :
             (await exec(ns, tool.name, daemonHost, tool.runOptions, ...args));
