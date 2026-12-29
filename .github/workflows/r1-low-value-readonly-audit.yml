@@ -1,0 +1,55 @@
+name: R1 low-value read-only artifact audit
+on:
+  push:
+    branches: [bb-round1-low-value-readonly-audit]
+    paths: ['.github/workflows/r1-low-value-readonly-audit.yml']
+permissions:
+  actions: read
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Read only exact artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python - <<'PY'
+          import os, urllib.request, hashlib, zipfile, io, json
+          cases={18188025050:("6s0","5ef50e69215fdd1d9476dea505b8f8495e65950388f98a1a6bde0f67f33eb27f"),18188025115:("6s42","f4a2d154a5ed8904fbcb21288196d2b686a3e6adc8f00b0181b0058a97b2664e"),18186392390:("11s0","c82050e71ca8f651fc86d79f5250fa570b9f198ac7acbdde1fb40681eeb28437")}
+          for i,(tag,digest) in cases.items():
+              url=f"https://api.github.com/repos/LeonzeT/bitburner-scripts-LeonzeT/actions/artifacts/{i}/zip"
+              req=urllib.request.Request(url,headers={"Authorization":"Bearer "+os.environ["GH_TOKEN"],"Accept":"application/vnd.github+json"})
+              raw=urllib.request.urlopen(req,timeout=40).read()
+              assert hashlib.sha256(raw).hexdigest()==digest
+              z=zipfile.ZipFile(io.BytesIO(raw))
+              print("LOW_ARTIFACT",tag,z.namelist())
+              for n in z.namelist():
+                  if n.endswith(".json") and z.getinfo(n).file_size<10000000:
+                      x=json.loads(z.read(n))
+                      if isinstance(x,list):
+                          print("LOW_LIST",tag,n,len(x),str(x[0])[:2500] if x else "")
+                          if x and all(isinstance(y,dict) and "seconds" in y for y in x):
+                              ts=[0,60,120,180,240,300,360,420,480,540,600,720,900,1200,1800,3600,5400,7200]
+                              compact=[min(x,key=lambda y:abs(y["seconds"]-t)) for t in ts]
+                              print("LOW_SAMPLES",tag,n,json.dumps(compact,separators=(",",":"))[:28000])
+                      elif isinstance(x,dict):
+                          print("LOW_DICT",tag,n,list(x.keys()))
+                          for k,v in x.items():
+                              if isinstance(v,list):
+                                  print("LOW_ARRAY",tag,n,k,len(v),str(v[0])[:1800] if v else "")
+                                  if v and all(isinstance(y,dict) and "seconds" in y for y in v):
+                                      ts=[0,60,120,180,240,300,360,420,480,540,600,720,900,1200,1800,3600,5400,7200]
+                                      compact=[min(v,key=lambda y:abs(y["seconds"]-t)) for t in ts]
+                                      print("LOW_SAMPLES",tag,n,k,json.dumps(compact,separators=(",",":"))[:28000])
+                              elif isinstance(v,dict) and k in ("last","initial","terminal","accepted"):
+                                  print("LOW_STATE",tag,n,k,json.dumps(v))
+                  elif n.endswith(".log") and z.getinfo(n).file_size<20000000:
+                      lines=z.read(n).decode("utf8",errors="replace").splitlines()
+                      relevant=[l for l in lines if any(q in l for q in ["boost deficit","boost passes","reinvest","refill active","phase1","RP  55","pressure relief","pre-boost surplus"])]
+                      print("LOW_LOG",tag,n,len(lines),"matched",len(relevant))
+                      for l in relevant[:15]+relevant[-5:]:
+                          print(l[:1000])
+          print("LOW_AUDIT_OK")
+          PY
