@@ -125,7 +125,7 @@ const ownerScript='export async function main(ns){while(true)await ns.sleep(1000
 function txt(name:string){return Player.getHomeComputer().textFiles.get(name.replace(/^\//,"") as TextFilePath)?.text ||
 Player.getHomeComputer().textFiles.get(name as TextFilePath)?.text || ""}
 async function until(pred:()=>boolean,ms:number){for(let i=0;i<ms;i+=100){if(pred())return true;await jest.advanceTimersByTimeAsync(100);}return pred()}
-async function init(){
+async function init(wallet=400e9){
     jest.useFakeTimers({now:Date.UTC(2026,0,1)});
     await installWorkerClock();
     setupBasicTestingEnvironment();resetPidCounter();
@@ -137,7 +137,7 @@ async function init(){
     home.writeToScriptFile("fixture-owner.js" as ScriptFilePath,ownerScript);
     // Invented synthetic wallet solely to open native stock positions; not a save,
     // a gameplay result, or a mid-run cash gift.
-    Player.money=400e9;
+    Player.money=wallet;
     if(!isStockMarketInitialized())initStockMarket();
     initSymbolToStockMap();
     console.log("CORP_SEED_INIT "+JSON.stringify({node:Player.bitNodeN,money:Player.money,initialized:isStockMarketInitialized()}));
@@ -226,5 +226,28 @@ test("native guarded helper rejects inactive leases and prevents floor-breaking 
         expect(rows.slice(0,6).every((x:any)=>x.before===x.after&&x.result.status==='inactive')).toBe(true);
         expect(rows[6]).toMatchObject({kind:'spend',buy:-1,access:false,noLease:-1});
         expect(rows[6].before).toBe(rows[6].after);noErrors()
+    }finally{killAll();jest.useRealTimers()}
+},30000);
+
+test("native valid self-funding request cannot force sales from insufficient total executable wealth",async()=>{
+    try{
+        await init(100e9);const seed=await seedNative("long");
+        expect(seed.after+seed.rows.reduce((s:number,p:any)=>s+p.gain,0)).toBeLessThan(158e9);
+        const owner=launch("fixture-owner.js");
+        Player.getHomeComputer().writeToScriptFile("fixture-insufficient.js" as ScriptFilePath,`
+            import {getNsDataThroughFile} from '/helpers.js';
+            import {liquidationCommand} from '/corp/liquidity.js';
+            export async function main(ns){
+                const e=ns.getResetInfo();
+                ns.write('/Temp/corp-liquidity.txt',JSON.stringify({version:1,mode:'self',owner:ns.args[0],stockPid:ns.pid,node:e.currentNode,aug:e.lastAugReset,nodeReset:e.lastNodeReset,now:Date.now(),protectedCash:8e9,floor:158e9,needed:64,state:'active'}),'w');
+                const before=ns.getServerMoneyAvailable('home'),result=await getNsDataThroughFile(ns,liquidationCommand(),'/Temp/fixture-insufficient-sale.txt',[ns.pid,'[]']);
+                ns.write('/Temp/fixture-insufficient-receipt.txt',JSON.stringify({before,after:ns.getServerMoneyAvailable('home'),result}),'w');
+            }
+        `);
+        launch("fixture-insufficient.js",[owner.pid]);
+        expect(await until(()=>!!txt('/Temp/fixture-insufficient-receipt.txt'),10000)).toBe(true);
+        const row=JSON.parse(txt('/Temp/fixture-insufficient-receipt.txt'));
+        console.log("CORP_INSUFFICIENT_NATIVE "+JSON.stringify({seed,row}));
+        expect(row.result.status).toBe('insufficient');expect(row.before).toBe(row.after);noErrors()
     }finally{killAll();jest.useRealTimers()}
 },30000);
