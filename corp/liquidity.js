@@ -73,3 +73,13 @@ export function guardedAccessCommand(action) {
         return ns.stock.${action}();
     })()`;
 }
+
+// Only optional stock-access funding sales use this guard. Explicit user or
+// Daedalus liquidation retains its authorized independent behavior.
+export function guardedAccessSaleCommand(action) {
+    if (!['sellStock','sellShort'].includes(action)) throw Error('Unsupported sale');
+    return `(()=>{ ${readNative};
+        if(request()) return -1;
+        return ns.stock.${action}(ns.args[0],ns.args[1]);
+    })()`;
+}
