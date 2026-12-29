@@ -1734,8 +1734,9 @@ export async function main(ns) {
         log(ns,'INFO: R1 '+reason+' boost deficit '+formatMoney(cost)+', budget '+formatMoney(budget)+
             ', debt limit '+formatMoney(cap)+', starting funds '+formatMoney(funds));
         const floor = funds-budget;
-        const result = await applyBoostMaterialsBatchChunked(C.DIV_AGRI,targets,floor,
-            C.ROUND1_ROUTE_INITIAL_BOOST_CHUNK_FRACTION,C.ROUND1_ROUTE_INITIAL_BOOST_MAX_PASSES);
+        const result = zeroDebtRound1Refill() ? await applyMarginalInitialBoosts(targets) :
+            await applyBoostMaterialsBatchChunked(C.DIV_AGRI,targets,floor,
+                C.ROUND1_ROUTE_INITIAL_BOOST_CHUNK_FRACTION,C.ROUND1_ROUTE_INITIAL_BOOST_MAX_PASSES);
         log(ns,'INFO: R1 '+reason+' boost passes '+result.passes+', funds '+formatMoney(c.getCorporation().funds));
         return result.passes>0;
     }
@@ -2278,19 +2279,80 @@ export async function main(ns) {
         const debt = privateLimit(policy, 1, c.getInvestmentOffer(), C.ROUND1_REINVEST_MATERIAL_DEBT);
         return {budget: Number.isFinite(funds) && Number.isFinite(reserve) && debt === 0 ? Math.max(0, funds - reserve) : 0, reserve, funds};
     }
-    async function executeGuardedRefill(plans, events) {
+    // Native Division.calculateProductionFactors sums the city multipliers
+    // (product((1+.002*q)^factor))^.73. This bounded greedy allocation scores
+    // actual marginal absolute multiplier gain per quoted dollar, preserving
+    // existing each-material targets and city warehouse headroom. It is not
+    // a claim of globally optimal allocation.
+    function allocateMarginalRefill(orders, cityRoom, cityBoost, budget) {
+        const multipliers = Object.fromEntries(Object.entries(cityBoost).map(([city, rows]) =>
+            [city, Math.exp(rows.reduce((sum,row)=>sum + .73*row.factor*Math.log1p(.002*row.stored),0))]));
+        let remaining = budget;
+        for (const o of orders) o.units=0;
+        for (let iteration=0; iteration<5000; iteration++) {
+            let best=null;
+            for (const o of orders) {
+                if (!(o.factor>0 && o.price>0 && o.size>0 && Number.isFinite(multipliers[o.city]))) continue;
+                const current=o.stored+o.units;
+                const chunk=o.mat==='Real Estate' ? Math.min(256,Math.max(32,Math.floor((current+500)*.02))) :
+                    o.mat==='Robots' ? 8 : 32;
+                const count=Math.floor(Math.min(o.need-o.units,cityRoom[o.city]/o.size,remaining/o.price,chunk));
+                if (count<=0) continue;
+                const logGain=.73*o.factor*Math.log1p(.002*count/(1+.002*current));
+                const gain=multipliers[o.city]*Math.expm1(logGain);
+                const score=gain/(count*o.price);
+                if (Number.isFinite(score) && score>0 && (!best || score>best.score))
+                    best={o,count,score,logGain};
+            }
+            if (!best) break;
+            const {o,count,logGain}=best;
+            o.units+=count;
+            remaining=Math.max(0,remaining-count*o.price);
+            cityRoom[o.city]=Math.max(0,cityRoom[o.city]-count*o.size);
+            multipliers[o.city]*=Math.exp(logGain);
+        }
+        return orders;
+    }
+    // Same six-pass upper bound and target deficit chunks as the original
+    // initial fill; allocation and quote/settlement are shared with the
+    // zero-debt refill guard. This lane never creates a new debt permission.
+    async function applyMarginalInitialBoosts(targets) {
+        let passes=0;
+        for (let i=0;i<C.ROUND1_ROUTE_INITIAL_BOOST_MAX_PASSES;i++) {
+            const plans={};
+            for (const [city, cityTargets] of Object.entries(targets)) {
+                const wh=c.getWarehouse(C.DIV_AGRI,city);
+                const items=[];
+                for (const [mat,target] of Object.entries(cityTargets)) {
+                    const stored=Number(c.getMaterial(C.DIV_AGRI,city,mat).stored ?? 0);
+                    const deficit=Math.max(0,target-stored);
+                    if (deficit>0.5) items.push([mat,stored+deficit*C.ROUND1_ROUTE_INITIAL_BOOST_CHUNK_FRACTION]);
+                }
+                if (items.length) plans[city]={cap:Math.max(0,wh.size*.96-C.ROUND1_ROUTE_INITIAL_BOOST_MIN_INPUT_SPACE),targets:items};
+            }
+            if (!Object.keys(plans).length) break;
+            const events=await executeGuardedRefill(plans,[],true);
+            if (!events?.length) break;
+            for (const event of events) log(ns,'INFO: R1 marginal initial boost '+event);
+            passes++;
+        }
+        return {passes};
+    }
+    async function executeGuardedRefill(plans, events, initial=false) {
         // A low-cash skip makes no optional purchase or extra clock wait.
         if (guardedRefillBudget().budget <= 0) return events.length ? events : null;
         // Submit only immediately before the native PURCHASE state; START
         // changes market prices and settles the preceding expenditure.
-        if (getCorpStateName() === 'START') {
+        if (initial && !['START','PURCHASE'].includes(getCorpStateName())) {
+            while (await c.nextUpdate() !== 'START') { /* fresh quote boundary */ }
+        } else if (getCorpStateName() === 'START') {
             if (await c.nextUpdate() !== 'START') return events.length ? events : null;
         }
         if (getCorpStateName() !== 'PURCHASE' || !zeroDebtRound1Refill())
             return events.length ? events : null;
         const {budget,reserve,funds} = guardedRefillBudget();
         if (!(budget > 0)) return events.length ? events : null;
-        const orders = [];
+        const orders = [], cityRoom = {}, cityBoost = {};
         for (const [city, plan] of Object.entries(plans)) {
             const wh = c.getWarehouse(C.DIV_AGRI, city);
             let inputSpace = 0;
@@ -2298,7 +2360,9 @@ export async function main(ns) {
                 const info = c.getMaterial(C.DIV_AGRI, city, mat);
                 inputSpace += Math.max(0,Number(info.buyAmount)) * C.CYCLE_SECS * getMaterialSize(mat);
             }
-            let room = Math.max(0, Math.min(plan.cap - wh.sizeUsed, wh.size - wh.sizeUsed - inputSpace));
+            const room = Math.max(0, Math.min(plan.cap - wh.sizeUsed, wh.size - wh.sizeUsed - inputSpace));
+            cityRoom[city]=room;
+            cityBoost[city]=AGRI_BOOST.mats.map((mat,index)=>({mat,factor:Math.max(0,Number(AGRI_BOOST.factors[index]??0)),stored:Math.max(0,Number(c.getMaterial(C.DIV_AGRI,city,mat).stored??0))}));
             for (const [mat,target] of plan.targets) {
                 const info = c.getMaterial(C.DIV_AGRI, city, mat);
                 const stored = Number(info.stored), price = Number(info.marketPrice);
@@ -2306,19 +2370,18 @@ export async function main(ns) {
                 if (![stored,price,size,room].every(Number.isFinite) || !(price > 0 && size > 0 && room > 0)) continue;
                 const need = Math.max(0, Math.min(target-stored, Math.floor(room/size)));
                 if (need <= 0) continue;
-                room -= need * size;
-                orders.push({city,mat,stored,price,need});
+                const factor=cityBoost[city].find(m=>m.mat===mat)?.factor??0;
+                orders.push({city,mat,stored,price,need,size,factor});
             }
         }
         const quoted = orders.reduce((sum,o)=>sum+o.need*o.price,0);
         if (!(Number.isFinite(quoted) && quoted>0)) return events.length ? events : null;
-        // Proportional allocation prevents a single early city exhausting
-        // the corporation's budget. All native quotes are from this PURCHASE.
-        const scale = Math.min(1,budget/quoted);
+        // Select a bounded marginal production-per-dollar mix from current
+        // native quotes, still within the same actual budget and headroom.
+        allocateMarginalRefill(orders,cityRoom,cityBoost,budget);
         let plannedCost = 0, actualCost = 0, actualUnits = 0;
         try {
             for (const o of orders) {
-                o.units = Math.floor(o.need*scale);
                 if (!(o.units>0)) continue;
                 plannedCost += o.units*o.price;
                 if (plannedCost > budget + 1e-6) throw Error('Guarded R1 refill exceeded aggregate budget');
@@ -2339,7 +2402,8 @@ export async function main(ns) {
         // Native expenditure is posted on START. Do not start another
         // discretionary refresh using the balance before settlement.
         while (await c.nextUpdate() !== 'START') { /* native state boundary */ }
-        events.push(`Guarded Round-1 boost refill actual units ${actualUnits.toFixed(2)}, quoted cost ${formatMoney(actualCost)}, planned ${formatMoney(plannedCost)}, budget ${formatMoney(budget)}, reserve ${formatMoney(reserve)}, funds ${formatMoney(funds)} -> ${formatMoney(c.getCorporation().funds)}.`);
+        const mix=Object.fromEntries(AGRI_BOOST.mats.map(mat=>[mat,orders.filter(o=>o.mat===mat).reduce((sum,o)=>sum+o.units,0)]));
+        events.push(`Guarded Round-1 boost refill actual units ${actualUnits.toFixed(2)}, quoted cost ${formatMoney(actualCost)}, planned ${formatMoney(plannedCost)}, budget ${formatMoney(budget)}, reserve ${formatMoney(reserve)}, funds ${formatMoney(funds)} -> ${formatMoney(c.getCorporation().funds)}, marginal mix ${JSON.stringify(mix)}.`);
         return events;
     }
     function manageExperimentalRound1BoostTrim(bestOffer = 0, currentOffer = 0, stagnantChecks = 0, maintenanceOnly = false) {
