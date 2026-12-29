@@ -1,6 +1,6 @@
 import { frontloadHomeBootstrap } from "./policies/frontload-home.js";
 import { EARLY_AUG_BUDGET, readEarlyAugBudget, nextEarlyBudget } from "./policies/early-aug-budget.js";
-import { HANDOFF_RAM_FILE, readHandoffScratch } from "./gangs/handoff-ram.js";
+import { HANDOFF_RAM_FILE, readHandoffScratch, STARTUP_RAM_FILE, readStartupScratch, startupScratchBudget } from "./gangs/handoff-ram.js";
 import { stageRamNeed, phaseWorker, reserveGap, corpRamFile, startupFundingRoom, attachFundingRoom, fundedStartupAllowed } from "./corp/ram-policy.js";
 import { countdownWindow, fitsCountdown, planCountdownRaid } from "./Infil/countdown-policy.js";
 import { NMI, PRIORITY_AUGS, AUG_RESERVE, managedMode, chooseAugGoal, extraAugTargets, chooseRaid, isManagedFactionWorker, inactiveBladeburner, safeBackgroundWork, readAugReserve, selectFactionWorkType, extendNmiPriority } from "./Infil/reputation-policy.js";
@@ -19,6 +19,7 @@ import {
 } from './helpers.js'
 import { planFor as sequencePlanFor, nextTarget as sequenceNextTarget, projectVictory as sequenceProjectVictory } from './bitnode-sequence-pilot.js';
 const argsSchema = [ // The set of all command line arguments
+    ['startup-shared-ram-pilot', false], // measured shared helper headroom, opt-in
     ['frontload-home-pilot', false], // BN3 isolated: native casino RAM purchases, one soft reset, second core
     ['contractor-admission-pilot', false], // resource-based contractor admission and HWGW coexistence reserve
     ['bn3-bootstrap-pilot', false], // experimental: defer optional HWGW manager on low-RAM BN3, retain ordinary daemon
@@ -1141,6 +1142,10 @@ export async function main(ns) {
             (2 in unlockedSFs)&&(4 in unlockedSFs)&&(options['disable-casino']||ranCasino)&&
             !seedActive&&!managedMode(options['infiltration-mode'])&&corpGap===0;
         const controllerScratch=protectHandoff?(homeRam<64?8:20):0;
+        if(options['startup-shared-ram-pilot']){
+            const shared=startupScratchBudget(ns,{singularity:4 in unlockedSFs,stock:!!findScript(resolveScript('stockmaster')),working:!!findScript(resolveScript('work-for-factions')),managerRam:getScriptRamSafe('faction-manager'),contractRam:getScriptRamSafe('/Tasks/contractor.js')});
+            ns.write(STARTUP_RAM_FILE,JSON.stringify(shared),'w');
+        }
         if(protectHandoff)ns.write(HANDOFF_RAM_FILE,JSON.stringify({time:Date.now(),floor:controllerScratch}),'w');
         else if(options['gang-handoff-pilot'])ns.write(HANDOFF_RAM_FILE,'','w');
 
@@ -1239,8 +1244,10 @@ export async function main(ns) {
             !findScript(resolveScript('xp-grind')) && ns.fileExists(hwgwScript, 'home') &&
             ((bitNodeMults.ScriptHackMoney ?? 1) * (bitNodeMults.ScriptHackMoneyGain ?? 1) > 0 || trading)) {
             const contractEnvelope=options['contractor-admission-pilot'] ? Math.max(14.2,getScriptRamSafe('/Tasks/contractor.js')+Math.max(helperRam(ns,'scan'),helperRam(ns,'codingcontract.getContractType'),helperRam(ns,'codingcontract.getData'))) : 0;
-            const required = getScriptRamSafe('hwgw-manager') + hwgwChild + contractEnvelope + Math.max(controllerScratch,
+            const ownScratch=contractEnvelope + Math.max(controllerScratch,
                 corpGap+(trading ? stockRam(ns) : 0)+(preparingNmi?factionBudget()+priorityScratch:(working ? factionRam(ns) : 0)));
+            const shared=options['startup-shared-ram-pilot']?readStartupScratch(ns).floor:0;
+            const required = getScriptRamSafe('hwgw-manager') + hwgwChild + Math.max(ownScratch,shared);
             const free = getFreeHomeRam();
             if (free >= required && hwgwChild > 0 && getAllRootedHosts_autopilot(ns).some(h =>
                 h !== 'home' && !h.startsWith('hacknet') && ns.getServerMaxRam(h) >= 8)) {
@@ -1386,6 +1393,7 @@ export async function main(ns) {
             // Prevent daemon from starting "work-for-faction.js" since we now manage that script
             if (seedActive) daemonArgs.push('--initial-study-time', 0);
             if (options['contractor-admission-pilot']) daemonArgs.push('--contractor-admission-pilot');
+            if (options['startup-shared-ram-pilot']) daemonArgs.push('--startup-shared-ram-pilot');
             if (managedMode(options['infiltration-mode'])) daemonArgs.push('--infiltration-ui-lease');
             daemonArgs.push('--disable-script', getFilePath(resolveScript('work-for-factions')));
             daemonArgs.push('--disable-script', getFilePath(resolveScript('stockmaster')));
@@ -2891,6 +2899,14 @@ export async function main(ns) {
         return hosts;
     }
     function launchScriptHelper(ns, baseScriptName, args = [], convertFileName = true) {
+        if(options['startup-shared-ram-pilot']){
+            const file=convertFileName?resolveScript(baseScriptName):baseScriptName;
+            const b=readStartupScratch(ns);
+            if(b.floor>0&&!/(?:^|\/)(?:daemon|casino|direct-infil|infiltrator|autoinfil)\.js$/.test(file)){
+                const needed=ns.getScriptRam(file,'home')+(/(?:^|\/)faction-manager\.js$/.test(file)?b.core+b.factionHelper:b.floor);
+                if(getFreeHomeRam()+1e-9<needed){ns.print(`STARTUP_RAM_DEFER optional ${file} free=${getFreeHomeRam()} need=${needed}`);return 0;}
+            }
+        }
         if (!options['no-tail-windows'])
             tail(ns); // If we're going to be launching scripts, show our tail window so that we can easily be killed if the user wants to interrupt.
         let pid, err;
