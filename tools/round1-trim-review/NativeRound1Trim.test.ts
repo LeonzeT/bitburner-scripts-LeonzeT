@@ -177,7 +177,8 @@ function snapshot(div:any,city:string){
 }
 function noErrors(){expect(ErrorState.Errors.map(x=>({script:x.scriptName,message:x.message}))).toEqual([])}
 test("actual Round1 native recovery from a full synthetic boost warehouse and negative company cash",async()=>{
-    let timer:any;
+    let timer:any;const oldConsole=console.error,consoleErrors:string[]=[];
+    console.error=(...args:any[])=>{consoleErrors.push(args.map(String).join(" "));oldConsole(...args)};
     try{
         const {corp,div}=await init();
         const initial=Object.fromEntries(CITIES.map(c=>[c,snapshot(div,c)]));
@@ -215,13 +216,13 @@ test("actual Round1 native recovery from a full synthetic boost warehouse and ne
         const target=sales.find(s=>inputs.some(q=>q.city===s.city&&q.at>s.at)&&products.some(p=>p.city===s.city&&p.at>s.at&&(p.foodSell>0||p.plantsSell>0)));
         const final=Object.fromEntries(CITIES.map(c=>[c,snapshot(div,c)]));
         const logs=workerScripts.get(run.pid)?.scriptRef.logs.slice(-20)??[];
-        console.log("ROUND1_NATIVE_RECOVERY "+JSON.stringify({initialFunds:-50e9,initial,final,elapsed:(Date.now()-start)/1000,orders:orders.slice(0,20),saleCount:sales.length,firstSales:sales.slice(0,12),firstInputAfterTrim:target&&inputs.find(q=>q.city===target.city&&q.at>target.at),firstProductSaleAfterTrim:target&&products.find(p=>p.city===target.city&&p.at>target.at&&(p.foodSell>0||p.plantsSell>0)),target,stopCount:stops.length,firstStops:stops.slice(0,8),conflicts:conflicts.slice(0,10),round:corp.fundingRound,funds:corp.funds,logs,errors:ErrorState.Errors.map(x=>({script:x.scriptName,message:x.message}))}));
+        console.log("ROUND1_NATIVE_RECOVERY "+JSON.stringify({initialFunds:-50e9,initial,final,elapsed:(Date.now()-start)/1000,orders:orders.slice(0,20),saleCount:sales.length,firstSales:sales.slice(0,12),firstInputAfterTrim:target&&inputs.find(q=>q.city===target.city&&q.at>target.at),firstProductSaleAfterTrim:target&&products.find(p=>p.city===target.city&&p.at>target.at&&(p.foodSell>0||p.plantsSell>0)),target,stopCount:stops.length,firstStops:stops.slice(0,8),conflicts:conflicts.slice(0,10),round:corp.fundingRound,funds:corp.funds,logs,consoleErrors,errors:ErrorState.Errors.map(x=>({script:x.scriptName,message:x.message}))}));
         expect(orders.some(x=>String(x.order).includes("MAX*(INV-")&&x.buy===0)).toBe(true);
         expect(sales.some(x=>x.actual>0&&x.usedAfter<x.usedBefore)).toBe(true);
         expect(target).toBeDefined();expect(conflicts).toEqual([]);expect(stops.length).toBeGreaterThan(0);
         expect(corp.fundingRound).toBe(0);expect(corp.funds).toBeLessThan(0);
-        noErrors();
-    }finally{if(timer)clearInterval(timer);killAll();jest.useRealTimers()}
+        noErrors();expect(consoleErrors).toEqual([]);
+    }finally{console.error=oldConsole;if(timer)clearInterval(timer);killAll();jest.useRealTimers()}
 },90000);
 test("native SALE formula respects floor across repeated batched cycles and zero inventory",async()=>{
     try{
