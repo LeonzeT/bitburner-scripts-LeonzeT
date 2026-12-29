@@ -1,4 +1,5 @@
 import { readCorpRamGap } from "../corp/ram-policy.js";
+import { readStartupScratch } from "../gangs/handoff-ram.js";
 import { choices, best, position, usable } from './hwgw-plan.js';
 import { runningTargetControllers, ensureTargetPrepped, stopTargetWorkers } from './hwgw-lifecycle.js';
 /**
@@ -751,7 +752,7 @@ function launchWorker(ns, launched, script, threads, target, delay, batchId, rol
         // on a remote host, that host is simply skipped — manager will re-copy on next refresh.
         const maxRam  = ns.getServerMaxRam(host);
         const usedRam = ns.getServerUsedRam(host);
-        const reserve = host === "home" ? Math.max(reserveRam, HOME_RAM_RESERVE,readCorpRamGap(ns)) : 0;
+        const reserve = host === "home" ? Math.max(reserveRam, HOME_RAM_RESERVE,readCorpRamGap(ns),readStartupScratch(ns).floor) : 0;
         const freeRam = Math.max(0, maxRam - usedRam - reserve);
         const canFit  = Math.floor(freeRam / scriptRam);
 
@@ -825,7 +826,7 @@ function getWorkerHosts(ns, execHosts) {
 function getTotalFreeRam(ns, reserveRam, hosts, planning = false) {
     let total = 0;
     for (const host of hosts) {
-        const reserve = host === "home" ? Math.max(reserveRam, HOME_RAM_RESERVE,readCorpRamGap(ns)) : 0;
+        const reserve = host === "home" ? Math.max(reserveRam, HOME_RAM_RESERVE,readCorpRamGap(ns),readStartupScratch(ns).floor) : 0;
         const free = Math.max(0, ns.getServerMaxRam(host) - ns.getServerUsedRam(host) - reserve);
         total += planning ? usable(free, SCRIPT_RAM) : free;
     }
