@@ -1,0 +1,87 @@
+name: Indexed full native BN2 candidate versus exact historical single-scan winner
+on:
+  push:
+    branches: [bitnode-runner-indexed-queue-pilot]
+    paths: ['.github/workflows/bitnode-indexed-full-bn2.yml']
+permissions:
+  contents: read
+  actions: read
+env:
+  HACK_SEED_PREIMPORT: '1'
+  HACK_HOST_YIELD_IMMEDIATE: '1'
+  HACK_WORKER_MAP_REALM: '1'
+  HACK_STOP_ON_NATIVE_ERROR: '1'
+  HACK_COMPLETION_TIMING: '1'
+  HACK_COMPLETION_HORIZON_SECONDS: '172800'
+  HACK_TIMER_SINGLE_SCAN: '1'
+  HACK_TIMER_INDEXED_QUEUE: '1'
+jobs:
+  candidate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 170
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Immutable actual gameplay, native observation and clock core
+        run: |
+          git diff --exit-code e7143d75c5e48fec6e87138aff3eecebd1bc8f02 HEAD -- . ':!tools/bitnode-engine-harness/**' ':!.github/workflows/**'
+          git diff --exit-code e7143d75c5e48fec6e87138aff3eecebd1bc8f02 HEAD -- tools/bitnode-engine-harness/BitNodeProgressionPilot.test.ts tools/bitnode-engine-harness/RunnerSeedBootstrap.cjs tools/bitnode-engine-harness/jest.runner-rng.config.cjs tools/bitnode-engine-harness/summarize-queue-completion.py
+          git diff --exit-code 05c42f9975c0767054c5bb4a7591ba05e4a56300 HEAD -- tools/bitnode-engine-harness/runner-timer-index-source.js tools/bitnode-engine-harness/patch-timer-indexed-queue.cjs tools/bitnode-engine-harness/patch-timer-single-scan.cjs tools/bitnode-engine-harness/run-bitnode.sh tools/bitnode-engine-harness/run-ci.sh
+      - uses: actions/download-artifact@v4
+        with:
+          name: index-progression-regression
+          run-id: 52501595988
+          github-token: ${{ github.token }}
+          path: regression-proof
+      - uses: actions/download-artifact@v4
+        with:
+          name: queue-completion-candidate
+          run-id: 52426830242
+          github-token: ${{ github.token }}
+          path: historical
+      - name: Verify exact indexed replay and historical actual single-scan winner
+        run: |
+          grep -F 'QUEUE_REGRESSION_GATE {"status":"exact-parity","pairs":2,"rowsPerArm":70,"historicalRun":52388045359}' regression-proof/summary.log
+          for seed in 0 42; do grep -Fx 'timer_single_scan=1' regression-proof/s"$seed"-v1/manifest.txt; grep -Fx 'timer_indexed_queue=1' regression-proof/s"$seed"-v1/manifest.txt; done
+          python3 tools/bitnode-engine-harness/summarize-queue-completion.py arm historical
+          python3 - <<'PY'
+          import json,hashlib,pathlib
+          p=pathlib.Path('historical')
+          r=json.loads((p/'workload.json').read_text())
+          samples=[json.loads(l) for l in (p/'samples.jsonl').read_text().splitlines() if l.strip()]
+          def sha(x):return hashlib.sha256(json.dumps(x,sort_keys=True,separators=(',',':'),ensure_ascii=False).encode()).hexdigest()
+          assert len(samples)==453 and sha(samples)=='f490a1d2249b287457fbe31a29b0ffcbdaeb8c568c187e02d8f49c3465984170'
+          assert len(r['resetHistory'])==15 and sha(r['resetHistory'])=='29ac54fb8b1af732687d98bcb17bbc325df8193925754fb69904c089e2ef207a'
+          assert r['seed']==2761249103 and r['nodeTransition']['seconds']==81531.2 and r['nodeTransition']['actualNodeReset']==1767307131176
+          m=dict(l.split('=',1) for l in (p/'manifest.txt').read_text().splitlines() if '=' in l)
+          assert m['revision']=='e7143d75c5e48fec6e87138aff3eecebd1bc8f02' and m['seed']=='0' and m['policy']=='on'
+          assert m['duration_seconds']=='172800' and m['shell_wall_limit']=='155m' and m['jest_wall_timeout_ms']=='9000000'
+          print('INDEX_FULL_PREFLIGHT historical single-scan artifact18105772393 full checkpoint reset hashes and exact indexed replay verified')
+          PY
+      - name: Actual fresh seed0 native BN2 indexed completion (same early budget on)
+        run: bash tools/bitnode-engine-harness/run-ci.sh completion-comparison 0 on
+      - name: Verify strict actual native victory and exact historical full state/reset/RNG
+        if: always()
+        run: |
+          python3 tools/bitnode-engine-harness/summarize-queue-completion.py arm ci-benchmark-results
+          python3 - <<'PY'
+          import json,pathlib
+          def manifest(p):return dict(l.split('=',1) for l in pathlib.Path(p).read_text().splitlines() if '=' in l)
+          a=manifest('historical/manifest.txt');b=manifest('ci-benchmark-results/manifest.txt')
+          for k in ('mode','seed','policy','probe','source_files','engine','seed_preimport','host_yield_immediate','worker_map_realm','stop_on_native_error','duration_seconds','sample_seconds','jest_wall_timeout_ms','shell_wall_limit'):
+              assert a[k]==b[k],k
+          assert json.loads(a['strategy_config'])==json.loads(b['strategy_config'])
+          assert b['timer_single_scan']=='1' and b['timer_indexed_queue']=='1'
+          PY
+          python3 tools/bitnode-engine-harness/summarize-queue-completion.py compare historical ci-benchmark-results | tee ci-benchmark-results/index-full-comparison.log
+          echo "INDEX_FULL_GATE exact actual native full BN2 victory, all prior checkpoints/resets/transition/RNG" | tee -a ci-benchmark-results/index-full-comparison.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: index-full-bn2-candidate
+          path: ci-benchmark-results/
+          retention-days: 7
