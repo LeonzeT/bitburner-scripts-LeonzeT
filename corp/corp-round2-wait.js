@@ -15,6 +15,7 @@ import { formatMoney } from '/helpers.js';
 import { PRIVATE_STAGE_TARGETS, PRIVATE_STAGE_STRETCH_TARGETS, clamp, formatEta, estimateFundsWaitSeconds, combineRelativeGains, getPrivateOfferThreshold, optimalBoosts, parseOptions, getBoostConfig, getRequiredMaterialsConfig, makeMaterialHelpers, makeCorpHelpers, } from '/corp/corp-optimizer-shared.js';
 import { makeWarehouseReliefFunctions } from '/corp/corp-warehouse-relief.js';
 import { COMMON as C, ROUND2_WAIT_CONSTANTS as R2W} from '/corp/corp-constants.js';
+import { readR2Sweep, r2PriorityWeight } from '/corp/r2-sweep-profile.js';
 function resolveRuntimePath(ns, key, fallbackFile) {
     try {
         const p = JSON.parse(ns.read('/script-paths.json') || '{}');
@@ -38,7 +39,9 @@ export async function main(ns) {
     const CORP_MORALE_SNAPSHOT_FILE = '/Temp/corp-morale-last.txt';
     const CORP_PRODUCT_SNAPSHOT_FILE = '/Temp/corp-product-last.txt';
     const CORP_RESEARCH_SNAPSHOT_FILE = '/Temp/corp-research-last.txt';
-    const CORP_PRICE_WORKER_INTERVAL_MS = 60000;
+    const sweep = readR2Sweep(ns);
+    const CORP_PRICE_WORKER_INTERVAL_MS = sweep.priceCadenceMs;
+    if (sweep.explicit) ns.print('INFO: R2_SWEEP_ACTIVE '+JSON.stringify(sweep));
     const CORP_RESEARCH_WORKER_INTERVAL_MS = 60000;
     const CORP_MORALE_WORKER_INTERVAL_MS = 30000;
     const CORP_DEBUG_WORKER_INTERVAL_MS = 60000;
@@ -830,7 +833,7 @@ export async function main(ns) {
                 ? C.ROUND2_BN3_HIGH_BUDGET_BOOTSTRAP_ACTIONS_STABLE
                 : C.ROUND2_BN3_HIGH_BUDGET_BOOTSTRAP_ACTIONS_WEAK;
         }
-        function isBn3HighBudgetProductCycleReady(bestOffer = 0, stagnantChecks = 0) {
+        function isBn3HighBudgetProductCycleReady(bestOffer = 0, stagnantChecks = 0, allowCreatorMinimum = false) {
             if (!useBn3HighBudgetRound2() || !hasDiv(C.DIV_TOBACCO))
                 return true;
             if (!isBn3HighBudgetPostfillUnlocked())
@@ -840,7 +843,7 @@ export async function main(ns) {
                 return true;
             if (isBn3HighBudgetLateSpikeReady())
                 return true;
-            if (!isBn3HighBudgetProductQualityReady())
+            if (!isBn3HighBudgetProductQualityReady(allowCreatorMinimum))
                 return false;
             const offer = getEffectiveBn3BestOffer(bestOffer);
             const finance = getRound2FinanceSnapshot();
@@ -3177,7 +3180,10 @@ export async function main(ns) {
             if (useBn3HighBudgetRound2() && finishedProducts > 0 && hasOpenSlot) {
                 const affordable = Math.max(0, funds - Math.max(0, Number(getRound2Reserve(bestOffer, false) ?? 0)));
                 if (affordable >= R2W.ROUND2_BN3_HIGH_BUDGET_PRODUCT_INVEST_MIN) {
-                    return Math.max(R2W.ROUND2_BN3_HIGH_BUDGET_PRODUCT_INVEST_MIN, Math.min(desired, affordable));
+                    // A spare-slot product is a cashflow experiment; retain the
+                    // native minimum and reserve but cap exposure until realized demand.
+                    const minimum = R2W.ROUND2_BN3_HIGH_BUDGET_PRODUCT_INVEST_MIN;
+                    return Math.max(minimum, Math.min(desired, affordable, sweep.freeSlotCap, Math.max(minimum, affordable * sweep.freeSlotFraction)));
                 }
             }
             return desired;
@@ -3201,17 +3207,38 @@ export async function main(ns) {
                 return false;
             return getHighestTobaccoProductVersion() >= C.ROUND2_BN3_LEAN_TOB_PRODUCT_FREEZE_VERSION;
         }
-        function ensureTobaccoProduct(reserve = 0, bestOffer = 0, stagnantChecks = 0) {
+        function hasRealizedTobaccoDemandForFreeSlot() {
+            try {
+                const cities = c.getDivision(C.DIV_TOBACCO).cities;
+                let production = 0, sold = 0, stock = 0;
+                for (const product of tobaccoProducts()) for (const city of cities) {
+                    const p = c.getProduct(C.DIV_TOBACCO, city, product);
+                    if (Number(p.developmentProgress) < 100) continue;
+                    production += Math.max(0, Number(p.productionAmount));
+                    sold += Math.max(0, Number(p.actualSellAmount));
+                    stock += Math.max(0, Number(p.stored));
+                }
+                return Number.isFinite(production+sold+stock) && production > 0 &&
+                    sold >= production * sweep.freeSlotDemand && stock <= production * C.CYCLE_SECS * sweep.freeSlotStockCycles;
+            } catch { return false; }
+        }
+        function ensureTobaccoProduct(reserve = 0, bestOffer = 0, stagnantChecks = 0, freeSlotsOnly = false) {
             if (!hasDiv(C.DIV_TOBACCO) || hasActiveTobaccoDevelopment())
                 return;
             if (shouldFreezeBn3LeanTobaccoProductCycle(bestOffer))
                 return;
-            const productQualityHold = getBn3HighBudgetProductQualityHoldReason();
+            if (tobaccoProducts().length > 0 && tobaccoProducts().length < getTobaccoProductCapacity() && !hasRealizedTobaccoDemandForFreeSlot()) return;
+            // A free slot does not replace a productive product. Keep the existing
+            // stricter creator/support quality check for retirement and all other callers.
+            const strictQualityHold = getBn3HighBudgetProductQualityHoldReason();
+            const relaxedFreeSlotQuality = strictQualityHold != null && useBn3HighBudgetRound2() &&
+                tobaccoProducts().length < getTobaccoProductCapacity();
+            const productQualityHold = relaxedFreeSlotQuality ? getBn3HighBudgetProductQualityHoldReason(true) : strictQualityHold;
             if (productQualityHold) {
                 noteBn3Gate('product-quality', `BN3 high-budget product quality hold active - delaying the next Tobacco product until offices catch up (${productQualityHold}).`);
                 return;
             }
-            if (!isBn3HighBudgetProductCycleReady(bestOffer, stagnantChecks)) {
+            if (!isBn3HighBudgetProductCycleReady(bestOffer, stagnantChecks, relaxedFreeSlotQuality)) {
                 noteBn3Gate('product-cycle', 'BN3 high-budget product cycle hold active - pausing new Tobacco product spending until cashflow and valuation recover.');
                 return;
             }
@@ -3219,13 +3246,14 @@ export async function main(ns) {
                 const invest = getTobaccoProductInvestment(bestOffer);
                 const funds = c.getCorporation().funds;
                 if (funds - invest < reserve) {
-                    kickCorpProductWorker(reserve, bestOffer, stagnantChecks);
+                    if (!relaxedFreeSlotQuality && !freeSlotsOnly) kickCorpProductWorker(reserve, bestOffer, stagnantChecks);
                     return;
                 }
                 const capacity = getTobaccoProductCapacity();
                 const products = tobaccoProducts();
                 const name = nextTobaccoProductName();
                 if (products.length >= capacity) {
+                    if (relaxedFreeSlotQuality || freeSlotsOnly) return;
                     const cycleReady = isLeanTobaccoProductCycleReady(bestOffer, stagnantChecks);
                     if (!cycleReady)
                         return;
@@ -3237,7 +3265,7 @@ export async function main(ns) {
                 }
                 c.makeProduct(C.DIV_TOBACCO, C.HQ_CITY, name, invest / 2, invest / 2);
                 lastTobaccoProductError = '';
-                log(ns, `INFO: Started product ${name} with ${formatMoney(invest)} investment [route ${useBn3HighBudgetRound2() ? 'high' : (useBn3LeanTobRound2() ? 'lean' : 'classic')}].`, true, 'info');
+                log(ns, `INFO: Started product ${name} with ${formatMoney(invest)} investment [route ${useBn3HighBudgetRound2() ? 'high' : (useBn3LeanTobRound2() ? 'lean' : 'classic')}${relaxedFreeSlotQuality ? ', creator minimum free-slot' : ''}].`, true, 'info');
             }
             catch (e) {
                 const msg = e?.message ?? String(e);
@@ -3245,7 +3273,7 @@ export async function main(ns) {
                     lastTobaccoProductError = msg;
                     log(ns, `WARN: Could not start Tobacco product: ${msg}`, true, 'warning');
                 }
-                kickCorpProductWorker(reserve, bestOffer, stagnantChecks);
+                if (!relaxedFreeSlotQuality && !freeSlotsOnly) kickCorpProductWorker(reserve, bestOffer, stagnantChecks);
             }
         }
         function getBn3LeanTobaccoProductReserve(baseReserve) {
@@ -3885,13 +3913,14 @@ export async function main(ns) {
             }
             return useAggressiveRound2Targets() ? C.ROUND2_TOB_SUPPORT_OFFICE_AGGR : C.ROUND2_TOB_SUPPORT_OFFICE;
         }
-        function getBn3HighBudgetProductQualityHoldReason() {
+        function getBn3HighBudgetProductQualityHoldReason(allowCreatorMinimum = false) {
             if (!useBn3HighBudgetRound2() || !hasDiv(C.DIV_TOBACCO))
                 return null;
             const { finishedProducts } = getTobaccoProductStats();
             if (finishedProducts <= 0)
                 return null;
-            const hqTarget = getRound2TobaccoHQTargetSize();
+            const openSlotMinimum = allowCreatorMinimum && tobaccoProducts().length < getTobaccoProductCapacity();
+            const hqTarget = openSlotMinimum ? Math.max(R2W.ROUND2_BN3_HIGH_BUDGET_TOB_HQ_POST_V1, sweep.creatorMin) : getRound2TobaccoHQTargetSize();
             const supportTarget = getRound2TobaccoSupportTargetSize();
             try {
                 const hqOffice = c.getOffice(C.DIV_TOBACCO, C.HQ_CITY);
@@ -3904,6 +3933,7 @@ export async function main(ns) {
             catch {
                 return `HQ 0/${hqTarget}`;
             }
+            if (openSlotMinimum) return null;
             for (const city of C.CITIES) {
                 if (city === C.HQ_CITY)
                     continue;
@@ -3921,8 +3951,8 @@ export async function main(ns) {
             }
             return null;
         }
-        function isBn3HighBudgetProductQualityReady() {
-            return getBn3HighBudgetProductQualityHoldReason() == null;
+        function isBn3HighBudgetProductQualityReady(allowCreatorMinimum = false) {
+            return getBn3HighBudgetProductQualityHoldReason(allowCreatorMinimum) == null;
         }
         function getRound2TobaccoSupportJobs(size = getRound2TobaccoSupportTargetSize()) {
             const { finishedProducts } = getTobaccoProductStats();
@@ -6263,7 +6293,7 @@ export async function main(ns) {
             const dragPenalty = grossOfferGain > 0
                 ? clamp(1 - cashDrag / grossOfferGain, 0, 1)
                 : 0;
-            const baseScore = grossOfferGain * dragPenalty / cost;
+            const baseScore = grossOfferGain * dragPenalty / cost * r2PriorityWeight(sweep,id);
             const waitPenalty = waitSeconds <= 0
                 ? 1
                 : (Number.isFinite(waitSeconds) ? 1 / (1 + waitSeconds / C.ROUND2_BN3_DYNAMIC_WAIT_HORIZON_SEC) : 0);
@@ -6367,6 +6397,90 @@ export async function main(ns) {
                 return { mode: 'bundle', packageNow, bestBlocked, bestAffordable };
             return { mode: 'buy', candidate: bestAffordable, packageNow, bestBlocked };
         }
+        // Experimental expanded-route throughput lane: only allow the next small
+        // Smart Factories increment when real recent output is being realized.
+        // Plants may be exported before SALE; require a conservative actual
+        // gross sell ratio as well as low inventories, never count configured
+        // export orders as completed sales.
+        let factoryFlowChecks = 0, factoryFlowLastAt = -Infinity;
+        function readFactoryFlowHeadroom() {
+            try {
+                let production = 0, sold = 0, stored = 0, peak = 0;
+                for (const city of C.CITIES) {
+                    const wh = c.getWarehouse(C.DIV_AGRI, city);
+                    const use = Number(wh.sizeUsed) / Number(wh.size);
+                    if (!Number.isFinite(use) || use >= 0.85) return null;
+                    peak = Math.max(peak, use);
+                    for (const mat of ['Food', 'Plants']) {
+                        const m = c.getMaterial(C.DIV_AGRI, city, mat);
+                        const p = Number(m.productionAmount), q = Number(m.actualSellAmount), inv = Number(m.stored);
+                        if (![p,q,inv].every(Number.isFinite) || p <= 0 ||
+                            q < p * (mat === 'Food' ? 0.98 : 0.85) ||
+                            inv > Math.max(10, p * C.CYCLE_SECS)) return null;
+                        production += p; sold += q; stored += inv;
+                    }
+                }
+                if (sold < production * 0.92) return null;
+                return {production,sold,stored,peak};
+            } catch { return null; }
+        }
+        function sustainedFactoryFlowHeadroom() {
+            if (!readFactoryFlowHeadroom()) { factoryFlowChecks = 0; factoryFlowLastAt = -Infinity; return false; }
+            const now = Date.now();
+            if (now - factoryFlowLastAt >= C.CYCLE_SECS * 1000) {
+                factoryFlowLastAt = now;
+                factoryFlowChecks++;
+            }
+            return factoryFlowChecks >= 3;
+        }
+        function isAgriRealizedProfitDominant() {
+            try {
+                const a = c.getDivision(C.DIV_AGRI), total = getStableCorpCycleStats();
+                const agriNet=Number(a.lastCycleRevenue)-Number(a.lastCycleExpenses);
+                const net=Number(total.revenue)-Number(total.expenses);
+                return Number.isFinite(agriNet+net) && agriNet>0 && net>0 &&
+                    Number(a.lastCycleRevenue)>=Number(total.revenue)*sweep.agriShare;
+            } catch { return false; }
+        }
+        function getAgriCityRealizedShare(city) {
+            try {
+                const t=getAgriFlowNumbers(), a=c.getMaterial(C.DIV_AGRI,city,'Food'), b=c.getMaterial(C.DIV_AGRI,city,'Plants');
+                return clamp((Number(a.actualSellAmount)+Number(b.actualSellAmount))/Math.max(1,t.sell),.01,1);
+            } catch { return 0; }
+        }
+        // Classic route has no expanded dynamic allocator. A small cash-backed
+        // production package competes only after actual material fill, profitable
+        // output and real warehouse headroom. Never touches investment targets.
+        function tryClassicProductionLedSpend(reserve,bestOffer,materialFilled) {
+            if (useBn3ExpandedTobaccoRound2() || !materialFilled ||
+                !isAgriRealizedProfitDominant() || !sustainedFactoryFlowHeadroom()) return null;
+            const goal=useBn3Hard5tGoal()?C.MIN_ROUND2:offerGoal(policy,2,C.MIN_ROUND2);
+            if (Number(c.getInvestmentOffer().funds)>=goal*.90) return null;
+            const finance=getBn3LateFinanceProfile(bestOffer);
+            const funds=Number(c.getCorporation().funds), profit=Number(finance.profit);
+            const floor=Math.max(reserve+sweep.classicExtraReserve,funds*sweep.classicReservePct);
+            if (!(funds>floor && profit>0)) return null;
+            const options=[];
+            for (const name of ['Smart Factories',...C.ROUND2_BN3_LATE_EMPLOYEE_UPGRADES]) {
+                const level=c.getUpgradeLevel(name), cap=name==='Smart Factories'?sweep.sfCap:sweep.employeeCap;
+                if(level>=cap)continue;
+                const cost=c.getUpgradeLevelCost(name);
+                const gain=name==='Smart Factories'?estimateBn3SmartFactoriesRelativeGain():estimateBn3EmployeeUpgradeRelativeGain(name);
+                if (!(cost>0 && gain>0 && Number.isFinite(gain) && canSpend(cost,floor)))continue;
+                const payback=cost/(profit*gain);
+                if(payback<=sweep.classicPaybackHours*3600) options.push({name,level,cost,gain,payback});
+            }
+            options.sort((a,b)=>a.payback/(a.name==='Smart Factories'?sweep.factoryWeight:sweep.employeeWeight)-b.payback/(b.name==='Smart Factories'?sweep.factoryWeight:sweep.employeeWeight)||a.cost-b.cost||a.name.localeCompare(b.name));
+            const chosen=options[0];
+            if (!chosen || !readFactoryFlowHeadroom() || !canSpend(chosen.cost,floor))return null;
+            if(c.getUpgradeLevel(chosen.name)!==chosen.level || c.getUpgradeLevelCost(chosen.name)!==chosen.cost)return null;
+            const before=Number(c.getCorporation().funds);
+            c.levelUpgrade(chosen.name);
+            if(c.getUpgradeLevel(chosen.name)!==chosen.level+1)return null;
+            factoryFlowChecks=0;factoryFlowLastAt=-Infinity;
+            log(ns,'INFO: classic production-led upgrade '+JSON.stringify({...chosen,floor,before,after:Number(c.getCorporation().funds)}));
+            return `${chosen.name} -> ${chosen.level+1}`;
+        }
         function getBn3DynamicLateCandidates(reserve, bestOffer, materialFilled, stagnantChecks) {
             if (!isBn3LateValuationSpendReady(bestOffer, materialFilled, stagnantChecks))
                 return [];
@@ -6376,7 +6490,8 @@ export async function main(ns) {
             const productGuard = hasActiveTobaccoDevelopment() || shouldFreezeBn3LeanTobaccoProductCycle(bestOffer)
                 ? 0
                 : getTobaccoProductInvestment(bestOffer);
-            const prioritizeLateTobaccoExpansion = shouldPrioritizeBn3LateTobaccoExpansion(bestOffer, stagnantChecks);
+            const productionLed = isAgriRealizedProfitDominant() && sustainedFactoryFlowHeadroom();
+            const prioritizeLateTobaccoExpansion = shouldPrioritizeBn3LateTobaccoExpansion(bestOffer, stagnantChecks) && !productionLed;
             const tobaccoShare = getBn3TobaccoValueShare();
             const finance = getBn3LateFinanceProfile(bestOffer);
             const throughputBias = finance.margin < 0.45 ? 1.15 : 1.0;
@@ -6438,7 +6553,9 @@ export async function main(ns) {
             catch { }
             try {
                 const level = c.getUpgradeLevel('Smart Factories');
-                if (level < R2W.ROUND2_BN3_LATE_SMART_FACTORIES_TARGET) {
+                const baseTarget = R2W.ROUND2_BN3_LATE_SMART_FACTORIES_TARGET;
+                const extraFactory = level >= baseTarget && level < sweep.sfCap && sustainedFactoryFlowHeadroom();
+                if (level < baseTarget || extraFactory) {
                     const cost = c.getUpgradeLevelCost('Smart Factories');
                     const floor = reserve + productGuard;
                     const candidate = buildBn3DynamicLateCandidate({
@@ -6451,8 +6568,16 @@ export async function main(ns) {
                         perform: () => {
                             if (!canSpend(cost, floor))
                                 return null;
+                            const flow = extraFactory ? readFactoryFlowHeadroom() : null;
+                            if (extraFactory && (!flow || c.getUpgradeLevel('Smart Factories') !== level || c.getUpgradeLevelCost('Smart Factories') !== cost)) return null;
+                            const before = Number(c.getCorporation().funds);
                             c.levelUpgrade('Smart Factories');
-                            return `Smart Factories -> ${c.getUpgradeLevel('Smart Factories')}`;
+                            const afterLevel = c.getUpgradeLevel('Smart Factories');
+                            if (extraFactory && afterLevel === level + 1) {
+                                factoryFlowChecks = 0; factoryFlowLastAt = -Infinity;
+                                log(ns,'INFO: guarded factory flow upgrade ' + JSON.stringify({level,afterLevel,cost,floor,before,after:Number(c.getCorporation().funds),...flow}));
+                            }
+                            return `Smart Factories -> ${afterLevel}`;
                         },
                     });
                     if (candidate)
@@ -6514,7 +6639,8 @@ export async function main(ns) {
                 const { finishedProducts } = getTobaccoProductStats();
                 const stageBias = finishedProducts > 0 ? 1.0 : 0.85;
                 const floor = reserve + productGuard;
-                const target = getBn3LateEmployeeUpgradeTarget(bestOffer, stagnantChecks);
+                const baseTarget = getBn3LateEmployeeUpgradeTarget(bestOffer, stagnantChecks);
+                const target = productionLed ? Math.max(baseTarget,sweep.employeeCap) : baseTarget;
                 for (const upg of C.ROUND2_BN3_LATE_EMPLOYEE_UPGRADES) {
                     if (c.getUpgradeLevel(upg) >= target)
                         continue;
@@ -6557,7 +6683,8 @@ export async function main(ns) {
                             label: `Agriculture ${city} office`,
                             cost,
                             floor,
-                            relGain: estimateBn3AgriOfficeRelativeGain(city, nextTarget, getRound2AgriJobs(nextTarget)) * throughputBias,
+                            relGain: estimateBn3AgriOfficeRelativeGain(city, nextTarget, getRound2AgriJobs(nextTarget)) * throughputBias *
+                                (productionLed ? getAgriCityRealizedShare(city) : 1),
                             bestOffer,
                             perform: () => {
                                 if (!canSpend(cost, floor) || !canSupportBn3Expansion(additionalEmployees, additionalMoraleOffices))
@@ -7286,6 +7413,9 @@ export async function main(ns) {
             const upgradeBuiltOut = isBn3Round2UpgradeBuiltOut();
             const warehouseBuiltOut = isBn3Round2WarehouseBuiltOut();
             const materialFilled = isBn3Round2MaterialFilled();
+            if (!expandedTobacco && materialFilled && hasDiv(C.DIV_TOBACCO) &&
+                getTobaccoProductStats().finishedProducts > 0 && tobaccoProducts().length < getTobaccoProductCapacity())
+                ensureTobaccoProduct(reserve, bestOffer, stagnantChecks, true);
             const postfillUnlocked = isBn3HighBudgetPostfillUnlocked();
             const postfillActive = materialFilled || postfillUnlocked;
             const postfillSales = useBn3PostfillSales();
@@ -7424,6 +7554,8 @@ export async function main(ns) {
             const dynamicLateAction = tryBn3DynamicLateSpendStep(reserve, bestOffer, postfillActive, stagnantChecks);
             if (dynamicLateAction)
                 return ret('bn3-dynamic-late', dynamicLateAction);
+            const classicProductionAction=tryClassicProductionLedSpend(reserve,bestOffer,materialFilled);
+            if(classicProductionAction) return ret('bn3-classic-production-led',classicProductionAction);
             const dummyAction = expandedTobacco && postfillActive
                 ? null
                 : (shouldAllowBn3LateDummyCandidate(bestOffer, stagnantChecks)
