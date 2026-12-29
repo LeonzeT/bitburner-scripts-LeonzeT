@@ -1,0 +1,170 @@
+name: Native R2 integrated lifecycle unseen seeds1618 and1229
+on:
+  push:
+    branches: [bb-corporation-native-matrix-pilot]
+    paths: [.github/workflows/corp-r2-integrated-lifecycle-holdout.yml]
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 70
+    strategy:
+      fail-fast: false
+      max-parallel: 12
+      matrix:
+        include:
+          - {trial: 1618-3-fresh, profile: none}
+          - {trial: 1618-3-fresh, profile: balanced}
+          - {trial: 1618-3-fresh, profile: flow-drive}
+          - {trial: 1618-5-fresh, profile: none}
+          - {trial: 1618-5-fresh, profile: balanced}
+          - {trial: 1618-5-fresh, profile: reinvest}
+          - {trial: 1229-9-fresh, profile: none}
+          - {trial: 1229-9-fresh, profile: balanced}
+          - {trial: 1229-9-fresh, profile: flow-drive}
+          - {trial: 1229-10-fresh, profile: none}
+          - {trial: 1229-10-fresh, profile: balanced}
+          - {trial: 1229-10-fresh, profile: classic-moderate}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Pinned actual native profile policy
+        env:
+          TRIAL: ${{ matrix.trial }}
+          CORP_R2_PROFILE: ${{ matrix.profile }}
+          CORP_GOAL: ipo
+          CORP_HORIZON: 259200
+        run: |
+          set -euo pipefail
+          root="$PWD"
+          engine="$RUNNER_TEMP/corp-native-engine"
+          scripts="$RUNNER_TEMP/corp-native-scripts"
+          mkdir -p "$root/evidence"
+          base=66299fe4a8c1d1822f592df60e822eb18685f657
+          ref=81c2977f8f0b97965a6fec6b5c7424730baa1fe4
+          if [ "$CORP_R2_PROFILE" = none ]; then ref="$base"; fi
+          git worktree add --detach "$scripts" "$ref"
+          test "$(git -C "$scripts" rev-parse HEAD)" = "$ref"
+          if [ "$CORP_R2_PROFILE" != none ]; then
+            test "$(git diff --name-only "$base" "$ref" | sort | tr '\n' ' ')" = "corp/corp-price-worker.js corp/corp-round2-wait.js corp/r2-sweep-profile.js "
+            for f in corp/corp-price-worker.js corp/corp-round2-wait.js corp/r2-sweep-profile.js; do
+              test "$(git rev-parse "$ref:$f")" = "$(git rev-parse "ffc3a66a40ff478218ef083402453dab608c66ed:$f")"
+              node --check "$scripts/$f"
+            done
+          fi
+          cd "$scripts"
+          if [ "$CORP_R2_PROFILE" = none ]; then echo '{"name":"none"}' > "$root/evidence/expected-profile.json"; else
+          node --input-type=module - <<'JS' > "$root/evidence/expected-profile.json"
+          import {R2_SWEEP_PROFILES,readR2Sweep} from './corp/r2-sweep-profile.js';
+          const name=process.env.CORP_R2_PROFILE;
+          if(!Object.hasOwn(R2_SWEEP_PROFILES,name))throw Error('unknown profile');
+          const got=readR2Sweep({read:p=>{if(p!=='/Temp/r2-sweep-profile.txt')throw Error('unexpected path');return name;}});
+          if(got.name!==name||!got.explicit)throw Error('profile mismatch');
+          console.log(JSON.stringify(got));
+          JS
+          fi
+          cd "$root"
+          git clone --quiet --depth 1 --branch v3.0.2 https://github.com/bitburner-official/bitburner-src.git "$engine"
+          test "$(git -C "$engine" rev-parse HEAD)" = 5b36fe243bf74d3b667a9224f3a8579e61b24f28
+          test "$(git hash-object tools/corp-only-harness/NativeCorpR2SweepLifecycle.test.ts)" = c765158873c9d078fea5d61ced784d56d7439cb6
+          cp tools/corp-only-harness/NativeCorpR2SweepLifecycle.test.ts "$engine/test/jest/NativeCorpR2SweepLifecycle.test.ts"
+          liq=cb9c6cce989931309e2b62301eedb82e6b57d040
+          git show "$liq:tools/corp-liquidity-review/RunnerSeedBootstrap.cjs" > "$engine/test/jest/RunnerSeedBootstrap.cjs"
+          git show "$liq:tools/corp-liquidity-review/jest.runner-rng.config.cjs" > "$engine/jest.runner-rng.config.cjs"
+          cd "$engine"
+          npm ci --cache "$RUNNER_TEMP/corp-native-npm-cache" --ignore-scripts --no-audit --no-fund > "$root/evidence/npm.log" 2>&1
+          node - <<'JS'
+          const fs=require('node:fs');
+          const file='node_modules/@sinonjs/fake-timers/src/fake-timers-src.js';
+          if(JSON.parse(fs.readFileSync('node_modules/@sinonjs/fake-timers/package.json','utf8')).version!=='10.3.0')throw Error('version');
+          const source=fs.readFileSync(file,'utf8'),anchor='const originalSetTimeout = _global.setImmediate || _global.setTimeout;';
+          if(source.split(anchor).length!==2)throw Error('anchor');
+          fs.writeFileSync(file,source.replace(anchor,'const originalSetTimeout = require("node:timers").setImmediate;'));
+          JS
+          export HACK_SCRIPTS="$scripts" CORP_RESULT_DIR="$root/evidence" CORP_JOURNAL=1
+          export HACK_SEED=${TRIAL%%-*} CORP_CASE=${TRIAL#*-}
+          timeout --kill-after=10s 65m ./node_modules/.bin/jest --config "$engine/jest.runner-rng.config.cjs" --runInBand test/jest/NativeCorpR2SweepLifecycle.test.ts 2>&1 | tee "$root/evidence/native.log"
+          python - <<'PY'
+          import json,os
+          d=json.load(open(os.path.join(os.environ['CORP_RESULT_DIR'],os.environ['CORP_CASE']+'.json')))
+          r=d['result'];expected=json.load(open(os.path.join(os.environ['CORP_RESULT_DIR'],'expected-profile.json')))
+          receipts=[json.loads(e['line'].split('R2_SWEEP_ACTIVE ',1)[1]) for e in d['logJournal'] if 'R2_SWEEP_ACTIVE ' in e['line']]
+          reached=any(w['name']=='corp/corp-round2-wait.js' for w in r['workers'])
+          if reached and expected['name']!='none':assert receipts and all(x==expected for x in receipts)
+          elif expected['name']=='none':assert not receipts
+          else:assert not receipts and r['terminal']=='censored','unreached profile invalid outcome'
+          assert r['sweepProfile']==expected['name'] and not r['errors'] and not r['consoleErrors']
+          if r['terminal']=='public-dividends-observed':assert len([e for e in r['cashEvents'] if e['source']=='private equity'])>=3 and d['last']['public'] and r['dividendEvents']>0 and r['dividendTotal']>0 and d['last']['seconds']>=r['firstPublic']+3600
+          else:assert r['terminal']=='censored' and d['last']['seconds']==259200
+          print('R2_SWEEP_NATIVE_PROFILE_GATE '+json.dumps({'name':expected['name'],'receipts':len(receipts),'terminal':r['terminal'],'seconds':d['last']['seconds']}))
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: r2-integrated-holdout-${{ matrix.profile }}-${{ matrix.trial }}
+          path: evidence/
+  summarize:
+    needs: native
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: r2-integrated-holdout-*
+          path: evidence
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import json,pathlib,zipfile
+          out=[]
+          def etime(x):return x.get('at',x.get('current',{}).get('seconds',0))
+          def actual(d):
+            r=d['result'];l=d['last'];prev=next((x for x in reversed(d['rows']) if l['seconds']-x['seconds']>=1800),None)
+            def credit(s,k):return s['spend'].get(k,{}).get('credit',0)
+            def debit(s,k):return s['spend'].get(k,{}).get('debit',0)
+            def net(s):return credit(s,'operating revenue')-debit(s,'operating expenses')-debit(s,'tea')-debit(s,'parties')
+            sustained=(net(l)-net(prev))/(l['seconds']-prev['seconds']) if prev else None
+            products=[{'division':div['name'],'name':p['name'],'progress':p['progress'],'rating':p['rating'],'design':p['design'],'advertising':p['advertising'],'prices':[x['desiredSellPrice'] for x in p['cityData'].values()],'actualSell':sum(x['actualSellAmount'] for x in p['cityData'].values()),'actualStock':sum(x['stored'] for x in p['cityData'].values())} for div in l['divisions'] for p in div['products']]
+            flow=[{'name':div['name'],'revenue':div['revenue'],'expenses':div['expenses'],'rp':div['rp'],'research':div['research']} for div in l['divisions']]
+            return {'terminal':r['terminal'],'seconds':l['seconds'],'funds':l['funds'],'offer':l['offer'],'best':r['bestByRound'],'equities':[x for x in r['cashEvents'] if x['source']=='private equity'],'products':products,'sustainedNetAfterMorale':sustained,'upgrades':l['upgrades'],'divisionFlows':flow,'spend':r['spend'],'hostSeconds':r['hostSeconds'],'errors':r['errors'],'consoleErrors':r['consoleErrors'],'firstPublic':r['firstPublic'],'dividendEvents':r['dividendEvents'],'dividendTotal':r['dividendTotal'],'dividendOther':r['dividendOther'],'priceFeedbackReceipts':sum('product feedback price ' in e['line'] and '"profile"' in e['line'] for e in d['logJournal'])}
+          def load(trial,profile):
+            case=trial.split('-',1)[1]
+            return json.load(open('evidence/r2-integrated-holdout-'+profile+'-'+trial+'/'+case+'.json'))
+          for trial,profiles in [["1618-3-fresh",["none","balanced","flow-drive"]],["1618-5-fresh",["none","balanced","reinvest"]],["1229-9-fresh",["none","balanced","flow-drive"]],["1229-10-fresh",["none","balanced","classic-moderate"]]]:
+            c=load(trial,'none');cr=c['result'];baseline=actual(c)
+            cut=next((w['at'] for w in cr['workers'] if w['name']=='corp/corp-round2-wait.js'),None)
+            pre=[q for q in c['rows'] if cut is None or q['seconds']<cut]
+            for profile in profiles:
+              d=load(trial,profile);r=d['result'];a=actual(d)
+              assert not a['errors'] and not a['consoleErrors']
+              assert cut==next((w['at'] for w in r['workers'] if w['name']=='corp/corp-round2-wait.js'),None)
+              assert pre==[q for q in d['rows'] if cut is None or q['seconds']<cut]
+              assert all([q for q in cr[k] if cut is None or etime(q)<cut]==[q for q in r[k] if cut is None or etime(q)<cut] for k in ['cashEvents','events','workers'])
+              assert [q for q in c['logJournal'] if cut is None or q['at']<cut]==[q for q in d['logJournal'] if cut is None or q['at']<cut]
+              assert baseline['equities'][:1]==a['equities'][:1]
+              receipt=next((json.loads(e['line'].split('R2_SWEEP_ACTIVE ',1)[1]) for e in d['logJournal'] if 'R2_SWEEP_ACTIVE ' in e['line']),None)
+              expected=json.load(open('evidence/r2-integrated-holdout-'+profile+'-'+trial+'/expected-profile.json'))
+              if cut is not None and profile!='none':assert receipt==expected
+              elif profile=='none':assert receipt is None
+              else:assert receipt is None and r['terminal']=='censored'
+              out.append({'trial':trial,'profile':profile,'parsedProfile':receipt,'preR2NativeRowsExact':len(pre),'baseline':baseline,'result':a})
+          print('R2_INTEGRATED_HOLDOUT_MATRIX '+json.dumps(out))
+          pathlib.Path('r2-integrated-holdout-summary.json').write_text(json.dumps({'arms':out},indent=2))
+          assert len(out)==12
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: r2-integrated-holdout-summary
+          path: r2-integrated-holdout-summary.json
