@@ -1,0 +1,64 @@
+name: Read-only forensic augmentation timing provenance audit
+on:
+  push:
+    branches: [bitnode-runner-aug-timing-pilot]
+    paths: ['.github/workflows/bitnode-aug-timing-forensic-audit.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: aug-timing-s*
+          run-id: 52519574821
+          github-token: ${{ github.token }}
+          path: arms
+      - uses: actions/download-artifact@v4
+        with:
+          name: native-seed-126-on
+          run-id: 52435113414
+          github-token: ${{ github.token }}
+          path: historical126
+      - uses: actions/download-artifact@v4
+        with:
+          name: index-full-bn2-candidate
+          run-id: 52506280889
+          github-token: ${{ github.token }}
+          path: historical0
+      - run: |
+          python3 - <<'PY'
+          import json,pathlib,hashlib,collections,bisect
+          def read(p):return json.loads(p.read_text())
+          def rows(p):return [json.loads(l) for l in p.read_text().splitlines() if l.strip()]
+          def sha(x):return hashlib.sha256(json.dumps(x,sort_keys=True,separators=(',',':'),ensure_ascii=False).encode()).hexdigest()
+          def raw(d):
+              p=pathlib.Path(d);r=read(p/'workload.json');a=rows(p/'samples.jsonl');return r,a
+          base,bs=raw('historical126'); fresh,fs=raw('arms/aug-timing-s126-t12')
+          print('AUG_FORENSIC_126 '+json.dumps({'rawExact':bs==fs,'resetExact':base['resetHistory']==fresh['resetHistory'],'transitionExact':base['nodeTransition']==fresh['nodeTransition'],'rngExact':base['seed']==fresh['seed'],'historicalVictory':base['nodeTransition'],'freshVictory':fresh['nodeTransition'],'rng':fresh['seed'],'sampleSha':sha(fs),'resetSha':sha(fresh['resetHistory'])},separators=(',',':')))
+          for seed,t in [(0,16),(126,12),(126,16)]:
+              p=pathlib.Path(f'arms/aug-timing-s{seed}-t{t}')
+              r,rawSamples=raw(p);events=rows(p/'aug-timing-events.jsonl');resets=r['resetHistory'];bound=[0]+[x['gameResetAt'] for x in resets];victory=r['nodeTransition']['seconds']
+              bypid=collections.defaultdict(list)
+              for e in events:
+                  if 'pid' in e:bypid[e['pid']].append(e)
+              cycles=[]
+              for i,start in enumerate(bound):
+                  end=bound[i+1] if i+1<len(bound) else victory
+                  es=[e for e in events if start<=e['seconds']<end]
+                  wait=[e for e in es if e['kind']=='waiting' and e.get('waitingUnique') is not None and e.get('waitingTotal') is not None]
+                  evidence=[{'pid':e['pid'],'seconds':e['seconds'],'ageMs':e['ageMs'],'u':e['waitingUnique'],'total':e['waitingTotal'],'message':e['message'][:220]} for e in wait]
+                  groups=collections.defaultdict(list)
+                  for e in wait:groups[e['pid']].append(e)
+                  pids=[{'pid':pid,'count':len(v),'pairs':sorted(set((x['waitingUnique'],x['waitingTotal']) for x in v)),'first':v[0]['seconds'],'last':v[-1]['seconds']} for pid,v in groups.items()]
+                  cycles.append({'index':i+1,'start':start,'end':end,'endedInInstall':i<len(resets),'waitCount':len(wait),'waitPIDs':pids,'firstWait':evidence[0] if evidence else None,
+                      'eventKinds':dict(collections.Counter(e['kind'] for e in es)),'allPIDs':sorted(set(e['pid'] for e in es if 'pid'in e)),'persistentInvoke':[e for e in es if e['kind']=='persistent-invoke']})
+              workers=[{'pid':pid,'args':w.get('args'),'logs':[l for l in w.get('logs',[]) if 'install-at-aug' in l or 'persist the most recent' in l or 'Waiting for' in l]} for pid,w in r['workers'].items() if w['name']=='autopilot.js']
+              out={'seed':seed,'threshold':t,'transition':r['nodeTransition'],'rng':r['seed'],'sampleSHA':sha(rawSamples),'resetSHA':sha(resets),'traceSHA':sha(events),
+                  'actualErrors':{k:len(r[k]) for k in ('errors','consoleErrors','nativeErrors')},'parsedConfig':[e for e in events if e['kind']=='parsed-config'],
+                  'autopilotWorkerArgs':workers,'cycleEvidence':cycles}
+              print('AUG_FORENSIC_ARM '+json.dumps(out,separators=(',',':')))
+          PY
