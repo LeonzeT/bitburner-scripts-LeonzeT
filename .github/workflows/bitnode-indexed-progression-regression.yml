@@ -1,0 +1,87 @@
+name: Native indexed queue exact 3.5h progression regression
+on:
+  push:
+    branches: [bitnode-runner-indexed-queue-pilot]
+    paths: ['.github/workflows/bitnode-indexed-progression-regression.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Verify immutable original gameplay and exact reference files
+        run: |
+          git diff --exit-code c600e59df3a7d6ce759b6d028fc201dcfc3c19a3 HEAD -- . ':!tools/bitnode-engine-harness/**' ':!.github/workflows/**'
+          git diff --exit-code d683a11a0654d7ddbe3021535edad729b106d293 HEAD -- tools/bitnode-engine-harness/BitNodeProgressionPilot.test.ts tools/bitnode-engine-harness/queue-regression-reference.json tools/bitnode-engine-harness/summarize-queue-regression.cjs
+          bash -n tools/bitnode-engine-harness/run-ci.sh tools/bitnode-engine-harness/run-bitnode.sh
+          node --check tools/bitnode-engine-harness/patch-timer-indexed-queue.cjs
+          node --check tools/bitnode-engine-harness/summarize-queue-regression.cjs
+      - uses: actions/download-artifact@v4
+        with:
+          name: index-native-12288
+          run-id: 52491542635
+          github-token: ${{ github.token }}
+          path: ordinary-proof
+      - uses: actions/download-artifact@v4
+        with:
+          name: index-native-12288-pressure256
+          run-id: 52496522235
+          github-token: ${{ github.token }}
+          path: pressure-proof
+      - uses: actions/download-artifact@v4
+        with:
+          name: queue-progression-regression
+          run-id: 52424868081
+          github-token: ${{ github.token }}
+          path: historical-proof
+      - name: Reverify actual high-load exact gates and prior historical replay
+        run: |
+          python3 tools/bitnode-engine-harness/summarize-index-native.py high12288 ordinary-proof > ordinary-proof.log
+          python3 tools/bitnode-engine-harness/summarize-index-native.py pressure256 pressure-proof > pressure-proof.log
+          grep -F 'INDEX_NATIVE_GATE {"baseline":"current-single-scan","fixtureOnly":true,"lane":"high12288","pairs":4,"status":"exact-parity"}' ordinary-proof.log
+          grep -F 'INDEX_NATIVE_GATE {"baseline":"current-single-scan","fixtureOnly":true,"lane":"pressure256","pairs":2,"status":"exact-parity"}' pressure-proof.log
+          grep -F 'QUEUE_REGRESSION_GATE {"status":"exact-parity","pairs":2,"rowsPerArm":70,"historicalRun":52388045359}' historical-proof/summary.log
+      - name: Sequential actual 3.5h native seed0/42 matched current single scan vs index
+        env:
+          HACK_SEED_PREIMPORT: '1'
+          HACK_HOST_YIELD_IMMEDIATE: '1'
+          HACK_WORKER_MAP_REALM: '1'
+          HACK_STOP_ON_NATIVE_ERROR: '1'
+          HACK_TIMER_SINGLE_SCAN: '1'
+        run: |
+          set -euo pipefail
+          mkdir -p index-regression-results
+          base="$RUNNER_TEMP"
+          for seed in 0 42; do
+            for variant in 0 1; do
+              tag="s${seed}-v${variant}"
+              echo "INDEX_REGRESSION_ARM $tag"
+              tmp="$base/$tag"; mkdir -p "$tmp"
+              set +e
+              RUNNER_TEMP="$tmp" HACK_TIMER_INDEXED_QUEUE="$variant" timeout --kill-after=15s 6m bash tools/bitnode-engine-harness/run-ci.sh timer-control "$seed" on
+              rc=$?
+              set -e
+              mkdir -p index-regression-results/"$tag"
+              if [[ -d ci-benchmark-results ]]; then mv ci-benchmark-results/* index-regression-results/"$tag"/; rmdir ci-benchmark-results; fi
+              test "$rc" -eq 0
+              grep -Fx 'timer_single_scan=1' index-regression-results/"$tag"/manifest.txt
+              grep -Fx "timer_indexed_queue=$variant" index-regression-results/"$tag"/manifest.txt
+              if [[ "$variant" == 1 ]]; then grep -q 'INDEX_RAW_TABLE_AUDIT' index-regression-results/"$tag"/runner.log; grep -q HOST_TIMER_INDEX_PATCH index-regression-results/"$tag"/runner.log; fi
+            done
+          done
+          node tools/bitnode-engine-harness/summarize-queue-regression.cjs index-regression-results | tee index-regression-results/summary.log
+          echo "INDEX_REGRESSION_GATE exact prior raw checkpoint/reset fingerprints and same-seed full native replay from current single-scan"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: index-progression-regression
+          path: index-regression-results/
+          retention-days: 7
