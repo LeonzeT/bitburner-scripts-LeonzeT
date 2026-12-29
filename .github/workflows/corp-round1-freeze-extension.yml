@@ -1,0 +1,114 @@
+name: R1 freeze maintenance native extension
+on:
+  push:
+    branches: [bb-round1-freeze-maintenance-pilot]
+    paths: [.github/workflows/corp-round1-freeze-extension.yml]
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 28
+    strategy:
+      fail-fast: false
+      matrix:
+        arm: [candidate]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Pinned source and native preflight
+        env:
+          ARM: ${{ matrix.arm }}
+        run: |
+          set -euo pipefail
+          root="$PWD"
+          engine="$RUNNER_TEMP/corp-native-engine"
+          scripts="$RUNNER_TEMP/corp-native-scripts"
+          mkdir -p "$root/evidence"
+          base=545487fd3fa3b847d03b0382bcfa6535a8610762
+          candidate=2c3730a7ad960f5b65f3629a1bc45c385a0c64ea
+          ref="$base"; if [ "$ARM" = candidate ]; then ref="$candidate"; fi
+          git worktree add --detach "$scripts" "$ref"
+          test "$(git -C "$scripts" rev-parse HEAD)" = "$ref"
+          git diff --name-only "$base" "$candidate" | grep -Fx corp/corp-round1.js
+          git clone --quiet --depth 1 --branch v3.0.2 https://github.com/bitburner-official/bitburner-src.git "$engine"
+          test "$(git -C "$engine" rev-parse HEAD)" = 5b36fe243bf74d3b667a9224f3a8579e61b24f28
+          cp tools/corp-only-harness/NativeCorpRound1.test.ts "$engine/test/jest/NativeCorpRound1.test.ts"
+          liq=cb9c6cce989931309e2b62301eedb82e6b57d040
+          git show "$liq:tools/corp-liquidity-review/RunnerSeedBootstrap.cjs" > "$engine/test/jest/RunnerSeedBootstrap.cjs"
+          git show "$liq:tools/corp-liquidity-review/jest.runner-rng.config.cjs" > "$engine/jest.runner-rng.config.cjs"
+          cd "$engine"
+          npm ci --cache "$RUNNER_TEMP/corp-native-npm-cache" --ignore-scripts --no-audit --no-fund > "$root/evidence/npm.log" 2>&1
+          node - <<'JS'
+          const fs=require('node:fs');
+          const pkg='node_modules/@sinonjs/fake-timers/package.json';
+          if(JSON.parse(fs.readFileSync(pkg,'utf8')).version!=='10.3.0')throw Error('Unexpected fake-timers version');
+          const file='node_modules/@sinonjs/fake-timers/src/fake-timers-src.js';
+          const source=fs.readFileSync(file,'utf8');
+          const anchor='const originalSetTimeout = _global.setImmediate || _global.setTimeout;';
+          if(source.split(anchor).length!==2)throw Error('Unexpected timer-source anchor');
+          fs.writeFileSync(file,source.replace(anchor,'const originalSetTimeout = require("node:timers").setImmediate;'));
+          JS
+          export HACK_SCRIPTS="$scripts" CORP_RESULT_DIR="$root/evidence" HACK_SEED=0 CORP_HORIZON=7200
+          timeout --kill-after=10s 24m ./node_modules/.bin/jest --config "$engine/jest.runner-rng.config.cjs" --runInBand test/jest/NativeCorpRound1.test.ts -t 'native R1 BN(3 fresh|5 seller|9 fresh)' 2>&1 | tee "$root/evidence/native.log"
+          test "$(grep -c 'CORP_R1_RESULT {' "$root/evidence/native.log")" = 3
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: r1-freeze-extension-${{ matrix.arm }}
+          path: evidence/
+  compare:
+    needs: native
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: r1-freeze-extension-candidate
+          path: evidence
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api repos/${{ github.repository }}/actions/artifacts/18183708045/zip >/tmp/original.zip
+          gh api repos/${{ github.repository }}/actions/artifacts/18181939048/zip >/tmp/normalized.zip
+          gh api repos/${{ github.repository }}/actions/artifacts/18183993296/zip >/tmp/fresh5.zip
+          echo 'cdf26f1653ef19d0becec00711b8d1732c84e6898f06d89260a8589b1d144be4  /tmp/original.zip' | sha256sum -c
+          echo 'e631879532ce89040aa9c9d8eb8a2ef07c28ed8f0b10777a2d4e500d8a245ba2  /tmp/normalized.zip' | sha256sum -c
+          echo '29903099af34a2cc674433c8907af16df9b466cb9797ebd802a704761f0a5f0d  /tmp/fresh5.zip' | sha256sum -c
+          python - <<'PY'
+          import json,zipfile,pathlib
+          original=zipfile.ZipFile('/tmp/original.zip'); normalized=zipfile.ZipFile('/tmp/normalized.zip'); fresh5=zipfile.ZipFile('/tmp/fresh5.zip')
+          rows=[]
+          for case in ['3-fresh','5-fresh','5-seller','9-fresh']:
+            base,norm=[json.loads(z.read(case+'.json')) for z in [original,normalized]]
+            cand=json.loads(fresh5.read(case+'.json')) if case=='5-fresh' else json.load(open('evidence/'+case+'.json'))
+            # All changed cases start from the exact same actual initial state.
+            assert base['rows'][0]==norm['rows'][0]==cand['rows'][0], case+' initial mismatch'
+            def summary(d):
+              x=d['result']; r=x['last']; a=[q for q in r.get('agri',[]) if q]
+              return {'terminal':x['terminal'],'acceptedAt':x['accepted']['observed']['seconds'] if x['accepted'] else None,'acceptedFunds':x['accepted']['observed']['funds'] if x['accepted'] else None,'handoffAt':x['handoffAt'],'best':x['best'],'last':{k:r[k] for k in ['seconds','offer','funds','revenue','expenses','rng']},'peak':max((q['used']/q['size'] for q in a),default=0),'prod':sum(q['foodProd']+q['plantsProd'] for q in a),'sales':sum(q['foodSell']+q['plantsSell'] for q in a),'errors':x['errors'],'consoleErrors':x['consoleErrors']}
+            prefix=0
+            for x,y in zip(norm['rows'],cand['rows']):
+              if x!=y:break
+              prefix+=1
+            r={'case':case,'normalizedPrefixRows':prefix,'original':summary(base),'normalized':summary(norm),'maintenance':summary(cand)}
+            assert all(not r[k]['errors'] and not r[k]['consoleErrors'] for k in ['original','normalized','maintenance'])
+            rows.append(r)
+          print('R1_FREEZE_EXTENSION '+json.dumps(rows))
+          pathlib.Path('extension-summary.json').write_text(json.dumps(rows,indent=2))
+          assert len(rows)==4
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: r1-freeze-extension-summary
+          path: extension-summary.json
