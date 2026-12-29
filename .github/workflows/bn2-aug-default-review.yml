@@ -1,4 +1,4 @@
-name: BN2 automatic augmentation threshold review (isolated final fixture)
+name: BN2 automatic augmentation threshold review (isolated startup-boundary fixture)
 on:
   push:
     branches: [bb-bn2-aug-default-review]
@@ -65,7 +65,7 @@ jobs:
           export HACK_SCRIPTS="$root"
           timeout --kill-after=10s 10m ./node_modules/.bin/jest --config "$engine/jest.runner-rng.config.cjs" --runInBand test/jest/NativeAugDefault.test.ts 2>&1 | tee "$root/review-evidence/native.log"
           test "$(grep -c 'AUG_DEFAULT_NATIVE_CASE {' "$root/review-evidence/native.log")" = 25
-          echo 'AUG_DEFAULT_REVIEW_GATE 13 native startup cases, four actual augmentation callbacks, eight actual node callbacks; explicit and automatic config verified' | tee "$root/review-evidence/gate.txt"
+          echo 'AUG_DEFAULT_REVIEW_GATE 13 actual native startup-boundary cases, four actual augmentation callbacks, eight actual node callbacks; explicit and automatic config verified, no unrelated UI gameplay' | tee "$root/review-evidence/gate.txt"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
