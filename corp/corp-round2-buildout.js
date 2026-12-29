@@ -1984,7 +1984,7 @@ export async function main(ns) {
                 return null;
             c.levelUpgrade('Smart Factories');
             const after = c.getCorporation().funds, next = c.getUpgradeLevel('Smart Factories');
-            log(ns, 'INFO: R2_PHASE3_CAPITAL_NATIVE ' + JSON.stringify({level,next,cost,before,after,reserve,operating,inputQuote,production:flow.production,sell:flow.sell,peak:usage.peak}), false);
+            log(ns, 'INFO: upgrade R2_PHASE3_CAPITAL_NATIVE ' + JSON.stringify({level,next,cost,before,after,reserve,operating,inputQuote,production:flow.production,sell:flow.sell,peak:usage.peak}), false);
             return `Smart Factories -> ${next} (productive capital priority)`;
         }
         async function runBn3HighBudgetPhase3Budget(maxActions = 64) {
