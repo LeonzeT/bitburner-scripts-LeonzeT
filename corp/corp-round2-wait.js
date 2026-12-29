@@ -7297,8 +7297,8 @@ export async function main(ns) {
                         production+=p;sold+=q;stock+=inv;
                     }
                     // Verify inputs are genuinely available and not waiting on
-                    // a missing supply chain. One consumption cycle, from
-                    // actual prior native consumption, not hypothetical output.
+                    // a missing supply chain. Require an actual half-cycle
+                    // stock buffer against prior native consumption, not a buy order.
                     for(const name of ['Water','Chemicals']){
                         const m=c.getMaterial(C.DIV_AGRI,city,name);
                         const need=Math.max(0,-Number(m.productionAmount))*C.CYCLE_SECS;
