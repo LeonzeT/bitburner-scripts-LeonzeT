@@ -1,0 +1,15 @@
+# Native corporate-only R1 gate normalization pilot
+
+Exact immutable live baseline be18190ee59bbc0fb42f20f9834d7bcfdfc2d48d, candidate545487fd3fa3b847d03b0382bcfa6535a8610762. No live release/stable/main edit. Scope-only source candidate: one valuation threshold helper `base*(getRound1Target()/C.ROUND1_ROUTE_TARGET)`, nine uses of four absolute offer thresholds. No strategy variable otherwise. Independent audit unwrapped helper/calls and compared byte-for-byte identical original Round1 source. Native costs, cash reserves, material debt, working capital requirement, trim safety, stagnation and actual target/soft floor/freeze unchanged.
+
+| Effective target | Factor | Initial reinvest | Stretch | Bridge | Late top-up |
+|---|---:|---:|---:|---:|---:|
+| BN3 $435B | 1 | $230B | $235B | $384B | $400B |
+| BN5 $326.25B | .75 | $172.5B | $176.25B | $288B | $300B |
+| Constrained target floor $100B | 100/435 | ~$52.874B | ~$54.023B | ~$88.276B | ~$91.954B |
+
+These are offer denominated gates only, not cash funds. On low valuation nodes the effective target may bind at minimum working capital; the ratio preserves ordering relative to actual target and freeze. It cannot manufacture working capital, justify debt, or silently lower acceptance. Other policy concerns (freeze stopping protective trim, legacy operator precedence) remain separate hypotheses.
+
+Native v3.0.2 engine pinned 5b36fe243bf74d3b667a9224f3a8579e61b24f28; preimport seeded same RNG function and actual worker compiler, actual Engine.updateGame cycles every 200ms, native actual corp founding, actual getBitNodeMultipliers, real R1 script and native handoff. No AP/hack/stock/gang/aug gameplay loops, no private user save. Fixture initial Player wallet $400B to cover native self-funded creation; BN3 real free seed. Fresh scenarios BN3, BN5, BN6, BN9, BN11; one separate invented seller-pressure BN5 fixture uses generic prior synthetic 6 full boost warehouses and negative $50B initial funds (not user data). Native API initial infrastructure and balance sheet before start, no subsequent capital/material gift or forced acceptance. Profile file populated from actual native multipliers. Record actual raw native offer observations, funds, valuation, real production/sales/material state, phase, worker admissions, native round transition, reset/RNG and native/console errors. Censor at bounded horizon if actual R1 not accepted, never equate lower offer with victory. Compare actual acceptance/handoff times and post-settlement capital only if comparable. Separate synthetic startup and natural fresh progression; no claim exact live player income or other node progression.
+
+Preflight [52612503942](https://github.com/LeonzeT/bitburner-scripts-LeonzeT/actions/runs/52612503942), 180 native seconds each scenario, seed0 independently reset per case. Full 7200s follow-on only after matched gate proof; BN3 identity expected, profile values actual, compare native deterministic observations. All results and any failures preserved. No production deployment until root review.
