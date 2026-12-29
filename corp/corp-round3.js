@@ -3,6 +3,7 @@ import { eligibleHighBudget } from '/corp/round2-route.js';
 import { makeSupplyChain, batchInputDemand } from '/corp/corp-supply-chain.js';
 import { planCycleUpkeep } from '/corp/corp-morale-worker.js';
 import { handoff } from "/corp/lifecycle.js";
+import { privateDecisionWindow } from '/corp/private-decision-window.js';
 import { readProfile, privateLimit, target as offerGoal, accept as confirmOffer } from '/corp/economics.js';
 /**
 * corp/corp-round3.js   Corporation bootstrapper
@@ -47,7 +48,7 @@ export function privateStageRequiredUpgrade(stageName, name) {
     return targets?.[keys[name]] ?? 0;
 }
 export async function main(ns) {
-    const opts = parseOptions(ns, [...R3.argsSchema, ['r3-capital-reserve-pct', 65], ['r3-offer-peak-pct', 98.5], ['r3-ready-stagnation', 6], ['r3-post-funding-product-mult', 1], ['r3-min-offer', 0], ['r3-require-ta2', false], ['r3-adaptive-ta2', false], ['r3-insight-budget-pct',0], ['r3-focus-ta2',false]], R3.ARG_ALIASES);
+    const opts = parseOptions(ns, [...R3.argsSchema, ['r3-capital-reserve-pct', 65], ['r3-offer-peak-pct', 98.5], ['r3-ready-stagnation', 6], ['r3-post-funding-product-mult', 1], ['r3-min-offer', 0], ['r3-require-ta2', false], ['r3-adaptive-ta2', false], ['r3-insight-budget-pct',0], ['r3-focus-ta2',false], ['r3-decision-window',false]], R3.ARG_ALIASES);
     const validRange = (value, lo, hi, fallback) => {
         const n = Number(value);
         return Number.isFinite(n) && n >= lo && n <= hi ? n : fallback;
@@ -3721,6 +3722,7 @@ export async function main(ns) {
         let stagnantChecks = 0;
         let readyStagnantChecks = 0;
         let lastMissing = '';
+        let observationWindow=null;
         while (true) {
             await waitCycles(1);
             const offer = c.getInvestmentOffer();
@@ -3734,7 +3736,12 @@ export async function main(ns) {
             const threshold = round===3 ? Math.max(policyThreshold,r3MinOffer) : policyThreshold;
             const preScaleMissing = getPrivateStageMissing(config.stageName, { deferTa2: round === 3 && !r3RequireTa2 });
             const scalingMaxActions = getPrivateStageEarlyBurstLimit(config.stageName, getPrivateStageReserve(config.stageName), offer.funds ?? 0, threshold, preScaleMissing, readyChecks);
-            const scaling = runPrivateStageScalingBatch(config.stageName, {
+            const decision=privateDecisionWindow(observationWindow,{enabled:opts['r3-decision-window'],round,
+                missing:preScaleMissing,offer:offer.funds??0,threshold,best:bestOffer,peakFraction:r3PeakFraction,readyStagnation:r3ReadyStagnation});
+            observationWindow=decision.state;
+            // Only suppress optional stretch and surplus steps. Existing base
+            // scaling, required readiness checks, maintenance and accept guards remain.
+            const scaling = runPrivateStageScalingBatch(config.stageName, decision.holdOptional?null:{
                 offerFunds: offer.funds ?? 0,
                 bestOffer,
                 threshold,
@@ -3752,6 +3759,9 @@ export async function main(ns) {
                 readyChecks = 0;
                 readyStagnantChecks = 0;
                 bestReadyOffer = 0;
+            }
+            if(opts['r3-decision-window']&&round===3){
+                ns.write('/Temp/corp-r3-decision-window.txt',JSON.stringify({time:Date.now(),round,offer:offer.funds,bestOffer,bestReadyOffer,threshold,missing,readyChecks,readyStagnantChecks,stagnantChecks,actions:scaling.actions,holdOptional:decision.holdOptional,reason:decision.reason,window:decision.state,funds:corp.funds,revenue:corp.revenue,expenses:corp.expenses,ta2:hasRes(C.DIV_TOBACCO,'Market-TA.II')}),'w');
             }
             // One-shot spike fill: fire as soon as the stage is ready to give the
             // offer a cycle to absorb the full boost mats before we accept.
