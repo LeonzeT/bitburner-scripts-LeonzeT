@@ -1,0 +1,56 @@
+name: Native timer queue semantics and bounded worker fixtures
+on:
+  push:
+    branches: [bitnode-runner-timer-queue-pilot]
+    paths: ['.github/workflows/bitnode-queue-fixtures.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  semantics:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: bash tools/bitnode-engine-harness/run-queue-fixtures.sh semantics
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: queue-semantics
+          path: queue-fixture-results/
+          retention-days: 7
+  small:
+    needs: semantics
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: bash tools/bitnode-engine-harness/run-queue-fixtures.sh small
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: queue-small
+          path: queue-fixture-results/
+          retention-days: 7
+  high:
+    needs: small
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: bash tools/bitnode-engine-harness/run-queue-fixtures.sh high
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: queue-high
+          path: queue-fixture-results/
+          retention-days: 7
