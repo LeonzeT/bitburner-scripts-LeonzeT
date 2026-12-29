@@ -14,3 +14,25 @@ Policy mock tests only for transaction structure, affordability and one-reset co
 If both actual startups clean and native evidence complete, root approved one matched actual first-credit pair (fresh again, no resume), up to120h=432000 native seconds, 150m Jest/155m shell/170m Actions max, max-parallel1 standard public free runner, counterfactual modeled casino timing same. Observer stops after actual verified BN3→BN3 SF3.1 earned native transition, actual source inventory adds credit, not five-credit sequence target; this is a read-only stop observation and does not change native transition or route. True native event time is primary; measured host processing separate; if one arm runtime error, timeout or game-censor, no matched completion-time winner. Save exact native clock/credit/reset/ledger, model assumptions, host timing and final cash/augmentation progression where recorded. No auto further seed or rollout. Existing 360h prior sequence result remains unchanged and independent.
 
 Current staging branch bitnode-frontload-home-pilot: separate policy module policies/frontload-home.js, default-off AP hook, optional observer, paired runner and summary. Shared resource repair not yet ported; no frontload workflow launched. Changes remain isolated until strict native gate.
+
+## Shared RAM repair and matched native startup terminal (verified)
+
+[Shared coordination proof52571355845](https://github.com/LeonzeT/bitburner-scripts-LeonzeT/actions/runs/52571355845) actual fresh modeled BN3 at8100s strict success with zero errors, productive income, real faction management and contractor scans; exact source commit406129cd604c815e1ecfb601cb22a570614e225b. [Durable shared repair proof](https://github.com/LeonzeT/bitburner-scripts-LeonzeT/blob/bitnode-ui-cash-shared-ram-pilot/tools/bitnode-sequence-harness/UI-SHARED-RAM-STARTUP-20261230.md). Candidate exact port of daemon, HWGW batcher/prep, handoff RAM; exact shared AP with only opt-in frontload import/schema/hook. [Startup pair52572170409](https://github.com/LeonzeT/bitburner-scripts-LeonzeT/actions/runs/52572170409) commit c83723faa50fd3d8cfb17c7f45584568bbf0444e, summary162669695927, FRONTLOAD_GATE bothVerified=true, both actual no-gift natural profiles and comparative manifest differ ONLY frontload-home-pilot. Both true native8100s, all45 valid 180s checkpoint rows, zero native/console errors, productive non-model income, actual faction outputs44 each and 281 contractor scans each. Control exact prior shared-model natural raw checkpoints/reset history/RNG/model events. Fresh model payouts actual10B per epoch, not synthetic end-state grant; assumed UI delays unchanged.
+
+| Actual first 8100s | Normal control | Frontload |
+|---|---:|---:|
+| Home RAM | 1024 GB | 2048 GB |
+| Home cores | 1 | 2 |
+| Hacking skill | 165 | 281 |
+| Wallet | 830,978,201.537 | 489,683,482.058 |
+| Native hacking cumulative income | 644,572,079.494 | 380,867,474.086 |
+| Native contracts cumulative | 125M | 275M |
+| Native darknet cumulative | 100,254,738.127 | 79,283,935.937 |
+| Modeled casino cumulative | 20B | 20B |
+| Native aug resets | 1 ordinary | 1 bootstrap no queued augs |
+| Native augmentation money spent | 5,920,855,376.594 | 0 |
+| Native contractor scans | 281 | 281 |
+| Final native RNG | 3264993032 | 1593900389 |
+| Measured processing host seconds | 45.526790110 | 68.053946635 |
+
+Actual first casino finish at148.011s both, wallet10,004,516,135.835. Control actual normal first augmentation reset7545.437s, second model payout7693.937s; no special bootstrap record. Treatment native RAM receipts, all six true consecutive actual quotes and matching wallet debits: 32→64 cost15,124,347.612; 64→128 cost47,792,938.455; 128→256 cost151,025,685.518; 256→512 cost477,241,166.237; 512→1024 cost1,508,082,085.309; 1024→2048 cost4,765,539,389.576. Sum6,964,805,612.707, first wallet residual3,039,710,523.128 before actual soft reset. Actual soft reset148.012s epoch1767225748012, no queued augs and actual installed list[] unchanged, actual home2048 retained. Second actual native modeled payout296.512s same node and new actual augmentation epoch, wallet10,004,513,938.763; core purchased1→2 at actual native quote7,500,000,000 and cash debit, retained2,504,513,938.763; persistent done record296.513s. No further bootstrap reset. Native actual return to regular AP, productive hacking/contract/darknet income and no errors. Both modeled scenario ledger amounts equal; second modeled payout occurs much earlier on frontload, but control purchased real augmentations and had higher observed cumulative hacking income at8100s. Hacking skill advantage is not yet a completion-time winner. User approved exactly one bounded matched full actual first SF3.1 credit comparison after this gate; no new seed, no production defaults.
