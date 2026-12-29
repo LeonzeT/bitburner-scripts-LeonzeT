@@ -32,10 +32,7 @@ export async function main(ns) {
     if(!start.ok)return;
     await ns.sleep(start.delayMs);
     const completed=__bbUiCash("${kind}","finish",ns.pid,start.token);
-    if(completed.restart){
-        const pid=ns.run(completed.restart,1);
-        __bbUiCash("${kind}","restart",ns.pid,pid);
-    }
+    ${kind==="casino"?`if(completed.restart){const pid=ns.run(completed.restart,1);__bbUiCash("casino","restart",ns.pid,pid);}`:""}
 }
 `;
 }
@@ -118,7 +115,7 @@ export function createUiCashModel(emit:(v:any)=>void,env=process.env){
             const before=Player.money,oldCity=Player.city;
             if(Player.city!==CityName.Aevum&&!Player.travel(CityName.Aevum))return deny(kind,pid,"native-travel-failed");
             if(Player.money<100000)throw Error("native travel consumed seed");
-            Player.location=LocationName.AevumIkerMolinaCasino;
+            Player.location=LocationName.AevumCasino;
             if(Player.currentWork)Player.finishWork(true);
             const interrupted=cleanup(pid);
             active.set(pid,{...base,delayMs:delay.casinoMs,city:Player.city});
