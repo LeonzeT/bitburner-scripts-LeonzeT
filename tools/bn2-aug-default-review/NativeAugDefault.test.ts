@@ -1,6 +1,6 @@
 // Synthetic startup/reset configuration plumbing fixture ONLY, not competitive gameplay evidence.
 // Actual compiled production autopilot and helpers; native NS flags, native getResetInfo, native
-// native augmentation installation and daemon destruction callbacks. No live save.
+// augmentation installation and daemon destruction callbacks. No live save.
 import { writeFileSync, readFileSync, readdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve, relative } from "node:path";
@@ -102,7 +102,7 @@ async function waitThreshold(expected:number,explicit:boolean,node:number,phase:
     let lines:string[]=[];
     for(let i=0;i<600;i++){
         const auto=[...workerScripts.values()].find(w=>w.name==="autopilot.js");
-        lines=auto?.scriptRef.logs??[];
+        lines=(auto?.scriptRef.logs??[]).map(String);
         if(lines.some(s=>s.includes(match))){
             expect(Player.bitNodeN).toBe(node);
             if(expectedArgs)expect(auto!.scriptRef.args).toEqual(expectedArgs);
