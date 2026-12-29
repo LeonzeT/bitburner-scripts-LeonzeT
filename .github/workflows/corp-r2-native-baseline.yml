@@ -1,0 +1,115 @@
+name: Native R2 12-hour baseline matrix
+on:
+  push:
+    branches: [bb-corporation-native-matrix-pilot]
+    paths: [.github/workflows/corp-r2-native-baseline.yml]
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - case: 3-fresh
+            goal: round2
+            horizon: 43200
+          - case: 5-fresh
+            goal: round2
+            horizon: 43200
+          - case: 9-fresh
+            goal: round2
+            horizon: 43200
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Pinned actual native stage observation
+        env:
+          CORP_CASE: ${{ matrix.case }}
+          CORP_GOAL: ${{ matrix.goal }}
+          CORP_HORIZON: ${{ matrix.horizon }}
+        run: |
+          set -euo pipefail
+          root="$PWD"
+          engine="$RUNNER_TEMP/corp-native-engine"
+          scripts="$RUNNER_TEMP/corp-native-scripts"
+          mkdir -p "$root/evidence"
+          ref=c9780c0c1faff4e438a08d261095dc8f45cc9e85
+          git worktree add --detach "$scripts" "$ref"
+          test "$(git -C "$scripts" rev-parse HEAD)" = "$ref"
+          git clone --quiet --depth 1 --branch v3.0.2 https://github.com/bitburner-official/bitburner-src.git "$engine"
+          test "$(git -C "$engine" rev-parse HEAD)" = 5b36fe243bf74d3b667a9224f3a8579e61b24f28
+          cp tools/corp-only-harness/NativeCorpStages.test.ts "$engine/test/jest/NativeCorpStages.test.ts"
+          liq=cb9c6cce989931309e2b62301eedb82e6b57d040
+          git show "$liq:tools/corp-liquidity-review/RunnerSeedBootstrap.cjs" > "$engine/test/jest/RunnerSeedBootstrap.cjs"
+          git show "$liq:tools/corp-liquidity-review/jest.runner-rng.config.cjs" > "$engine/jest.runner-rng.config.cjs"
+          cd "$engine"
+          npm ci --cache "$RUNNER_TEMP/corp-native-npm-cache" --ignore-scripts --no-audit --no-fund > "$root/evidence/npm.log" 2>&1
+          node - <<'JS'
+          const fs=require('node:fs');
+          const file='node_modules/@sinonjs/fake-timers/src/fake-timers-src.js';
+          if(JSON.parse(fs.readFileSync('node_modules/@sinonjs/fake-timers/package.json','utf8')).version!=='10.3.0')throw Error('version');
+          const source=fs.readFileSync(file,'utf8'),anchor='const originalSetTimeout = _global.setImmediate || _global.setTimeout;';
+          if(source.split(anchor).length!==2)throw Error('anchor');
+          fs.writeFileSync(file,source.replace(anchor,'const originalSetTimeout = require("node:timers").setImmediate;'));
+          JS
+          export HACK_SCRIPTS="$scripts" CORP_RESULT_DIR="$root/evidence" HACK_SEED=0 CORP_JOURNAL=1
+          timeout --kill-after=10s 20m ./node_modules/.bin/jest --config "$engine/jest.runner-rng.config.cjs" --runInBand test/jest/NativeCorpStages.test.ts 2>&1 | tee "$root/evidence/native.log"
+          python - <<'PY'
+          import json,os
+          d=json.load(open(os.path.join(os.environ['CORP_RESULT_DIR'],os.environ['CORP_CASE']+'.json')))
+          r=d['result']; equities=[x for x in r['cashEvents'] if x['source']=='private equity']
+          assert not r['errors'] and not r['consoleErrors'] and equities
+          assert r['hostSeconds']>0 and r['hostSeconds']<r['last']['seconds'], 'host clock fake or invalid'
+          expected={'3-fresh':(1038.2,390984868771.5179),'5-fresh':(913.2,285342171680.3103),'9-fresh':(1122.2,175512113793.78534)}
+          e=next(x for x in r['events'] if x['current']['round']==1)
+          assert (e['current']['seconds'],e['current']['funds'])==expected[os.environ['CORP_CASE']], 'R1 exact native acceptance baseline drift'
+          if r['terminal']=='accepted-and-handoff': assert len(equities)>=2 and any(w['name']=='corp/corp-round3.js' for w in r['workers'])
+          print('CORP_R2_BASELINE_GATE '+json.dumps({'case':r['node'],'goal':r['goal'],'terminal':r['terminal'],'equities':equities,'eventCount':len(r['events']),'sampleCount':len(d['rows']),'journalCount':len(d['logJournal']),'hostSeconds':r['hostSeconds'],'last':r['last']}))
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: corp-r2-baseline-${{ matrix.case }}
+          path: evidence/
+  summarize:
+    needs: native
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: corp-r2-baseline-*
+          path: evidence
+      - run: |
+          python - <<'PY'
+          import json,pathlib
+          summary=[]
+          for case in ['3-fresh','5-fresh','9-fresh']:
+            p=pathlib.Path('evidence/corp-r2-baseline-'+case+'/'+case+'.json')
+            if not p.is_file():summary.append({'case':case,'incomplete':True});continue
+            d=json.loads(p.read_text());r=d['result'];l=d['last']
+            divs=[{'name':q['name'],'rev':q['revenue'],'exp':q['expenses'],'rp':q['rp'],'research':q['research'],'ads':q['ads'],'cities':sum(z['office'] is not None for z in q['cities']),'warehouses':sum(z['warehouse'] is not None for z in q['cities']),'products':[{k:p[k] for k in ['name','finished','progress','design','advertising','rating','ta1','ta2']} for p in q['products']]} for q in l['divisions']]
+            products={}
+            for s in d['rows']+[l]:
+              for div in s['divisions']:
+                for p in div['products']:
+                  key=div['name']+'/'+p['name'];v=products.setdefault(key,{'firstObserved':s['seconds'],'finishedFirstObserved':None})
+                  if p['finished'] and v['finishedFirstObserved'] is None:v['finishedFirstObserved']=s['seconds']
+            summary.append({'case':case,'terminal':r['terminal'],'last':r['last'],'hostSeconds':r['hostSeconds'],'best':r['bestByRound'],'equities':[x for x in r['cashEvents'] if x['source']=='private equity'],'events':r['events'],'spend':r['spend'],'products':products,'lastDivisions':divs,'lastLogs':d['logJournal'][-5:],'errors':r['errors'],'consoleErrors':r['consoleErrors']})
+          print('CORP_R2_BASELINE_SUMMARY '+json.dumps(summary))
+          pathlib.Path('r2-baseline-summary.json').write_text(json.dumps(summary,indent=2))
+          assert len(summary)==3 and not any(x.get('incomplete') or x['errors'] or x['consoleErrors'] for x in summary)
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: r2-baseline-summary
+          path: r2-baseline-summary.json
