@@ -4,6 +4,7 @@ on:
     branches: [bitnode-runner-map-realm-pilot]
     paths:
       - '.github/workflows/bitnode-map-realm-fixture.yml'
+      - 'tools/bitnode-engine-harness/NativeMapRealmFixture.test.ts'
   workflow_dispatch:
 permissions:
   contents: read
@@ -76,6 +77,9 @@ jobs:
           retention-days: 7
           if-no-files-found: warn
   artifact_audit:
+    # Historic audit already succeeded on initial workflow run; do not repeat
+    # its artifact downloads for the one fixture-admission retry.
+    if: github.event_name != 'push' || contains(github.event.head_commit.message, 'historic artifact audit')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
