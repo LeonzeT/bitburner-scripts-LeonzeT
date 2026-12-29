@@ -1,0 +1,38 @@
+name: Corporation R1 raw audit
+on:
+  push:
+    branches: [bb-round1-valuation-normalization-pilot]
+    paths: [.github/workflows/corp-round1-native-audit.yml]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api repos/${{ github.repository }}/actions/artifacts/18183708045/zip >/tmp/control.zip
+          gh api repos/${{ github.repository }}/actions/artifacts/18181939048/zip >/tmp/candidate.zip
+          echo 'cdf26f1653ef19d0becec00711b8d1732c84e6898f06d89260a8589b1d144be4  /tmp/control.zip' | sha256sum -c
+          echo 'e631879532ce89040aa9c9d8eb8a2ef07c28ed8f0b10777a2d4e500d8a245ba2  /tmp/candidate.zip' | sha256sum -c
+          python - <<'PY'
+          import zipfile,json
+          files={}
+          for arm in ['control','candidate']:
+            z=zipfile.ZipFile('/tmp/'+arm+'.zip')
+            for case in ['3-fresh','5-fresh','5-seller','6-fresh','9-fresh','11-fresh']:
+              data=json.loads(z.read(case+'.json')); result=data['result']; files[arm,case]=data
+              print('CASE',arm,case,'best',result['best'],'terminal',result['terminal'],'handoff',result['handoffAt'])
+              def row(x):
+                a=[d for d in x.get('agri',[]) if d]
+                return {'t':x['seconds'],'phase':x['phase'],'offer':x['offer'],'funds':x['funds'],'rev':x['revenue'],'exp':x['expenses'],'rp':x.get('rp'),'peak':max((d['used']/d['size'] for d in a),default=0),'avg':sum(d['used']/d['size'] for d in a)/len(a) if a else 0,'prod':sum(d['foodProd']+d['plantsProd'] for d in a),'sell':sum(d['foodSell']+d['plantsSell'] for d in a),'inputs':[sum(d[k] for d in a) for k in ['water','chem']],'stock':[sum(d[k] for d in a) for k in ['food','plants']],'boostBuys':sum(b['buy'] for d in a for b in d['boost'].values()),'boostSale':sum(b['sale'] for d in a for b in d['boost'].values()),'trimOrders':sum(str(b['order']).startswith('MAX*(INV-') for d in a for b in d['boost'].values())}
+              if case in ['3-fresh','5-fresh','5-seller','9-fresh']:
+                for x in data['rows']+[result['last']]: print('ROW',arm,case,json.dumps(row(x)))
+                for w in result['logs']:
+                  for line in w['logs']: print('TRACK',arm,case,w['name'],line)
+              if result['accepted']:
+                print('ACCEPT',arm,case,json.dumps(result['accepted']['prior']),json.dumps(row(result['accepted']['observed'])))
+          PY
