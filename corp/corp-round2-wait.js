@@ -3243,7 +3243,7 @@ export async function main(ns) {
                 }
                 c.makeProduct(C.DIV_TOBACCO, C.HQ_CITY, name, invest / 2, invest / 2);
                 lastTobaccoProductError = '';
-                log(ns, `INFO: Started product ${name} with ${formatMoney(invest)} investment [route ${useBn3HighBudgetRound2() ? 'high' : (useBn3LeanTobRound2() ? 'lean' : 'classic')}].`, true, 'info');
+                log(ns, `INFO: Started product ${name} with ${formatMoney(invest)} investment [route ${useBn3HighBudgetRound2() ? 'high' : (useBn3LeanTobRound2() ? 'lean' : 'classic')}${relaxedFreeSlotQuality ? ', creator minimum free-slot' : ''}].`, true, 'info');
             }
             catch (e) {
                 const msg = e?.message ?? String(e);
