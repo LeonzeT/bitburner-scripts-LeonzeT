@@ -1,0 +1,178 @@
+name: Native BN2 NF-inclusive install timing 12 versus 16
+on:
+  push:
+    branches: [bitnode-runner-aug-timing-pilot]
+    paths: ['.github/workflows/bitnode-native-aug-timing.yml']
+permissions:
+  contents: read
+  actions: read
+env:
+  HACK_SEED_PREIMPORT: '1'
+  HACK_HOST_YIELD_IMMEDIATE: '1'
+  HACK_WORKER_MAP_REALM: '1'
+  HACK_STOP_ON_NATIVE_ERROR: '1'
+  HACK_COMPLETION_TIMING: '1'
+  HACK_COMPLETION_HORIZON_SECONDS: '172800'
+  HACK_TIMER_SINGLE_SCAN: '1'
+  HACK_TIMER_INDEXED_QUEUE: '1'
+  HACK_AUG_TIMING_EXPERIMENT: '1'
+jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Immutable strategy and tested indexed runner source
+        run: |
+          git diff --exit-code e781e95df6b6a15eca359a29f25a6c5183fe6549 HEAD -- . ':!tools/bitnode-engine-harness/BitNodeProgressionPilot.test.ts' ':!tools/bitnode-engine-harness/run-ci.sh' ':!tools/bitnode-engine-harness/summarize-native-aug-timing.py' ':!tools/bitnode-engine-harness/CI-NATIVE-AUG-TIMING-20261229.md' ':!.github/workflows/bitnode-native-aug-timing.yml'
+          git diff e781e95df6b6a15eca359a29f25a6c5183fe6549 HEAD -- tools/bitnode-engine-harness/BitNodeProgressionPilot.test.ts tools/bitnode-engine-harness/run-ci.sh
+          bash -n tools/bitnode-engine-harness/run-ci.sh tools/bitnode-engine-harness/run-bitnode.sh
+          python3 -m py_compile tools/bitnode-engine-harness/summarize-native-aug-timing.py
+          grep -F "['install-at-aug-plus-nf-count', 12]" autopilot.js
+          grep -F "['install-at-aug-count', 8]" autopilot.js
+          grep -F 'installCountdownResets / augsNeededInclNf' autopilot.js
+      - name: Actual shared install threshold policy unit checks
+        run: |
+          node --input-type=module <<'JS'
+          import assert from "node:assert/strict";
+          import {installThresholds,readyToInstall} from "./Infil/install-eta-policy.js";
+          const t=(n,age=3*3600000,gang=true)=>installThresholds({"install-at-aug-plus-nf-count":n},{node:2,firstBN9:false,ageMs:age,sf11Level:0,playerInGang:gang});
+          const a=t(12),b=t(16);
+          assert.equal(a.unique,b.unique);assert.equal(a.unique,7);assert.equal(a.total,11);assert.equal(b.total,15);
+          assert.deepEqual({...a,total:b.total},b);
+          const pending={affordable_count_ex_nf:6,affordable_count_nf:5,affordable_augs:[]};
+          assert.equal(readyToInstall(pending,a),true);assert.equal(readyToInstall(pending,b),false);
+          const ordinary={affordable_count_ex_nf:7,affordable_count_nf:0,affordable_augs:[]};
+          assert(readyToInstall(ordinary,a)&&readyToInstall(ordinary,b));
+          const red={affordable_count_ex_nf:1,affordable_augs:["The Red Pill"]};
+          assert(readyToInstall(red,a)&&readyToInstall(red,b));
+          const quick={affordable_count_ex_nf:2,affordable_count_nf:4,affordable_augs:[]};
+          assert(readyToInstall(quick,t(12,1000))&&readyToInstall(quick,t(16,1000)));
+          console.log("AUG_TIMING_POLICY_GATE",JSON.stringify({normal12:a,normal16:b,quick12:t(12,1000),quick16:t(16,1000),exampleExtension12:300000*(1-2/a.total),exampleExtension16:300000*(1-2/b.total)}));
+          JS
+      - uses: actions/download-artifact@v4
+        with:
+          name: index-full-bn2-candidate
+          run-id: 52506280889
+          github-token: ${{ github.token }}
+          path: historical0
+      - name: Reverify reusable exact indexed threshold12 seed0 winner
+        run: |
+          grep -F 'INDEX_FULL_GATE exact actual native full BN2 victory, all prior checkpoints/resets/transition/RNG' historical0/index-full-comparison.log
+          python3 tools/bitnode-engine-harness/summarize-queue-completion.py arm historical0
+          python3 - <<'PY'
+          import json,hashlib,pathlib
+          p=pathlib.Path('historical0')
+          r=json.loads((p/'workload.json').read_text())
+          samples=[json.loads(l) for l in (p/'samples.jsonl').read_text().splitlines() if l.strip()]
+          def sha(x):return hashlib.sha256(json.dumps(x,sort_keys=True,separators=(',',':'),ensure_ascii=False).encode()).hexdigest()
+          assert len(samples)==453 and sha(samples)=='f490a1d2249b287457fbe31a29b0ffcbdaeb8c568c187e02d8f49c3465984170'
+          assert len(r['resetHistory'])==15 and sha(r['resetHistory'])=='29ac54fb8b1af732687d98bcb17bbc325df8193925754fb69904c089e2ef207a'
+          assert r['seed']==2761249103 and r['nodeTransition']['verified'] and r['nodeTransition']['seconds']==81531.2
+          m=dict(l.split('=',1) for l in (p/'manifest.txt').read_text().splitlines() if '=' in l)
+          assert m['revision']=='e781e95df6b6a15eca359a29f25a6c5183fe6549' and m['seed']=='0' and m['policy']=='on'
+          assert m['timer_single_scan']==m['timer_indexed_queue']=='1' and 'install-at-aug-plus-nf-count' not in json.loads(m['strategy_config'])
+          print('AUG_TIMING_REUSE_GATE artifact18139272287 exact native seed0 indexed threshold12 source default and victory')
+          PY
+      - name: Actual native parsed config startup probes at both thresholds
+        run: |
+          set -euo pipefail
+          mkdir -p aug-timing-preflight
+          base="$RUNNER_TEMP"
+          for t in 12 16; do
+            tmp="$base/probe-$t"; mkdir -p "$tmp"
+            set +e
+            RUNNER_TEMP="$tmp" HACK_INSTALL_TOTAL_THRESHOLD="$t" timeout --kill-after=15s 6m bash tools/bitnode-engine-harness/run-ci.sh completion-check 0 on
+            rc=$?
+            set -e
+            mkdir -p aug-timing-preflight/t"$t"
+            if [[ -d ci-benchmark-results ]]; then mv ci-benchmark-results/* aug-timing-preflight/t"$t"/; rmdir ci-benchmark-results; fi
+            test "$rc" -eq 0
+          done
+          python3 - <<'PY'
+          import json,pathlib
+          for t in (12,16):
+              p=pathlib.Path(f'aug-timing-preflight/t{t}')
+              events=[json.loads(l) for l in (p/'aug-timing-events.jsonl').read_text().splitlines() if l.strip()]
+              parsed=[x for x in events if x['kind']=='parsed-config']
+              assert parsed and all(x['parsedTotal']==t and x['parsedUnique']==8 for x in parsed),(t,parsed)
+              r=json.loads((p/'workload.json').read_text())
+              assert r['cycleCount']==3000 and r['cleanupClock']['valid'] and not any(r[k] for k in ('errors','consoleErrors','nativeErrors'))
+              print('AUG_TIMING_PARSED_GATE '+json.dumps({'threshold':t,'actualParsed':parsed,'nativeSeconds':600}))
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: aug-timing-preflight
+          path: aug-timing-preflight/
+          retention-days: 7
+  arms:
+    needs: preflight
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        include:
+          - seed: 0
+            threshold: 16
+          - seed: 126
+            threshold: 12
+          - seed: 126
+            threshold: 16
+    runs-on: ubuntu-latest
+    timeout-minutes: 170
+    name: aug-timing-s${{ matrix.seed }}-t${{ matrix.threshold }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Actual fresh native BN2 victory attempt
+        env:
+          SEED: ${{ matrix.seed }}
+          HACK_INSTALL_TOTAL_THRESHOLD: ${{ matrix.threshold }}
+        run: bash tools/bitnode-engine-harness/run-ci.sh completion-comparison "$SEED" on
+      - name: Actual native victory or classified censor
+        if: always()
+        run: python3 tools/bitnode-engine-harness/summarize-queue-completion.py arm ci-benchmark-results
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: aug-timing-s${{ matrix.seed }}-t${{ matrix.threshold }}
+          path: ci-benchmark-results/
+          retention-days: 7
+  summary:
+    needs: [preflight,arms]
+    if: always() && needs.preflight.result == 'success' && !cancelled()
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: aug-timing-s*
+          path: arms
+      - uses: actions/download-artifact@v4
+        with:
+          name: index-full-bn2-candidate
+          run-id: 52506280889
+          github-token: ${{ github.token }}
+          path: arms/aug-timing-s0-t12
+      - uses: actions/download-artifact@v4
+        with:
+          name: native-seed-126-on
+          run-id: 52435113414
+          github-token: ${{ github.token }}
+          path: arms/historical126
+      - run: python3 tools/bitnode-engine-harness/summarize-native-aug-timing.py arms aug-timing-summary
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: aug-timing-summary
+          path: aug-timing-summary/
+          retention-days: 7
