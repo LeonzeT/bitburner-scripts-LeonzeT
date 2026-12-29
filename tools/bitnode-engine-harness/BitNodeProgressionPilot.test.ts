@@ -372,21 +372,20 @@ test("BitNode progression pilot: native autopilot, worker scheduling, and game e
             augTimingLast.set(pid,last);
             let seen=augTimingSeen.get(pid);
             if(!seen){seen=new Set<string>();augTimingSeen.set(pid,seen);}
+            const combined=logs.map(String).join("\n");
+            const parsedTotal=combined.match(/--install-at-aug-plus-nf-count\s*=\s*(\d+)/),parsedUnique=combined.match(/--install-at-aug-count\s*=\s*(\d+)/),parsedCountdown=combined.match(/--install-countdown\s*=\s*(\d+)/);
+            if(parsedTotal&&parsedUnique&&!seen.has("parsed-config")){seen.add("parsed-config");timingJournal({kind:"parsed-config",pid,ageMs:Date.now()-Player.lastAugReset,parsedTotal:Number(parsedTotal[1]),parsedUnique:Number(parsedUnique[1]),parsedCountdown:parsedCountdown?Number(parsedCountdown[1]):null,message:combined.split("\n").filter(x=>/--install-at-aug|--install-countdown|--reduced-aug-requirement|--early-aug-budget/.test(x)).join("\n").slice(0,1800)});}
             for(const entry of logs){
                 const raw=String(entry);
-                const config=raw.match(/--install-at-aug-plus-nf-count\s*=\s*(\d+)/);
                 const waiting=raw.match(/Waiting for (\d+) new augs \(or (\d+) including NeuroFlux levels\)/);
                 const summary=raw.match(/(\d+) of (\d+) remaining augmentations(?:\s*\+\s*(\d+) levels of NeuroFlux)?/);
-                const kind=config?"parsed-config":/Invoking ascend\.js/.test(raw)?"invoke":/Resetting the timer before we install augmentations/.test(raw)?"extension":/quick reset immediately/.test(raw)?"quick":/enough reputation with Daedalus to unlock donations/.test(raw)?"favor":/Reserving .* to install/.test(raw)?"reserving":waiting?"waiting":null;
+                const kind=/Invoking ascend\.js/.test(raw)?"invoke":/Resetting the timer before we install augmentations/.test(raw)?"extension":/quick reset immediately/.test(raw)?"quick":/enough reputation with Daedalus to unlock donations/.test(raw)?"favor":/Reserving .* to install/.test(raw)?"reserving":waiting?"waiting":null;
                 if(!kind||seen.has(raw))continue;
                 seen.add(raw);
                 timingJournal({kind,pid,ageMs:Date.now()-Player.lastAugReset,
-                    parsedTotal:config?Number(config[1]):null,
-                    parsedUnique:config?Number(raw.match(/--install-at-aug-count\s*=\s*(\d+)/)?.[1]??-1):null,
-                    parsedCountdown:config?Number(raw.match(/--install-countdown\s*=\s*(\d+)/)?.[1]??-1):null,
                     waitingUnique:waiting?Number(waiting[1]):null,waitingTotal:waiting?Number(waiting[2]):null,
                     ordinary:summary?Number(summary[1]):null,pendingNF:summary?Number(summary[3]??0):null,
-                    message:config?raw.split("\n").filter(x=>/--install-at-aug|--install-countdown|--reduced-aug-requirement|--early-aug-budget/.test(x)).join("\n"):raw.slice(0,1800)});
+                    message:raw.slice(0,1800)});
             }
         }
         // Existing actual persistent invocation log can survive augmentation
