@@ -178,7 +178,7 @@ function snapshot(div:any,city:string){
 }
 function noErrors(){expect(ErrorState.Errors.map(x=>({script:x.scriptName,message:x.message}))).toEqual([])}
 test("native phase 3 buildout hands off through setup to phase 4 wait, without resetting corporation",async()=>{
- let timer:any; const oldConsole=console.error,consoleErrors:string[]=[];
+ let timer:any; const originalSet=workerScripts.set; const oldConsole=console.error,consoleErrors:string[]=[];
  console.error=(...args:any[])=>{consoleErrors.push(args.map(String).join(" "));oldConsole(...args)};
  try{
   const {corp,div}=await init();
@@ -187,8 +187,10 @@ test("native phase 3 buildout hands off through setup to phase 4 wait, without r
   for(const city of CITIES){const w=div.warehouses[city as any]!;for(const n of BOOST)w.materials[n as any].stored=0;div.updateWarehouseSizeUsed(w)}
   root().writeToTextFile(ROOT_PHASE,"3");corp.updateTotalAssets();corp.updateTotalAssets();
   const start=Date.now(),seen=new Set<string>(),records:any[]=[];
+  const observe=(w:any)=>{const n=w.name;if(!seen.has(n)){seen.add(n);records.push({n,at:(Date.now()-start)/1000,pid:w.pid,args:w.scriptRef.args})}};
+  workerScripts.set=function(pid,w){observe(w);return originalSet.call(this,pid,w)};
   timer=setInterval(()=>{Engine.updateGame(1);Player.lastUpdate=Date.now();if(GameCycleEvents.hasSubscribers())GameCycleEvents.emit();
-    for(const w of workerScripts.values()){const n=w.name;if(!seen.has(n)){seen.add(n);records.push({n,at:(Date.now()-start)/1000,pid:w.pid,args:w.args})}}
+    for(const w of workerScripts.values())observe(w);
   },200);
   launch("corp/corp-round2-buildout.js",["--no-tail"]);
   let waitAt:number|null=null;
@@ -205,5 +207,5 @@ test("native phase 3 buildout hands off through setup to phase 4 wait, without r
   expect(Player.corporation).toBe(corp);expect(corp.fundingRound).toBeGreaterThanOrEqual(1);
   expect(corp.divisions.size).toBeGreaterThanOrEqual(3);
   noErrors();expect(consoleErrors).toEqual([]);
- }finally{console.error=oldConsole;if(timer)clearInterval(timer);killAll();jest.useRealTimers()}
+ }finally{workerScripts.set=originalSet;console.error=oldConsole;if(timer)clearInterval(timer);killAll();jest.useRealTimers()}
 },120000);
