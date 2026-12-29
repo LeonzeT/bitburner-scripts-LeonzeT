@@ -30,6 +30,7 @@ const argsSchema = [ // The set of all command line arguments
     ['idle-crime-pilot', false], // opt-in player activity fallback when faction worker cannot fit early on
     ['benchmark-skip-go', false], // isolate other native subsystems while Go benchmark is not calibrated
     ['headless-pilot', false], // omit UI-only HUD and dashboard for native-engine benchmarks
+    ['r3-decision-window', false], // isolated optional private R3 decision window
     ['corp-growth-pilot', false], // experimental integrated strategy, default off
     ['corp-q-focused', false], // optional first-income tradeoff
     ['corp-low-valuation-pilot', false], // optional cash-aware low-valuation adaptation
