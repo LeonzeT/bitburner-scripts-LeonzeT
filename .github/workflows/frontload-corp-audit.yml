@@ -1,0 +1,55 @@
+name: Read-only frontload BN3 corporation evidence audit
+on:
+  push:
+    branches: [bitnode-frontload-corp-readonly-audit]
+    paths: ['.github/workflows/frontload-corp-audit.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: frontload-control
+          run-id: 52574465392
+          github-token: ${{ github.token }}
+          path: control
+      - uses: actions/download-artifact@v4
+        with:
+          name: frontload-frontload
+          run-id: 52574465392
+          github-token: ${{ github.token }}
+          path: frontload
+      - run: |
+          python3 - <<'PY'
+          import json,pathlib,hashlib
+          for lane,n in [('control',854),('frontload',800)]:
+              p=pathlib.Path(lane);r=json.loads((p/'workload.json').read_text())
+              m=dict(l.split('=',1) for l in (p/'manifest.txt').read_text().splitlines() if '=' in l)
+              assert m['revision']=='e0af79e88678133156dc7bbc2f2f11762d7bbd96' and m['seed']=='0' and m['exit_code']=='0'
+              config=json.loads(m['strategy_config']);assert config['corp-mode']=='auto'
+              raw=[json.loads(l) for l in (p/'samples.jsonl').read_text().splitlines() if l.strip()]
+              ok=lambda x:x.get('sequence') and not x.get('postTransition') and not x.get('postError') and abs(x['seconds']-x['cycles']/5)<1e-6
+              rows=[x for x in raw if ok(x)];assert len(rows)==n and len(r['sequenceTransitions'])==1 and r['sequenceTransitions'][0]['verified'] and not any(r[k] for k in ('errors','nativeErrors','consoleErrors'))
+              log=(p/'runner.log').read_text(errors='replace')
+              sampled=[json.loads(l.split('HACK_SAMPLE ',1)[1]) for l in log.splitlines() if 'HACK_SAMPLE ' in l]
+              assert rows==[v for v in sampled if ok(v)]
+              def small(x):
+                  if x is None:return None
+                  return {'seconds':x['seconds'],'cash':x.get('cash'),'homeRam':x.get('homeRam'),'homeUsed':x.get('homeUsed'),'hack':x.get('hack'),'corpFlag':x.get('corporation'),'corp':x['sequence'].get('corporation'),'corpIncome':x['nodeIncome'].get('corporation'),'workers':[v for v in x['running'] if 'corp' in v['name'].lower()],'stock':x['stock']}
+              corpus=[x for x in rows if x.get('corporation') or x['sequence'].get('corporation')]
+              states=[];prior=None
+              for x in rows:
+                c=x['sequence'].get('corporation') or {};state=(bool(c),c.get('fundingRound'),c.get('public'),c.get('divisions'))
+                if state!=prior:states.append(small(x));prior=state
+              first=lambda f:next((x for x in rows if f(x)),None)
+              workers={}
+              for x in rows:
+                for v in x['running']:
+                  if 'corp' in v['name'].lower():workers.setdefault(v['name'],[x['seconds'],x['seconds']])[1]=x['seconds']
+              print('FRONTLOAD_CORP_AUDIT '+json.dumps({'lane':lane,'validRows':len(rows),'rawSha':hashlib.sha256(json.dumps(rows,sort_keys=True,separators=(',',':'),ensure_ascii=False).encode()).hexdigest(),'firstCorp':small(corpus[0] if corpus else None),'priorNoCorp':small(next((v for v in reversed(rows) if v['seconds']<corpus[0]['seconds']),None) if corpus else None),'corpRows':len(corpus),'firstPublic':small(first(lambda x:(x['sequence'].get('corporation') or {}).get('public'))),'firstIncome':small(first(lambda x:x['nodeIncome']['corporation']>0)),'last':small(rows[-1]),'observedStateChanges':states,'workerWindows':workers,'corpIncomeLast':rows[-1]['nodeIncome']['corporation'],'finalCredit':r['sequenceTransitions'][0]['seconds'],'first1024':small(first(lambda x:x['homeRam']>=1024)),'first2048':small(first(lambda x:x['homeRam']>=2048)),'terminalResultKeys':list(r.keys())}))
+          print('FRONTLOAD_CORP_AUDIT_GATE exact public raw samples only, no game run')
+          PY
