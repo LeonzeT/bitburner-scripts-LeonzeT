@@ -64,7 +64,7 @@ async function installWorkerClock(){
 
 const KEY="install-at-aug-plus-nf-count";
 const CONFIG="autopilot.js.config.txt" as TextFilePath;
-const retained={"corp-mode":"off","disable-casino-crimes":true,"disable-auto-destroy-bn":true,"install-at-aug-count":9,"reduced-aug-requirement-per-hour":0.25};
+const retained={"corp-mode":"off","disable-casino":true,"disable-casino-crimes":true,"disable-auto-destroy-bn":true,"install-at-aug-count":9,"reduced-aug-requirement-per-hour":0.25};
 const noLoadDirs=new Set([".git","node_modules","tests","docs","analysis","deploy","tools","Temp",".github"]);
 function installRepo() {
     const root=process.env.HACK_SCRIPTS!;
