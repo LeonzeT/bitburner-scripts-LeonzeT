@@ -31,6 +31,11 @@ fs.writeFileSync(file,source.replace(anchor,'const originalSetTimeout = require(
 console.log('HOST_YIELD_PATCH applied to disposable Sinon 10.3.0; virtual game timer logic unchanged');
 JS
 fi
+# Optional additional timer optimization; disabled unless explicitly selected.
+if [[ "${HACK_TIMER_SINGLE_SCAN:-0}" == 1 || "${HACK_TIMER_SCAN_COUNTERS:-0}" == 1 ]]; then
+  [[ "${HACK_HOST_YIELD_IMMEDIATE:-0}" == 1 ]]
+  node "$here/patch-timer-single-scan.cjs"
+fi
 cp "$here/BitNodeProgressionPilot.test.ts" test/jest/
 # Use a dedicated test configuration only for the isolated pre-import experiment.
 jest_args=(--runInBand)
