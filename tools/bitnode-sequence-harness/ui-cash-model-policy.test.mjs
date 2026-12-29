@@ -1,0 +1,18 @@
+import assert from 'node:assert/strict';
+import {casinoDecision,remainingCasino,validatedDelays,epochKey} from './ui-cash-model-policy.js';
+const base={node:3,city:"Sector-12",cash:300000,stockValue:0,elapsedMs:0,casino:0};
+const d=(over={})=>casinoDecision({...base,...over}).reason;
+assert.equal(d(),"eligible");assert.equal(d({cash:299999}),"seed");
+assert.equal(d({city:"Aevum",cash:100000}),"eligible");assert.equal(d({city:"Aevum",cash:99999}),"seed");
+assert.equal(d({casino:1e10,cash:0}),"casino-cap");assert.equal(d({cash:1e12}),"wealth");
+assert.equal(d({cash:5e9,elapsedMs:59999}),"wealth-observation-window");
+assert.equal(d({cash:5e9,elapsedMs:60000}),"income");
+assert.equal(d({cash:4.999e9,elapsedMs:60000}),"eligible");
+assert.equal(d({cash:5e9,elapsedMs:60000,starter:1e6}),"eligible");
+assert.equal(d({node:8,cash:5e9,elapsedMs:60000}),"eligible");
+assert.equal(remainingCasino(2.5e9),7.5e9);assert.equal(remainingCasino(1e10),0);assert.equal(remainingCasino(1.1e10),0);
+assert.notEqual(epochKey(1,2),epochKey(1,3));assert.notEqual(epochKey(1,2),epochKey(2,2));
+assert.equal(validatedDelays({}).casinoMs,120000);assert.equal(validatedDelays({HACK_MODEL_CASINO_SECONDS:"300"}).casinoMs,300000);
+assert.throws(()=>validatedDelays({HACK_MODEL_CASINO_SECONDS:"0"}));assert.throws(()=>validatedDelays({HACK_MODEL_CASINO_SECONDS:"NaN"}));
+assert.equal(validatedDelays({HACK_MODEL_INFIL_SUCCESS:"0"}).success,false);
+console.log("MODELED_UI_POLICY_GATE 20 eligibility, epoch, remaining payout and timing assertions");
