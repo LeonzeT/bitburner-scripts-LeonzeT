@@ -25,3 +25,15 @@ Guarded pinned source mutation anchors tested against actual v10.3.0 source in J
 - Native clock changes during jobs/callbacks; invalidate index at actual source mutation not inferred time. Overflow/nonfinite fallback. Reset with stale handle revival and coalesced jump ties. Pure table identity replacement handled; unsupported external in-place raw table mutation remains a documented risk.
 - Excessive index memory, stale nodes/clock retention (WeakMap per-clock, removes on clear and noninterval call, forget on reset), pathological frequent setSystemTime/jump rebuilds; measure not assume.
 - Error/censor classification unchanged; shadow oracle disagreement immediately terminates candidate, no production merge.
+
+## Bounded actual dependency semantics result
+
+Initial [52490777712](https://github.com/LeonzeT/bitburner-scripts-LeonzeT/actions/runs/52490777712) failed before timer execution, npm full engine dependency install exit152; artifact npm.log later verified ECONNRESET, a network setup failure. Narrow retry [52491033389](https://github.com/LeonzeT/bitburner-scripts-LeonzeT/actions/runs/52491033389), job162388940035 completed success. Standalone fixture does not need entire engine tree: exact resolved/integrity-locked minimal closure extracted from pinned native engine lockfile (fake-timers10.3.0, commons3.0.0, type-detect4.0.8), npm ci passed. Prior four pinned semantic cases exact. Three mutation-heavy differential cases compare current single-scan baseline against indexed with **every actual queried timer object checked against original scan**, and indexed without shadow. Full event arrays/clock/RNG/remaining pending states exact.
+
+| Seed | Exact event rows | Exact shadow-checked range queries | AVL query node visits | Rebuilds / entries | Inserts / removes |
+|---|---:|---:|---:|---:|---:|
+| 0 | 1580 | 1742 | 13417 | 15 / 6807 | 270 / 1522 |
+| 42 | 1578 | 1741 | 13038 | 15 / 6690 | 272 / 1524 |
+| 126 | 1594 | 1755 | 13312 | 15 / 6492 | 272 / 1524 |
+
+No fallbacks or oracle disagreements in these finite API mutation workloads. All plain vs shadow state/operation counters match (except additional shadow checks). The test preserves exact UTC clock, deterministic fixture RNG, event order, callback exception behavior, overdue/eligible timer retention and final pending=0. This is method/semantics evidence, **not native BitBurner fidelity or speedup**. No 12k native test or full progression run triggered; await root coordination for staged real compiled worker fixtures.
