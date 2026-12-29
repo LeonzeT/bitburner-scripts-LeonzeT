@@ -185,7 +185,7 @@ test("actual Round1 native recovery from a full synthetic boost warehouse and ne
         const initial=Object.fromEntries(CITIES.map(c=>[c,snapshot(div,c)]));
         expect(Object.values(initial).every((x:any)=>x.used/x.size>.99999&&x.water===0&&x.chem===0)).toBe(true);
         const observations:any[]=[],orders:any[]=[],sales:any[]=[],inputs:any[]=[],products:any[]=[],conflicts:any[]=[],stops:any[]=[];
-        let previous=initial;
+        let previous={...initial};
         const start=Date.now();
         // Native engine game updates at its real 200 ms cycle, no financial
         // injection or warehouse manipulation after this point.
@@ -206,13 +206,15 @@ test("actual Round1 native recovery from a full synthetic boost warehouse and ne
             }
         },200);
         const run=launch("corp/corp-round1.js",["--round1-only"]);
+        let firstRecoveryStopAt:number|null=null;
         for(let i=0;i<600;i++){
             await jest.advanceTimersByTimeAsync(1000);
             if(i%20===19)observations.push({at:(Date.now()-start)/1000,funds:corp.funds,cities:CITIES.map(c=>({city:c,...snapshot(div,c)}))});
             if(!workerScripts.has(run.pid))break;
             if(ErrorState.Errors.length)break;
             const recovered=sales.some(s=>inputs.some(q=>q.city===s.city&&q.at>s.at)&&products.some(p=>p.city===s.city&&p.at>s.at&&(p.foodSell>0||p.plantsSell>0)));
-            if(recovered&&stops.length>0&&i>=60)break;
+            if(recovered&&stops.length>0&&i>=60&&firstRecoveryStopAt===null)firstRecoveryStopAt=i;
+            if(firstRecoveryStopAt!==null&&i>=firstRecoveryStopAt+20)break;
         }
         const target=sales.find(s=>inputs.some(q=>q.city===s.city&&q.at>s.at)&&products.some(p=>p.city===s.city&&p.at>s.at&&(p.foodSell>0||p.plantsSell>0)));
         const final=Object.fromEntries(CITIES.map(c=>[c,snapshot(div,c)]));
@@ -221,6 +223,11 @@ test("actual Round1 native recovery from a full synthetic boost warehouse and ne
         expect(orders.some(x=>String(x.order).includes("MAX*(INV-")&&x.buy===0)).toBe(true);
         expect(sales.some(x=>x.actual>0&&x.usedAfter<x.usedBefore)).toBe(true);
         expect(target).toBeDefined();expect(conflicts).toEqual([]);expect(stops.length).toBeGreaterThan(0);
+        expect(firstRecoveryStopAt).not.toBeNull();
+        expect((Date.now()-start)/1000).toBeGreaterThanOrEqual(firstRecoveryStopAt!+20);
+        // Observe two further native SALE cycles after the first stop. Every
+        // actual boost sale must have a live bounded formula and retain its floor.
+        for(const x of sales){const match=String(x.order).match(/INV-([^)]*)\\)/);expect(match).not.toBeNull();expect(x.after).toBeGreaterThanOrEqual(Number(match![1])-1e-6);}
         expect(corp.fundingRound).toBe(0);expect(corp.funds).toBeLessThan(0);
         noErrors();expect(consoleErrors).toEqual([]);
     }finally{console.error=oldConsole;if(timer)clearInterval(timer);killAll();jest.useRealTimers()}
