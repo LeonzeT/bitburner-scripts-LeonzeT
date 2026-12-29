@@ -1,0 +1,136 @@
+name: Indexed fair continuous five-credit sequence seed0 pair 360h
+on:
+  push:
+    branches: [bitnode-sequence-indexed-tier1-pilot]
+    paths: ['.github/workflows/bitnode-sequence-indexed-tier1.yml']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: bitnode-sequence-indexed-tier1
+  cancel-in-progress: false
+jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Immutable native runner and gameplay provenance
+        run: |
+          git diff --exit-code 9feb228e34148b5eeac5f35c270da3fd4639cedb HEAD -- . ':!tools/bitnode-sequence-harness/run-sequence-indexed-tier1.sh' ':!tools/bitnode-sequence-harness/summarize-sequence-indexed-tier1.py' ':!tools/bitnode-sequence-harness/INDEXED-SEQUENCE-TIER1-20261229.md' ':!.github/workflows/bitnode-sequence-indexed-tier1.yml'
+          test "$(git hash-object tools/bitnode-sequence-harness/patch-timer-single-scan.cjs)" = 0db5f6118553c5d42b7c1917024b2f57905971ae
+          test "$(git hash-object tools/bitnode-sequence-harness/runner-timer-index-source.js)" = 2c5f4c40c873e901b98406b1c8cc50456a1106c2
+          test "$(git hash-object tools/bitnode-sequence-harness/patch-timer-indexed-queue.cjs)" = 1e2e04b9f8de24430e950d26e0b9483b6eac988e
+          bash -n tools/bitnode-sequence-harness/run-sequence-indexed-tier1.sh tools/bitnode-sequence-harness/run-sequence-native.sh
+          node tests/bitnode-sequence-pilot.test.mjs
+          grep -Fq "['install-at-aug-plus-nf-count', 12]" autopilot.js
+          python3 -m py_compile tools/bitnode-sequence-harness/summarize-sequence-indexed-tier1.py
+      - uses: actions/download-artifact@v4
+        with:
+          name: sequence-accel-transition-fixture
+          run-id: 52449288861
+          github-token: ${{ github.token }}
+          path: proof-fixture
+      - uses: actions/download-artifact@v4
+        with:
+          name: sequence-accel-startup
+          run-id: 52449288861
+          github-token: ${{ github.token }}
+          path: proof-startup
+      - uses: actions/download-artifact@v4
+        with:
+          name: sequence-accel-parity
+          run-id: 52449288861
+          github-token: ${{ github.token }}
+          path: proof-parity
+      - name: Verify exact staged prior native gates
+        run: |
+          grep -q 'NATIVE_SEQUENCE_FIXTURE_GATE legacy' proof-fixture/native-transition.log
+          grep -q 'NATIVE_SEQUENCE_FIXTURE_GATE reordered' proof-fixture/native-transition.log
+          grep -F 'SEQUENCE_ACCEL_GATE {"mode":"gate","pairs":2,"exact":true,"fixtureOrBoundedOnly":true}' proof-startup/gate.log
+          grep -F 'SEQUENCE_ACCEL_GATE {"mode":"parity","pairs":2,"exact":true,"fixtureOrBoundedOnly":true}' proof-parity/gate.log
+      - uses: actions/download-artifact@v4
+        with:
+          name: sequence-seed-0-reordered
+          run-id: 52453115931
+          github-token: ${{ github.token }}
+          path: historical
+      - uses: actions/download-artifact@v4
+        with:
+          name: indexed-sequence-prefix
+          run-id: 52511542772
+          github-token: ${{ github.token }}
+          path: indexed-proof
+      - name: Independently recheck prior exact indexed native prefix
+        run: |
+          cand="$(dirname "$(find indexed-proof -name prefix-comparison.log -print -quit)")"
+          test -s "$cand/workload.json"
+          grep -q 'INDEX_PREFIX_GATE exact historical valid native prefix' "$cand/prefix-comparison.log"
+          python3 tools/bitnode-sequence-harness/summarize-sequence-indexed-prefix.py compare historical "$cand"
+      - name: Actual compiled native indexed transition fixture (not competitive)
+        env:
+          HACK_SEED_PREIMPORT: '1'
+          HACK_HOST_YIELD_IMMEDIATE: '1'
+          HACK_WORKER_MAP_REALM: '1'
+          HACK_TIMER_SINGLE_SCAN: '1'
+          HACK_TIMER_INDEXED_QUEUE: '1'
+        run: |
+          mkdir -p sequence-verified-fixture
+          timeout --kill-after=15s 10m bash tools/bitnode-sequence-harness/run-sequence-native.sh fixture 2>&1 | tee sequence-verified-fixture/native-transition.log
+          grep -q 'NATIVE_SEQUENCE_FIXTURE_GATE legacy' sequence-verified-fixture/native-transition.log
+          grep -q 'NATIVE_SEQUENCE_FIXTURE_GATE reordered' sequence-verified-fixture/native-transition.log
+          echo "SEQUENCE_INDEXED_TIER1_PREFLIGHT immutable native runner, prior exact prefix and fresh compiled native transition gates verified"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: sequence-indexed-tier1-preflight
+          path: sequence-verified-fixture/
+          retention-days: 7
+  pair:
+    needs: preflight
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        order: [legacy, reordered]
+    name: sequence-seed-0-${{ matrix.order }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 320
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Actual continuous native route to five earned Source-File credits or censor
+        env:
+          ORDER: ${{ matrix.order }}
+        run: bash tools/bitnode-sequence-harness/run-sequence-indexed-tier1.sh "$ORDER"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: sequence-seed-0-${{ matrix.order }}
+          path: sequence-results/
+          retention-days: 7
+  summary:
+    needs: [preflight,pair]
+    if: always() && needs.preflight.result == 'success' && !cancelled()
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: sequence-seed-0-*
+          path: sequence-arms
+      - run: python3 tools/bitnode-sequence-harness/summarize-sequence-indexed-tier1.py sequence-arms sequence-summary
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: sequence-indexed-tier1-summary
+          path: sequence-summary/
+          retention-days: 7
