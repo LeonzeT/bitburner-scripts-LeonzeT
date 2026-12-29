@@ -849,8 +849,9 @@ export function checkNsInstance(ns, fnName = "this function") {
  * - Loading a persistent defaults override from a local config file named after the script.
  * - Rendering "--help" output without all scripts having to explicitly specify it
  * @param {NS} ns The nestcript instance passed to your script's main entry point
- * @param {[string, string | number | boolean | string[]][]} argsSchema - Specification of possible command line args. **/
-export function getConfiguration(ns, argsSchema) {
+ * @param {[string, string | number | boolean | string[]][]} argsSchema - Specification of possible command line args.
+ * @param {Object<string, boolean>=} explicitNumericOptions - Optional caller-owned map of numeric option names to mark if explicitly set in config/CLI, even equal to the default. **/
+export function getConfiguration(ns, argsSchema, explicitNumericOptions = undefined) {
     checkNsInstance(ns, '"getConfig"');
     const scriptName = ns.getScriptName();
     // If the user has a local config file, override the defaults in the argsSchema
@@ -858,12 +859,14 @@ export function getConfiguration(ns, argsSchema) {
     const overrides = ns.read(confName);
     const overriddenSchema = overrides ? [...argsSchema] : argsSchema; // Clone the original args schema
     const dictArgsSchema = Object.fromEntries(argsSchema);
+    const explicitConfigKeys = explicitNumericOptions ? new Set() : null;
     if (overrides) {
         try {
             let parsedOverrides = JSON.parse(overrides, jsonReviver); // Expect a parsable dict or array of 2-element arrays like args schema
             if (Array.isArray(parsedOverrides)) parsedOverrides = Object.fromEntries(parsedOverrides);
             log(ns, `INFO: Applying ${Object.keys(parsedOverrides).length} overriding default arguments from "${confName}"...`);
             for (const key in parsedOverrides) {
+                if (explicitConfigKeys && Object.hasOwn(parsedOverrides, key)) explicitConfigKeys.add(key);
                 const override = parsedOverrides[key];
                 const matchIndex = overriddenSchema.findIndex(o => o[0] == key);
                 const match = matchIndex === -1 ? null : overriddenSchema[matchIndex];
@@ -895,6 +898,18 @@ export function getConfiguration(ns, argsSchema) {
         // rather than appropriately notifying the user that "1m" is a string, so not a valid value (resulting in Bug #237 )
         // As a result, we may wish to stop using ns.flags below and implement our own arg parsing, as painful as that may be.
         const finalOptions = ns.flags(overriddenSchema);
+        // Native ns.flags supplies every schema key, so equality to its default cannot establish absence.
+        // For explicitly requested numeric metadata only, use the same native parser with a different
+        // numeric default of identical type. A supplied value is unchanged in both parses; an absent
+        // value follows the changed default. This respects native --name=value, --name value, and --.
+        for (const key of Object.keys(explicitNumericOptions ?? {})) {
+            const defaultValue = dictArgsSchema[key];
+            if (typeof defaultValue !== "number") throw new Error(`Explicit option tracking requires numeric schema key "${key}".`);
+            explicitNumericOptions[key] = explicitConfigKeys.has(key) ||
+                !Object.is(finalOptions[key], defaultValue) ||
+                Object.is(finalOptions[key], ns.flags(overriddenSchema.map(row => row[0] === key ?
+                    [key, Object.is(defaultValue, 0) ? 1 : 0] : row))[key]);
+        }
         // Summarize the final set of settings the script is being run with
         log(ns, `INFO: Running ${scriptName} with the following settings:` +
             Object.keys(finalOptions).filter(a => a != "_").map(key => {
