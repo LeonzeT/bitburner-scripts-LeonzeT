@@ -27,5 +27,12 @@ once("                    timer.callAt += difference;\n                }\n      
      "                    timer.callAt += difference;\n                }\n            }\n            runnerRangeForget(clock);\n        };");
 once("            }\n            clock.tick(ms);\n        };",
      "            }\n            runnerRangeForget(clock);\n            clock.tick(ms);\n        };");
+// Independent diagnostic counters match the baseline single-scan instrumentation
+// without counting the shadow oracle as a real range query.
+if(process.env.HACK_TIMER_INDEX_NATIVE_COUNTERS==="1"){
+    once("    function callTimer(clock, timer) {\n", "    function callTimer(clock, timer) {\n        if(clock.__runnerQueueStats)clock.__runnerQueueStats.fired++;\n");
+    once("        runnerRangeUpdate(clock,timer.id,timer);\n\n        if (addTimerReturnsObject)", "        runnerRangeUpdate(clock,timer.id,timer);\n        if(clock.__runnerQueueStats){clock.__runnerQueueStats.adds++;if(timer.delay===25)clock.__runnerQueueStats.delay25Adds=(clock.__runnerQueueStats.delay25Adds||0)+1;}\n\n        if (addTimerReturnsObject)");
+    once("                            originalSetTimeout(nextPromiseTick);", "                            if(clock.__runnerQueueStats)clock.__runnerQueueStats.hostYields++;\n                            originalSetTimeout(nextPromiseTick);");
+}
 fs.writeFileSync(file,source);
 console.log("HOST_TIMER_INDEX_PATCH pinned inclusive AVL query; add/refresh/interval/clear/reset/systemTime/jump hooks applied");
