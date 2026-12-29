@@ -1,7 +1,7 @@
 name: R1 low-valuation deferred warehouse preparation
 on:
   push:
-    branches: [bb-r1-low-prep-matrix]
+    branches: [bb-r1-budgeted-refill-matrix]
     paths: [.github/workflows/corp-r1-low-prep-capacity-matrix.yml]
 permissions:
   contents: read
@@ -63,7 +63,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: r1-budgeted-refill-${{ matrix.arm }}-${{ matrix.trial }}
+          name: r1-low-prep-${{ matrix.arm }}-${{ matrix.trial }}
           path: evidence/
   compare:
     needs: native
