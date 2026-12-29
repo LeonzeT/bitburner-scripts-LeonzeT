@@ -1,0 +1,163 @@
+name: Native R2 coherent multivariate strategy screen
+on:
+  push:
+    branches: [bb-corporation-native-matrix-pilot]
+    paths: [.github/workflows/corp-r2-multivariate-strategy-screen.yml]
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      max-parallel: 10
+      matrix:
+        include:
+          - {arm: production, trial: 0-3-fresh}
+          - {arm: production, trial: 0-5-fresh}
+          - {arm: production, trial: 0-9-fresh}
+          - {arm: production, trial: 0-10-fresh}
+          - {arm: product, trial: 0-3-fresh}
+          - {arm: product, trial: 0-5-fresh}
+          - {arm: product, trial: 0-9-fresh}
+          - {arm: product, trial: 0-10-fresh}
+          - {arm: balanced, trial: 0-3-fresh}
+          - {arm: balanced, trial: 0-5-fresh}
+          - {arm: balanced, trial: 0-9-fresh}
+          - {arm: balanced, trial: 0-10-fresh}
+          - {arm: control, trial: 0-10-fresh}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Pinned actual native stage observation
+        env:
+          TRIAL: ${{ matrix.trial }}
+          CORP_GOAL: round2
+          CORP_HORIZON: 43200
+          ARM: ${{ matrix.arm }}
+        run: |
+          set -euo pipefail
+          root="$PWD"
+          engine="$RUNNER_TEMP/corp-native-engine"
+          scripts="$RUNNER_TEMP/corp-native-scripts"
+          mkdir -p "$root/evidence"
+          ref=c9780c0c1faff4e438a08d261095dc8f45cc9e85
+          case "$ARM" in
+            production) ref=84e31a423a012ebf7c61778db9687f16d1866a43;;
+            product) ref=14c1da527d63f10508208472d4a10c1c12c31a6d;;
+            balanced) ref=f796227356ec5d178f1e74607ca18819676bceee;;
+            control) ;;
+            *) exit 2;;
+          esac
+          git worktree add --detach "$scripts" "$ref"
+          test "$(git -C "$scripts" rev-parse HEAD)" = "$ref"
+          git clone --quiet --depth 1 --branch v3.0.2 https://github.com/bitburner-official/bitburner-src.git "$engine"
+          test "$(git -C "$engine" rev-parse HEAD)" = 5b36fe243bf74d3b667a9224f3a8579e61b24f28
+          test "$(git hash-object tools/corp-only-harness/NativeCorpStages.test.ts)" = 7176fad49f0017d69a65cf2f151093c6206d3140
+          base=c9780c0c1faff4e438a08d261095dc8f45cc9e85
+          changed="$(git diff --name-only "$base" "$ref" | sort | tr '\n' ' ')"
+          case "$ARM" in
+            production) test "$changed" = "corp/corp-round2-wait.js ";;
+            product|balanced) test "$changed" = "corp/corp-price-worker.js corp/corp-round2-wait.js ";;
+            control) test -z "$changed";;
+          esac
+          node --check "$scripts/corp/corp-round2-wait.js"
+          node --check "$scripts/corp/corp-price-worker.js"
+          cp tools/corp-only-harness/NativeCorpStages.test.ts "$engine/test/jest/NativeCorpStages.test.ts"
+          liq=cb9c6cce989931309e2b62301eedb82e6b57d040
+          git show "$liq:tools/corp-liquidity-review/RunnerSeedBootstrap.cjs" > "$engine/test/jest/RunnerSeedBootstrap.cjs"
+          git show "$liq:tools/corp-liquidity-review/jest.runner-rng.config.cjs" > "$engine/jest.runner-rng.config.cjs"
+          cd "$engine"
+          npm ci --cache "$RUNNER_TEMP/corp-native-npm-cache" --ignore-scripts --no-audit --no-fund > "$root/evidence/npm.log" 2>&1
+          node - <<'JS'
+          const fs=require('node:fs');
+          const file='node_modules/@sinonjs/fake-timers/src/fake-timers-src.js';
+          if(JSON.parse(fs.readFileSync('node_modules/@sinonjs/fake-timers/package.json','utf8')).version!=='10.3.0')throw Error('version');
+          const source=fs.readFileSync(file,'utf8'),anchor='const originalSetTimeout = _global.setImmediate || _global.setTimeout;';
+          if(source.split(anchor).length!==2)throw Error('anchor');
+          fs.writeFileSync(file,source.replace(anchor,'const originalSetTimeout = require("node:timers").setImmediate;'));
+          JS
+          export HACK_SCRIPTS="$scripts" CORP_RESULT_DIR="$root/evidence" CORP_JOURNAL=1
+          export HACK_SEED=${TRIAL%%-*} CORP_CASE=${TRIAL#*-}
+          timeout --kill-after=10s 20m ./node_modules/.bin/jest --config "$engine/jest.runner-rng.config.cjs" --runInBand test/jest/NativeCorpStages.test.ts 2>&1 | tee "$root/evidence/native.log"
+          python - <<'PY'
+          import json,os
+          d=json.load(open(os.path.join(os.environ['CORP_RESULT_DIR'],os.environ['CORP_CASE']+'.json')))
+          r=d['result']; equities=[x for x in r['cashEvents'] if x['source']=='private equity']
+          assert not r['errors'] and not r['consoleErrors']
+          assert r['hostSeconds']>0 and r['hostSeconds']<r['last']['seconds'], 'host clock fake or invalid'
+          expected={'3-fresh':(1038.2,390984868771.5179),'5-fresh':(913.2,285342171680.3103),'9-fresh':(1122.2,175512113793.78534)}
+          if os.environ['HACK_SEED']=='0' and os.environ['CORP_CASE'] in expected:
+            e=next(x for x in r['events'] if x['current']['round']==1)
+            assert (e['current']['seconds'],e['current']['funds'])==expected[os.environ['CORP_CASE']], 'R1 exact native acceptance baseline drift'
+          if r['terminal']=='accepted-and-handoff': assert len(equities)>=2 and any(w['name']=='corp/corp-round3.js' for w in r['workers'])
+          print('CORP_R2_FACTORY_FLOW_NATIVE_GATE '+json.dumps({'case':r['node'],'goal':r['goal'],'terminal':r['terminal'],'equities':equities,'eventCount':len(r['events']),'sampleCount':len(d['rows']),'journalCount':len(d['logJournal']),'hostSeconds':r['hostSeconds'],'last':r['last']}))
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: corp-r2-bundle-screen-${{ matrix.arm }}-${{ matrix.trial }}
+          path: evidence/
+  summarize:
+    needs: native
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: corp-r2-bundle-screen-*
+          path: evidence
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api repos/${{ github.repository }}/actions/artifacts/18188371265/zip > /tmp/0-5-fresh.zip
+          echo '1ea0b6a983541fc1ac9e3dbe176a6b1443a5b625ced216b28185a8aad0d3ec9f  /tmp/0-5-fresh.zip' | sha256sum -c
+          gh api repos/${{ github.repository }}/actions/artifacts/18186619141/zip > /tmp/0-3-fresh.zip
+          echo 'f1a28898d432251a471e4f1f2f87efffe60dd3f7108b55a7454f8a893bcdecb8  /tmp/0-3-fresh.zip' | sha256sum -c
+          gh api repos/${{ github.repository }}/actions/artifacts/18187889625/zip > /tmp/0-9-fresh.zip
+          echo 'c51890343520a6440a6aff7fcc87ff7883fdb7c911fcc93b61d465c846e7803c  /tmp/0-9-fresh.zip' | sha256sum -c
+          python - <<'PY'
+          import json,pathlib,zipfile
+          out=[]
+          def actual(d):
+            r=d['result'];l=d['last'];equity=[e for e in r['cashEvents'] if e['source']=='private equity']
+            prev=next((x for x in reversed(d['rows']) if l['seconds']-x['seconds']>=1800),None)
+            def credit(s,k):return s['spend'].get(k,{}).get('credit',0)
+            def debit(s,k):return s['spend'].get(k,{}).get('debit',0)
+            def net(s):return credit(s,'operating revenue')-debit(s,'operating expenses')-debit(s,'tea')-debit(s,'parties')
+            sustained=(net(l)-net(prev))/(l['seconds']-prev['seconds']) if prev else None
+            products=[{'division':div['name'],'name':p['name'],'progress':p['progress'],'rating':p['rating'],'design':p['design'],'advertising':p['advertising'],'prices':[x['desiredSellPrice'] for x in p['cityData'].values()],'actualSell':sum(x['actualSellAmount'] for x in p['cityData'].values()),'actualStock':sum(x['stored'] for x in p['cityData'].values())} for div in l['divisions'] for p in div['products']]
+            flow=[{'name':div['name'],'revenue':div['revenue'],'expenses':div['expenses'],'rp':div['rp'],'research':div['research']} for div in l['divisions']]
+            return {'terminal':r['terminal'],'seconds':l['seconds'],'funds':l['funds'],'offer':l['offer'],'best':r['bestByRound'],'equities':equity,'products':products,'sustainedNetAfterMorale':sustained,'upgrades':l['upgrades'],'divisionFlows':flow,'spend':r['spend'],'hostSeconds':r['hostSeconds'],'errors':r['errors'],'consoleErrors':r['consoleErrors']}
+          for trial in ['0-3-fresh','0-5-fresh','0-9-fresh','0-10-fresh']:
+            case=trial.split('-',1)[1]
+            c=json.load(open('evidence/corp-r2-bundle-screen-control-'+trial+'/'+case+'.json')) if trial=='0-10-fresh' else json.loads(zipfile.ZipFile('/tmp/'+trial+'.zip').read(case+'.json'))
+            baseline=actual(c);assert not baseline['errors'] and not baseline['consoleErrors']
+            for arm in ['production','product','balanced']:
+              t=json.load(open('evidence/corp-r2-bundle-screen-'+arm+'-'+trial+'/'+case+'.json'));a=actual(t)
+              assert not a['errors'] and not a['consoleErrors']
+              assert baseline['equities'][0]==a['equities'][0] and c['rows'][0]==t['rows'][0],'initial founding or R1 credit drift'
+              first=next((u['seconds'] for u,v in zip(c['rows'],t['rows']) if u!=v),None)
+              assert first is None or first>=a['equities'][0]['at']
+              if a['terminal']=='accepted-and-handoff':assert len(a['equities'])>=2
+              else:assert a['terminal']=='censored' and a['seconds']==43200
+              out.append({'trial':trial,'arm':arm,'firstRawDifferentAt':first,'control':baseline,'candidate':a})
+          print('CORP_R2_MULTIVARIATE_SCREEN '+json.dumps(out))
+          pathlib.Path('r2-multivariate-summary.json').write_text(json.dumps(out,indent=2))
+          assert len(out)==12
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: r2-bundle-screen-summary
+          path: r2-multivariate-summary.json
