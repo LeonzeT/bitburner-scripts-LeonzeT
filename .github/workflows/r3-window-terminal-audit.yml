@@ -25,13 +25,23 @@ jobs:
             paths=[p for p in z.namelist() if p.endswith('/'+name) or p==name]
             assert len(paths)==1,paths
             return z.read(paths[0]).decode()
-          print('SUMMARY',find('r3-summary.json'))
-          for name in ['manifest.txt','workload.json','transitions.jsonl','terminal-errors.jsonl','corp-stage-events.jsonl']:
-            a=find(name)
-            print('FILE',name,'lines',len(a.splitlines()))
-            print(a if len(a)<90000 else a[:45000]+'\n...\n'+a[-45000:])
-          rows=[json.loads(s) for s in find('samples.jsonl').splitlines() if s]
+          s=json.loads(find('r3-summary.json'))
+          print('CORE',json.dumps({k:v for k,v in s.items() if k not in ['candidate','dividendRateEvents']}))
+          rows=[json.loads(x) for x in find('samples.jsonl').splitlines() if x]
+          journal=[json.loads(x) for x in find('corp-stage-events.jsonl').splitlines() if x]
+          from collections import Counter
+          c=Counter(x['kind'] for x in journal)
+          print('JOURNAL_COUNTS',c)
+          for kind in c:
+            j=[x for x in journal if x['kind']==kind]
+            print('JOURNAL_KIND',kind,'FIRST',json.dumps(j[0]),'LAST',json.dumps(j[-1]))
+          valid=[x for x in journal if x.get('at', x.get('current',{}).get('at',0))<=s['candidateNativeSeconds']]
+          print('VALID_COUNTS',Counter(x['kind'] for x in valid))
+          d=[x for x in valid if x['kind']=='native_engine_dividend']
+          print('PRECREDIT_DIVIDEND',len(d),sum(x['delta'] for x in d))
           print('SAMPLECOUNT',len(rows),'FIRST',json.dumps(rows[0]),'LAST',json.dumps(rows[-1]))
-          timing=[json.loads(s) for s in find('host-timing.jsonl').splitlines() if s]
+          timing=[json.loads(x) for x in find('host-timing.jsonl').splitlines() if x]
           print('TIMING',len(timing),json.dumps(timing[0]),json.dumps(timing[-1]))
+          print('TERMINAL_ERRORS', 'terminal-errors.jsonl' in z.namelist())
+          print('TRANSITIONS',find('transitions.jsonl'))
           PY
