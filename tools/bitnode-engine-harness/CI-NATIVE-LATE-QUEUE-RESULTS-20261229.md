@@ -16,3 +16,16 @@ Follow-up [94362b7](https://github.com/LeonzeT/bitburner-scripts-LeonzeT/commit/
 Once both gates pass, compare the actual profile and pressure counts and plain speed. A full 3.5h paired native regression on seeds0/126 is the next validation, using identical pre-import RNG, same actual checkpoint protocol as previous trial, same workload/strategy. It must not be launched while the sequence trial occupies resources unless separate capacity is established and root coordinates. More powerful indexed queue research is not justified until measured source attribution and exact parity from these stages.
 
 BN3 contractor recovery fixture plan is separately recorded in [CI-NATIVE-LATE-QUEUE-PLAN-20261229.md](CI-NATIVE-LATE-QUEUE-PLAN-20261229.md); no sequence rerun or error-waiver performed.
+
+## Follow-up results (both gates passed)
+
+[Run 52424042558](https://github.com/LeonzeT/bitburner-scripts-LeonzeT/actions/runs/52424042558), high_plain 162166941071 and pressure 162168147882 complete success. Three full-size exact comparisons, with matching state across counted, plain and inspector modes. 6,144-worker plain advance 13.101 to 6.783s (1.93145x); inspector advance CPU sampled exclusive leaf firstTimerInRange baseline 93.72%, candidate 90.57%. This confirms timer scanning, rather than engine ticks or worker startup, dominates the actual compiled heavy fixture. Remaining high CPU share is not a predicted benefit of an indexed queue.
+
+| Bounded 1,024-worker pressure seed | Real 25ms timer adds (exact) | Actual completions / native cancels | Host yields (exact) | Scan calls baseline → candidate | Slots visited baseline → candidate | Counted advance seconds |
+|---|---:|---:|---:|---:|---:|---:|
+| 0 | 29,380 | 1,013 / 11 | 30,536 | 61,076 → 30,540 | 35,130,202 → 17,565,615 | 8.744 → 4.675 |
+| 42 | 29,758 | 1,013 / 11 | 30,911 | 61,826 → 30,915 | 35,775,764 → 17,888,396 | 8.682 → 4.758 |
+
+Both pressure pairs have zero missing completions, exact event ordering, state, RNG, native clocks, cancellation and worker lifecycle; no runtime errors. Counted speedup 1.87x and 1.82x. Original 6,144 pressure remains censored, not a pass. These results validate genuine 25ms retry amplification at smaller scale.
+
+Gary approved full replay beyond the fixtures. [Regression workflow commit d683a11](https://github.com/LeonzeT/bitburner-scripts-LeonzeT/commit/d683a11a0654d7ddbe3021535edad729b106d293) sequentially executes four replay arms (seeds0/42, baseline/single-scan), actual prior 12,600-game-second timer-control BN2 synthetic fixture, pinned Node24/engine, early budget on, preimport RNG, host immediate, Map bridge and strict native/clock safeguards held equal. Frozen gameplay tree diff against the prior exact RNG trial is fail-closed. Historical per-row checkpoint/reset fingerprints were independently derived from raw original seed0/42 immediate control logs, and every new recorded row must exactly match its within-seed partner, all 70 historical fingerprints, full augmentation reset and final RNG. Six-minute per-case shell cap, 30-minute job, only one runner. No long completion run launched before the exact replay gate.
