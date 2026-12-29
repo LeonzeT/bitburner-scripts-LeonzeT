@@ -25,23 +25,13 @@ jobs:
             paths=[p for p in z.namelist() if p.endswith('/'+name) or p==name]
             assert len(paths)==1,paths
             return z.read(paths[0]).decode()
-          s=json.loads(find('r3-summary.json'))
-          print('CORE',json.dumps({k:v for k,v in s.items() if k not in ['candidate','dividendRateEvents']}))
           rows=[json.loads(x) for x in find('samples.jsonl').splitlines() if x]
-          journal=[json.loads(x) for x in find('corp-stage-events.jsonl').splitlines() if x]
-          from collections import Counter
-          c=Counter(x['kind'] for x in journal)
-          print('JOURNAL_COUNTS',c)
-          for kind in c:
-            j=[x for x in journal if x['kind']==kind]
-            print('JOURNAL_KIND',kind,'FIRST',json.dumps(j[0]),'LAST',json.dumps(j[-1]))
-          valid=[x for x in journal if x.get('at', x.get('current',{}).get('at',0))<=s['candidateNativeSeconds']]
-          print('VALID_COUNTS',Counter(x['kind'] for x in valid))
-          d=[x for x in valid if x['kind']=='native_engine_dividend']
-          print('PRECREDIT_DIVIDEND',len(d),sum(x['delta'] for x in d))
-          print('SAMPLECOUNT',len(rows),'FIRST',json.dumps(rows[0]),'LAST',json.dumps(rows[-1]))
-          timing=[json.loads(x) for x in find('host-timing.jsonl').splitlines() if x]
-          print('TIMING',len(timing),json.dumps(timing[0]),json.dumps(timing[-1]))
-          print('TERMINAL_ERRORS', 'terminal-errors.jsonl' in z.namelist())
-          print('TRANSITIONS',find('transitions.jsonl'))
+          print('STAGES_SAMPLE_KEYS',[(r.get('seconds'),r.get('sequence',{}).get('corporation')) for r in rows if r.get('seconds') in [1080,1800,3600,7200,10800,18000,36000,54000,72000,90000,106020,106200]])
+          print('WORKLOAD',find('workload.json')[:4000])
+          log=find('runner.log').splitlines()
+          import re,collections
+          matches=[x for x in log if re.search(r'corp-round2|Round 2|R2 |round 2|Round2',x,re.I)]
+          print('LOG_MATCHES',len(matches))
+          for x in matches[:60]+matches[-60:]: print(x[:1600])
+          print('CORP_LOG_COUNT',len([x for x in log if re.search('corp-',x,re.I)]))
           PY
