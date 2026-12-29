@@ -2243,7 +2243,7 @@ export async function main(ns) {
             Number(currentOffer ?? 0) >= Number(bestOffer ?? 0) * C.ROUND1_ROUTE_BOOST_PRESERVE_NEAR_BEST_PCT &&
             Number(stagnantChecks ?? 0) <= C.ROUND1_ROUTE_BOOST_PRESERVE_MAX_STAGNATION;
     }
-    function manageExperimentalRound1BoostTrim(bestOffer = 0, currentOffer = 0, stagnantChecks = 0) {
+    function manageExperimentalRound1BoostTrim(bestOffer = 0, currentOffer = 0, stagnantChecks = 0, maintenanceOnly = false) {
         if (!useRound1Route() || !hasDiv(C.DIV_AGRI)) {
             stopExperimentalRound1BoostTrim();
             return null;
@@ -2284,7 +2284,7 @@ export async function main(ns) {
                 const nearBest = bestOffer <= 0 || currentOffer >= bestOffer * C.ROUND1_ROUTE_BOOST_REFILL_NEAR_BEST_PCT;
                 const lowUsageWindow = usage <= C.ROUND1_ROUTE_BOOST_REFILL_START_PCT;
                 const stateAllowsRefill = corpState === 'START' || corpState === 'PURCHASE';
-                const shouldRefill = !wasActive && hasRefillNeed && lowUsageWindow && nearBest &&
+                const shouldRefill = !maintenanceOnly && !wasActive && hasRefillNeed && lowUsageWindow && nearBest &&
                     stagnantChecks >= C.ROUND1_ROUTE_BOOST_REFILL_STAGNATION && stateAllowsRefill;
                 const wantsPretrim = !preserveOffer && hasTrimCapacity &&
                     (usage >= C.ROUND1_ROUTE_BOOST_PRETRIM_TRIGGER_USAGE_PCT ||
@@ -3982,17 +3982,21 @@ export async function main(ns) {
             else {
                 round1ActionState = 'frozen';
             }
-            if (spendingFrozen) {
+            if (spendingFrozen && offer.funds >= round1SoftFloor) {
                 stopExperimentalRound1BoostTrim();
             }
             else {
-                const pressureEvents = manageExperimentalRound1BoostTrim(bestOffer, offer.funds ?? 0, stagnantChecks);
+                // Freeze optional investment, not essential warehouse pressure relief.
+                // Once the live quote falls below the floor, use only existing bounded trim;
+                // forbid refills and keep the original near-best protection and release gates.
+                const pressureEvents = manageExperimentalRound1BoostTrim(bestOffer, offer.funds ?? 0, stagnantChecks, spendingFrozen);
                 if (pressureEvents?.length) {
                     noteRound1Gate('round1-pressure', `Round-1 route pressure relief: ${pressureEvents.join(', ')}`);
                 }
             }
-            // Re-apply boosts if warehouse capacity has grown.
-            await refreshBoosts(C.DIV_AGRI, AGRI_BOOST.factors, AGRI_BOOST.sizes, AGRI_BOOST.mats);
+            // No boost purchases while investment is frozen, including capacity refresh.
+            if (!spendingFrozen)
+                await refreshBoosts(C.DIV_AGRI, AGRI_BOOST.factors, AGRI_BOOST.sizes, AGRI_BOOST.mats);
             log(ns, `  Round ${offer.round} offer: ${formatMoney(offer.funds)} (best ${formatMoney(bestOffer)})`, false);
             log(ns, `  Round ${offer.round} debug: ${formatRound1Debug(c.getCorporation(), offer.funds ?? 0, bestOffer, stagnantChecks, spendingFrozen, phase2PrepDone, round1ActionState, offerBasis)}`, false);
             if (offer.round > 1) {
