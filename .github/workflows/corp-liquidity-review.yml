@@ -52,6 +52,7 @@ jobs:
           test "$(grep -c 'CORP_NATIVE_FIXTURE {' "$root/review-evidence/native.log")" = 2
           test "$(grep -c 'CORP_OFF_NATIVE {' "$root/review-evidence/native.log")" = 1
           test "$(grep -c 'CORP_GUARD_NATIVE ' "$root/review-evidence/native.log")" = 1
+          test "$(grep -c 'CORP_INSUFFICIENT_NATIVE {' "$root/review-evidence/native.log")" = 1
           echo 'CORP_LIQUIDITY_NATIVE_GATE' | tee "$root/review-evidence/gate.txt"
       - uses: actions/upload-artifact@v4
         if: always()
@@ -63,3 +64,5 @@ jobs:
 # Retry fixture initialization with native market state and specific receipt diagnostics.
 
 # Native position enum is L/S; no-lease fast path keeps original stock RAM.
+
+# Test bounded pre-launch liquidity handoff and insufficient native proceeds.
