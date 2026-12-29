@@ -1,0 +1,580 @@
+{
+  "historicRun": 52388045359,
+  "algorithm": "FNV-1a 64-bit over UTF-16 code units, recursively key-sorted canonical JSON",
+  "seeds": {
+    "0": {
+      "job": 162046879660,
+      "rng": 3011500821,
+      "checkpoints": [
+        {
+          "seconds": 180,
+          "digest": "ed96b1f5046b81f3"
+        },
+        {
+          "seconds": 360,
+          "digest": "f55d1f1fa2a7f54a"
+        },
+        {
+          "seconds": 540,
+          "digest": "f9bfb3b18ded5677"
+        },
+        {
+          "seconds": 720,
+          "digest": "a841d9fc977fd14c"
+        },
+        {
+          "seconds": 900,
+          "digest": "696811e1d19371e1"
+        },
+        {
+          "seconds": 1080,
+          "digest": "516650d82d68ef93"
+        },
+        {
+          "seconds": 1260,
+          "digest": "e66e04bc28f6618a"
+        },
+        {
+          "seconds": 1440,
+          "digest": "0dea66d169710eea"
+        },
+        {
+          "seconds": 1620,
+          "digest": "112fea23fff04eed"
+        },
+        {
+          "seconds": 1800,
+          "digest": "5616a0b951dec335"
+        },
+        {
+          "seconds": 1980,
+          "digest": "24e64e07d175199a"
+        },
+        {
+          "seconds": 2160,
+          "digest": "dadf1ee7cb7004d2"
+        },
+        {
+          "seconds": 2340,
+          "digest": "5a4a1009164f40cd"
+        },
+        {
+          "seconds": 2520,
+          "digest": "9b49da95b3a8b523"
+        },
+        {
+          "seconds": 2700,
+          "digest": "20ccd2d9bf9cfc7f"
+        },
+        {
+          "seconds": 2880,
+          "digest": "8f67dc5079d1e4fd"
+        },
+        {
+          "seconds": 3060,
+          "digest": "d0ee7041f8f6f967"
+        },
+        {
+          "seconds": 3240,
+          "digest": "c80fce7c8f218c8a"
+        },
+        {
+          "seconds": 3420,
+          "digest": "0c6ec974077d6299"
+        },
+        {
+          "seconds": 3600,
+          "digest": "f51befa45fa4ec57"
+        },
+        {
+          "seconds": 3780,
+          "digest": "b2ad2d16ca8ebb9d"
+        },
+        {
+          "seconds": 3960,
+          "digest": "1d72d9b5d21c52f2"
+        },
+        {
+          "seconds": 4140,
+          "digest": "ddf10fbeb3c1ecf5"
+        },
+        {
+          "seconds": 4320,
+          "digest": "fddbd405bc65041f"
+        },
+        {
+          "seconds": 4500,
+          "digest": "e58b03b67ec4b5be"
+        },
+        {
+          "seconds": 4680,
+          "digest": "2cd6eba1927891f2"
+        },
+        {
+          "seconds": 4860,
+          "digest": "c59d5dfef254e2a1"
+        },
+        {
+          "seconds": 5040,
+          "digest": "ce7c8ac28e384461"
+        },
+        {
+          "seconds": 5220,
+          "digest": "ba1a2e668995beb6"
+        },
+        {
+          "seconds": 5400,
+          "digest": "a6e560b46060e976"
+        },
+        {
+          "seconds": 5580,
+          "digest": "2f6e9ba1c5341f2f"
+        },
+        {
+          "seconds": 5760,
+          "digest": "a672dfea9c3dfa3e"
+        },
+        {
+          "seconds": 5940,
+          "digest": "aac9e81b8266c748"
+        },
+        {
+          "seconds": 6120,
+          "digest": "cbec95c30f389d13"
+        },
+        {
+          "seconds": 6300,
+          "digest": "4929135767ef0079"
+        },
+        {
+          "seconds": 6480,
+          "digest": "9c481e07269c3fdd"
+        },
+        {
+          "seconds": 6660,
+          "digest": "534d0a07a9082a9d"
+        },
+        {
+          "seconds": 6840,
+          "digest": "eda54a9bcc1feafd"
+        },
+        {
+          "seconds": 7020,
+          "digest": "d2afb5d84e3b3ca3"
+        },
+        {
+          "seconds": 7200,
+          "digest": "4df442f615a4e51e"
+        },
+        {
+          "seconds": 7380,
+          "digest": "7fb3a84027db196b"
+        },
+        {
+          "seconds": 7560,
+          "digest": "4fbca4956614c190"
+        },
+        {
+          "seconds": 7740,
+          "digest": "d6d538195980501e"
+        },
+        {
+          "seconds": 7920,
+          "digest": "2749ce6ea3763712"
+        },
+        {
+          "seconds": 8100,
+          "digest": "a06b192ae372c404"
+        },
+        {
+          "seconds": 8280,
+          "digest": "3a52ca8ec16d590b"
+        },
+        {
+          "seconds": 8460,
+          "digest": "3a26c60bf530a32b"
+        },
+        {
+          "seconds": 8640,
+          "digest": "21ddad3789332de8"
+        },
+        {
+          "seconds": 8820,
+          "digest": "228f64b9548bfd32"
+        },
+        {
+          "seconds": 9000,
+          "digest": "eadb864e24cbe703"
+        },
+        {
+          "seconds": 9180,
+          "digest": "96babf57819a884c"
+        },
+        {
+          "seconds": 9360,
+          "digest": "6e3bbea24b0003ac"
+        },
+        {
+          "seconds": 9540,
+          "digest": "3ae2b0755ae19400"
+        },
+        {
+          "seconds": 9720,
+          "digest": "2f82b33d815ed075"
+        },
+        {
+          "seconds": 9900,
+          "digest": "dfa631aec4623588"
+        },
+        {
+          "seconds": 10080,
+          "digest": "c0e7ef99f7674195"
+        },
+        {
+          "seconds": 10260,
+          "digest": "ed6876370d319f14"
+        },
+        {
+          "seconds": 10440,
+          "digest": "ca7a439661ac15e6"
+        },
+        {
+          "seconds": 10620,
+          "digest": "978f266c09b11d9b"
+        },
+        {
+          "seconds": 10800,
+          "digest": "506a8ad11a164bb4"
+        },
+        {
+          "seconds": 10980,
+          "digest": "cc3ecfede654f0ab"
+        },
+        {
+          "seconds": 11160,
+          "digest": "bb6a681e5aebd068"
+        },
+        {
+          "seconds": 11340,
+          "digest": "93e9728b95bcf3cf"
+        },
+        {
+          "seconds": 11520,
+          "digest": "73aa0d07eb48e28e"
+        },
+        {
+          "seconds": 11700,
+          "digest": "aa3bb8d2c4bb2c57"
+        },
+        {
+          "seconds": 11880,
+          "digest": "d62f9141b84ef6be"
+        },
+        {
+          "seconds": 12060,
+          "digest": "d70402f29ebfa92d"
+        },
+        {
+          "seconds": 12240,
+          "digest": "eaff793fa4a483c4"
+        },
+        {
+          "seconds": 12420,
+          "digest": "8a549bd3121f3f11"
+        },
+        {
+          "seconds": 12600,
+          "digest": "7f3f8e4073fb8012"
+        }
+      ],
+      "resetDigest": "4c55685da784e815"
+    },
+    "42": {
+      "job": 162046879445,
+      "rng": 2112837599,
+      "checkpoints": [
+        {
+          "seconds": 180,
+          "digest": "f28605094776aa94"
+        },
+        {
+          "seconds": 360,
+          "digest": "640f058e68dcaa68"
+        },
+        {
+          "seconds": 540,
+          "digest": "b057a17d48d6c08f"
+        },
+        {
+          "seconds": 720,
+          "digest": "d72d2bf985498671"
+        },
+        {
+          "seconds": 900,
+          "digest": "ea686da9da44b063"
+        },
+        {
+          "seconds": 1080,
+          "digest": "aff40904bf94fa8d"
+        },
+        {
+          "seconds": 1260,
+          "digest": "50f8dc625e15242e"
+        },
+        {
+          "seconds": 1440,
+          "digest": "1d8a448afc57bcf9"
+        },
+        {
+          "seconds": 1620,
+          "digest": "8ca97bf8bc736220"
+        },
+        {
+          "seconds": 1800,
+          "digest": "683352b2bea091b6"
+        },
+        {
+          "seconds": 1980,
+          "digest": "c5ebc34679da6e78"
+        },
+        {
+          "seconds": 2160,
+          "digest": "4d0ff1c8ddb82bd9"
+        },
+        {
+          "seconds": 2340,
+          "digest": "5ecf500d35aaf236"
+        },
+        {
+          "seconds": 2520,
+          "digest": "31428a7d986cf795"
+        },
+        {
+          "seconds": 2700,
+          "digest": "6bde0eda72a4d937"
+        },
+        {
+          "seconds": 2880,
+          "digest": "b0c13a4920d9aaad"
+        },
+        {
+          "seconds": 3060,
+          "digest": "5a4b144c14b51837"
+        },
+        {
+          "seconds": 3240,
+          "digest": "457f44a08a72c9b9"
+        },
+        {
+          "seconds": 3420,
+          "digest": "792f26eb3d45996b"
+        },
+        {
+          "seconds": 3600,
+          "digest": "cdd82013f69b9b14"
+        },
+        {
+          "seconds": 3780,
+          "digest": "4ac6f33326367b24"
+        },
+        {
+          "seconds": 3960,
+          "digest": "533869e20a45504d"
+        },
+        {
+          "seconds": 4140,
+          "digest": "1947902bfb284e2f"
+        },
+        {
+          "seconds": 4320,
+          "digest": "4572cf3b80a9cab0"
+        },
+        {
+          "seconds": 4500,
+          "digest": "62ad782c37599de9"
+        },
+        {
+          "seconds": 4680,
+          "digest": "850c98646397133f"
+        },
+        {
+          "seconds": 4860,
+          "digest": "3f402f116fae5fe7"
+        },
+        {
+          "seconds": 5040,
+          "digest": "055ea450c9979126"
+        },
+        {
+          "seconds": 5220,
+          "digest": "2126c3f795678b70"
+        },
+        {
+          "seconds": 5400,
+          "digest": "76926d873259c7d2"
+        },
+        {
+          "seconds": 5580,
+          "digest": "516b19ea0fa72c5c"
+        },
+        {
+          "seconds": 5760,
+          "digest": "37a811bf01681747"
+        },
+        {
+          "seconds": 5940,
+          "digest": "131d0d1e4c6fa227"
+        },
+        {
+          "seconds": 6120,
+          "digest": "9c926f6701069d41"
+        },
+        {
+          "seconds": 6300,
+          "digest": "2a9aa4a827f6af7f"
+        },
+        {
+          "seconds": 6480,
+          "digest": "8fdf0ce947b04ead"
+        },
+        {
+          "seconds": 6660,
+          "digest": "2a60962ae6fcb819"
+        },
+        {
+          "seconds": 6840,
+          "digest": "0da7a8362c57da5b"
+        },
+        {
+          "seconds": 7020,
+          "digest": "84a6744cdfdfb092"
+        },
+        {
+          "seconds": 7200,
+          "digest": "ff73a7553f0963d4"
+        },
+        {
+          "seconds": 7380,
+          "digest": "01fdc6d86548f733"
+        },
+        {
+          "seconds": 7560,
+          "digest": "71d4ec4c64c500dd"
+        },
+        {
+          "seconds": 7740,
+          "digest": "9cf63c7ee66aec72"
+        },
+        {
+          "seconds": 7920,
+          "digest": "42d9a2796fda8c35"
+        },
+        {
+          "seconds": 8100,
+          "digest": "e5b3da14f6a9ac94"
+        },
+        {
+          "seconds": 8280,
+          "digest": "af6a536f480f58f8"
+        },
+        {
+          "seconds": 8460,
+          "digest": "afaa20c2fe87bf4c"
+        },
+        {
+          "seconds": 8640,
+          "digest": "723724e2253c0bf2"
+        },
+        {
+          "seconds": 8820,
+          "digest": "6b8bc5aa2108453e"
+        },
+        {
+          "seconds": 9000,
+          "digest": "b95227917f7df378"
+        },
+        {
+          "seconds": 9180,
+          "digest": "310afd1d13b2e357"
+        },
+        {
+          "seconds": 9360,
+          "digest": "e9e05eef40925306"
+        },
+        {
+          "seconds": 9540,
+          "digest": "8a77440997ecb1a6"
+        },
+        {
+          "seconds": 9720,
+          "digest": "76e8f89d6a168f2d"
+        },
+        {
+          "seconds": 9900,
+          "digest": "9debb3937031acce"
+        },
+        {
+          "seconds": 10080,
+          "digest": "d2ed04c0dd6a9a33"
+        },
+        {
+          "seconds": 10260,
+          "digest": "d0663e6998d393c5"
+        },
+        {
+          "seconds": 10440,
+          "digest": "a4d8da8f3cc7f2e1"
+        },
+        {
+          "seconds": 10620,
+          "digest": "5e79c68a8c61f550"
+        },
+        {
+          "seconds": 10800,
+          "digest": "63363d5be6fee318"
+        },
+        {
+          "seconds": 10980,
+          "digest": "68764a71fb29574d"
+        },
+        {
+          "seconds": 11160,
+          "digest": "b2f05a9c3c503f2a"
+        },
+        {
+          "seconds": 11340,
+          "digest": "aef0bcc3f1128ede"
+        },
+        {
+          "seconds": 11520,
+          "digest": "7abcb585cf9bf7f6"
+        },
+        {
+          "seconds": 11700,
+          "digest": "7eb68546853395d3"
+        },
+        {
+          "seconds": 11880,
+          "digest": "663d77c772b26e6a"
+        },
+        {
+          "seconds": 12060,
+          "digest": "d5f5bdcc24c6f277"
+        },
+        {
+          "seconds": 12240,
+          "digest": "2f46e4aed7715af3"
+        },
+        {
+          "seconds": 12420,
+          "digest": "4b94fc00f3def59e"
+        },
+        {
+          "seconds": 12600,
+          "digest": "ceb1a85c18e60fce"
+        }
+      ],
+      "resetDigest": "9bbf33138b9b39d1"
+    }
+  }
+}
