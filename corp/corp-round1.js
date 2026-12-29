@@ -4043,8 +4043,11 @@ export async function main(ns) {
         bulkUpgradeWarehousesToLevel(C.DIV_AGRI, phase1Round1WarehouseTarget);
         // Docs: "Upgrade from 3 to 4. Set 4 employees to R&D and wait until RP  55.
         // Switch to Ops(1)+Eng(1)+Biz(1)+Mgmt(1) before buying boost materials."
+        // In the isolated parallel bundle two fixed cities produce/sell
+        // while four retain full R&D. The real RP55 transition stays intact.
+        const earlyProductionCities=new Set(strategy?.parallelResearch?C.CITIES.slice(0,2):[]);
         for (const city of C.CITIES)
-            fillOffice(C.DIV_AGRI, city, 4, { rnd: 4 });
+            fillOffice(C.DIV_AGRI, city, 4, earlyProductionCities.has(city)?{ops:1,eng:1,biz:1,mgmt:1}:{rnd:4});
         for (const city of C.CITIES) {
             try {
                 c.sellMaterial(C.DIV_AGRI, city, 'Food', 'MAX', 'MP');
@@ -4063,7 +4066,13 @@ export async function main(ns) {
         }
         maintainRound1AgriSupply(C.CITIES, getExperimentalRound1PrepCashReserve(), C.CYCLE_SECS, 'initial');
         await waitCycles(1);
-        // Wait for RP 55 before buying boost materials (docs requirement).
+        if(strategy?.parallelResearch){
+            log(ns,'R1_PARALLEL_RESEARCH_BEGIN '+JSON.stringify({at:Date.now(),rp:c.getDivision(C.DIV_AGRI).researchPoints,funds:c.getCorporation().funds,productionCities:[...earlyProductionCities],researchCities:C.CITIES.filter(city=>!earlyProductionCities.has(city))}));
+            stopRound1AgriSupply(C.CITIES);
+            await fillPrivateAgriculture('parallel-initial');
+            maintainRound1AgriSupply(C.CITIES,getExperimentalRound1PrepCashReserve(),C.CYCLE_SECS,'initial');
+        }
+        // The real RP 55 readiness gate is unchanged; parallel bundle has already invested using native guarded quotes.
         log(ns, 'INFO: Waiting for Agriculture RP  55 before buying boost materials...', true);
         while (c.getDivision(C.DIV_AGRI).researchPoints < 55) {
             bulkUpgradeWarehousesToLevel(C.DIV_AGRI, phase1Round1WarehouseTarget);
@@ -4076,6 +4085,7 @@ export async function main(ns) {
             maintainRound1AgriSupply(C.CITIES, getExperimentalRound1PrepCashReserve(), C.CYCLE_SECS, 'initial');
             await ns.sleep(5000);
         }
+        if(strategy?.parallelResearch)log(ns,'R1_PARALLEL_RESEARCH_READY '+JSON.stringify({at:Date.now(),rp:c.getDivision(C.DIV_AGRI).researchPoints,funds:c.getCorporation().funds,offer:c.getInvestmentOffer().funds}));
         log(ns, 'INFO: RP  55 switching to production jobs.', true, 'success');
         for (const city of C.CITIES)
             assignJobs(C.DIV_AGRI, city, { ops: 1, eng: 1, biz: 1, mgmt: 1 });
