@@ -1,0 +1,61 @@
+name: R1 long native warehouse collapse read-only audit
+on:
+  push:
+    branches: [bb-r1-budgeted-refill-matrix]
+    paths: [.github/workflows/corp-r1-low-collapse-audit.yml]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api repos/${{ github.repository }}/actions/artifacts/18191140010/zip > /tmp/control-42-6-fresh.zip
+          echo '05ed698f313006a106afcfabdbbec7a8a25f0d8909e8ec90c481493a355bff0c  /tmp/control-42-6-fresh.zip' | sha256sum -c
+          gh api repos/${{ github.repository }}/actions/artifacts/18190870212/zip > /tmp/control-0-11-fresh.zip
+          echo '30b4caa48ae6320ac23102f87d81b6c4f64b0b8172f28e197e3ec51a97a15b90  /tmp/control-0-11-fresh.zip' | sha256sum -c
+          gh api repos/${{ github.repository }}/actions/artifacts/18190675594/zip > /tmp/candidate-0-6-fresh.zip
+          echo '3050205e9c182a28b279b8c12ecef99d1f5b40ff6008473f8ca5e60e0edcec0c  /tmp/candidate-0-6-fresh.zip' | sha256sum -c
+          gh api repos/${{ github.repository }}/actions/artifacts/18190197567/zip > /tmp/candidate-42-6-fresh.zip
+          echo '67fefc4720ab627d2c45ce2d3735aa58e263a7ddd7ba54c14a4e07777f248373  /tmp/candidate-42-6-fresh.zip' | sha256sum -c
+          gh api repos/${{ github.repository }}/actions/artifacts/18189333441/zip > /tmp/candidate-0-11-fresh.zip
+          echo 'a2652b2351b58bfb1f9cc0af56f2db02200d9f74278283803773b1012e551264  /tmp/candidate-0-11-fresh.zip' | sha256sum -c
+          gh api repos/${{ github.repository }}/actions/artifacts/18189063789/zip > /tmp/candidate-42-11-fresh.zip
+          echo 'bb518bbb1fbf98a68515241b52fd97c26f5ac3f68016cc966859696cad96ca22  /tmp/candidate-42-11-fresh.zip' | sha256sum -c
+          gh api repos/${{ github.repository }}/actions/artifacts/18187919748/zip > /tmp/control-42-11-fresh.zip
+          echo '697af1d76fec087578134c76e332d893605e81576380854495e10bcf0e9a9a11  /tmp/control-42-11-fresh.zip' | sha256sum -c
+          gh api repos/${{ github.repository }}/actions/artifacts/18187854888/zip > /tmp/control-0-6-fresh.zip
+          echo '614f8a6a58dffc2a4b82a35c629f41950bcc87432e95ab2396a7a78d67b67df8  /tmp/control-0-6-fresh.zip' | sha256sum -c
+          python - <<'PY'
+          import json,zipfile
+          def load(p):
+           z=zipfile.ZipFile(p);return json.loads(z.read(next(n for n in z.namelist() if n.endswith('.json'))))
+          sizes={'Real Estate':.005,'Hardware':.06,'Robots':.5,'AI Cores':.1}
+          def sample(x):
+           a=[q for q in x.get('agri',[]) if q]
+           return {'t':x['seconds'],'phase':x['phase'],'funds':x['funds'],'offer':x['offer'],'prod':sum(q['foodProd']+q['plantsProd'] for q in a),'sales':sum(q['foodSell']+q['plantsSell'] for q in a),'outputStock':sum(q['food']+q['plants'] for q in a),'cities':[{'size':q['size'],'used':q['used'],'boostSpace':sum(v['stored']*sizes[n] for n,v in q['boost'].items()),'waterSpace':q['water']*.05,'chemSpace':q['chem']*.05,'food':q['food'],'plants':q['plants'],'prod':q['foodProd']+q['plantsProd'],'sales':q['foodSell']+q['plantsSell'],'orders':{n:[v['buy'],v['order'],v['sale']] for n,v in q['boost'].items()}} for q in a]}
+          for trial in ['0-6-fresh','42-6-fresh','0-11-fresh','42-11-fresh']:
+           for arm in ['control','candidate']:
+            d=load('/tmp/'+arm+'-'+trial+'.zip');r=d['result']
+            rows=[sample(x) for x in d['rows'] if x['phase']=='2']
+            first=next((i for i in range(len(rows)-3) if rows[i]['sales']<=1 and all(q['sales']<=1 for q in rows[i:i+4]) and any(q['sales']>1 for q in rows[:i])),None)
+            # Also find sustained 90% loss relative to earlier peak even if one city sells.
+            compression=next((i for i in range(3,len(rows)-3) if max(q['sales'] for q in rows[:i])>100 and all(q['sales']<=max(q['sales'] for q in rows[:i])*.1 for q in rows[i:i+4])),None)
+            print('R1_COLLAPSE',trial,arm,r['terminal'],'firstZero',first,'firstLow',compression,'last',json.dumps(sample(r['last']))[:3500])
+            idx=first if first is not None else compression
+            if idx is not None:
+             for row in rows[max(0,idx-2):idx+3]:print('R1_WINDOW',trial,arm,json.dumps(row)[:4000])
+             t=rows[idx]['t']
+             logs=[e for e in d['logJournal'] if t-400<=e['at']<=t+400 and ('debug:' in e['line'] or 'route pressure relief' in e['line'] or 'route spend' in e['line'])]
+             for e in logs[-12:]:print('R1_LOG',trial,arm,json.dumps(e)[:1500])
+             trace=[e for e in d['refillTrace'] if t-450<=e.get('seconds',e.get('before',{}).get('seconds',-1000))<=t+450]
+             print('R1_TRACE',trial,arm,len(trace),json.dumps(trace[-1:] or [])[:4000])
+            else:
+             print('R1_NO_COLLAPSE',trial,arm,'peak',max(q['sales'] for q in rows),'lastPhase2',json.dumps(rows[-1])[:2500])
+          
+          PY
