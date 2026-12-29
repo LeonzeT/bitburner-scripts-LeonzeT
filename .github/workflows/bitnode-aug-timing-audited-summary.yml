@@ -1,0 +1,65 @@
+name: Audit-only corrected augmentation timing result from immutable actual artifacts
+on:
+  push:
+    branches: [bitnode-runner-aug-timing-pilot]
+    paths: ['.github/workflows/bitnode-aug-timing-audited-summary.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Confirm no gameplay/observer modification to original run
+        run: |
+          git diff --exit-code 4cddc7afb310218cec7e90b919f880cd5dd6c52a HEAD -- . ':!tools/bitnode-engine-harness/CI-NATIVE-AUG-TIMING-20261229.md' ':!tools/bitnode-engine-harness/summarize-native-aug-timing-audited.py' ':!.github/workflows/bitnode-aug-timing-forensic-audit.yml' ':!.github/workflows/bitnode-aug-timing-audited-summary.yml'
+          python3 -m py_compile tools/bitnode-engine-harness/summarize-native-aug-timing-audited.py
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: aug-timing-s*
+          run-id: 52519574821
+          github-token: ${{ github.token }}
+          path: arms
+      - uses: actions/download-artifact@v4
+        with:
+          name: aug-timing-summary
+          run-id: 52519574821
+          github-token: ${{ github.token }}
+          path: original-summary
+      - uses: actions/download-artifact@v4
+        with:
+          name: index-full-bn2-candidate
+          run-id: 52506280889
+          github-token: ${{ github.token }}
+          path: arms/aug-timing-s0-t12
+      - uses: actions/download-artifact@v4
+        with:
+          name: native-seed-126-on
+          run-id: 52435113414
+          github-token: ${{ github.token }}
+          path: arms/historical126
+      - name: Preserve original failed provenance result, independently re-evaluate actual direct live threshold evidence
+        run: |
+          python3 - <<'PY'
+          import json
+          a=json.load(open('original-summary/timing-summary.json'))
+          assert not a['historical126Exact'] and all(not x['bothVerifiedComparable'] and x['winner'] is None for x in a['pairs'].values())
+          for k in ['0-16','126-12','126-16']:
+              x=a['arms'][k]
+              assert x['parsedConfigPIDs']==1 and x['parsedAfterFirstReset'] is False and not x['provenanceVerified']
+          print('AUG_TIMING_ORIGINAL_GATE_PRESERVED original PID-only provenance failure and no winner')
+          PY
+          python3 tools/bitnode-engine-harness/summarize-native-aug-timing-audited.py arms audited-summary | tee audited-summary.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: aug-timing-audited-summary
+          path: |
+            audited-summary/
+            audited-summary.log
+            original-summary/
+          retention-days: 7
