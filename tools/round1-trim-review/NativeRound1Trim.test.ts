@@ -114,6 +114,7 @@ export async function main(ns){
 const infraScript=`
 export async function main(ns){
  const c=ns.corporation,div="Agriculture";
+ for(const name of ["Office API","Warehouse API"])if(!c.hasUnlock(name))c.purchaseUnlock(name);
  c.expandIndustry("Agriculture",div);
  for(const city of ["Aevum","Chongqing","Sector-12","New Tokyo","Ishima","Volhaven"]){
     if(!c.getDivision(div).cities.includes(city))c.expandCity(div,city);
@@ -123,8 +124,8 @@ export async function main(ns){
     const n=4-c.getOffice(div,city).size;
     if(n>0)c.upgradeOfficeSize(div,city,n);
     while(c.getOffice(div,city).numEmployees<4)c.hireEmployee(div,city);
-    for(const job of ["Operations","Engineer","Business","Management","Research & Development","Intern"])c.setAutoJobAssignment(div,city,job,0);
-    for(const job of ["Operations","Engineer","Business","Management"])c.setAutoJobAssignment(div,city,job,1);
+    for(const job of ["Operations","Engineer","Business","Management","Research & Development","Intern"])c.setJobAssignment(div,city,job,0);
+    for(const job of ["Operations","Engineer","Business","Management"])c.setJobAssignment(div,city,job,1);
  }
  while(c.getUpgradeLevel("Smart Storage")<4)c.levelUpgrade("Smart Storage");
  while(c.getHireAdVertCount(div)<5)c.hireAdVert(div);
