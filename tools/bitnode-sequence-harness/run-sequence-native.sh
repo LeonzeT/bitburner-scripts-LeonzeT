@@ -17,6 +17,7 @@ cd "$engine"
 npm ci --cache "${RUNNER_TEMP:-/tmp}/sequence-npm-cache" --ignore-scripts --no-audit --no-fund > "$work/npm.log" 2>&1
 test "${HACK_SEED_PREIMPORT:-0}" = 1
 test "${HACK_HOST_YIELD_IMMEDIATE:-0}" = 1
+test "${HACK_WORKER_MAP_REALM:-0}" = 1
 node - <<'JS'
 const fs=require('node:fs');
 const pkg='node_modules/@sinonjs/fake-timers/package.json';
