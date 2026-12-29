@@ -48,17 +48,6 @@ export async function main(ns) {
     function log(ns, message, _terminal = false, _level = 'info') {
         ns.print(String(message));
     }
-    function handoffToOrchestrator(reason) {
-        const message = reason || 'Handing control back to /corp/corp-setup.js.';
-        log(ns, `INFO: ${message}`, true, 'info');
-        ns.tprint(`INFO: ${message}`);
-        const pid = ns.run(resolvePath('corp-setup', 'corp-setup.js'), 1, ...ns.args);
-        if (pid === 0) {
-            const error = 'ERROR: Failed to launch /corp/corp-setup.js during corporation handoff.';
-            log(ns, error, true, 'warning');
-            ns.tprint(error);
-        }
-    }
     //  Debug mode 
     // Usage: run corp/corp-setup.js --debug
     // Prints a full corp snapshot every cycle to the tail window.
@@ -123,6 +112,17 @@ export async function main(ns) {
     }
     traceStartup(`INFO: Startup - ${getStartupSnapshot('entry')}`, true);
     const runMainBody = async () => {
+        function handoffToOrchestrator(reason) {
+            const message = reason || 'Handing control back to /corp/corp-setup.js.';
+            log(ns, `INFO: ${message}`, true, 'info');
+            ns.tprint(`INFO: ${message}`);
+            const pid = ns.run(resolvePath('corp-setup', 'corp-setup.js'), 1, ...ns.args);
+            if (pid === 0) {
+                const error = 'ERROR: Failed to launch /corp/corp-setup.js during corporation handoff.';
+                log(ns, error, true, 'warning');
+                ns.tprint(error);
+            }
+        }
         let _dbgCycle = 0;
         function printCorpDebugDump() {
             if (!CORP_DEBUG)
