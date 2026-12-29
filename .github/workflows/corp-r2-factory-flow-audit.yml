@@ -1,0 +1,73 @@
+name: R2 factory flow first native divergence audit
+on:
+  push:
+    branches: [bb-corporation-native-matrix-pilot]
+    paths: [.github/workflows/corp-r2-factory-flow-audit.yml]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api repos/${{ github.repository }}/actions/artifacts/18190202193/zip > /tmp/candidate-0-3-fresh.zip
+          echo '1f3a5379069294f3b8707b78aca2d43263c9628058140845f25d1e63510869df  /tmp/candidate-0-3-fresh.zip' | sha256sum -c
+          gh api repos/${{ github.repository }}/actions/artifacts/18189367913/zip > /tmp/candidate-0-9-fresh.zip
+          echo 'b1d2bc064ab126189af90f5c2fded9ac0cb95fbced24c870a0a03afc03f9fcf7  /tmp/candidate-0-9-fresh.zip' | sha256sum -c
+          gh api repos/${{ github.repository }}/actions/artifacts/18189008532/zip > /tmp/candidate-42-5-fresh.zip
+          echo '8a1b2998e6e7b2b180264a6872fe8fbc8fbdbfeed446af9fd2981c9da80f7e82  /tmp/candidate-42-5-fresh.zip' | sha256sum -c
+          gh api repos/${{ github.repository }}/actions/artifacts/18188239664/zip > /tmp/control-42-3-fresh.zip
+          echo '322068970dcb03f06a4cb90ad21b34770e38ad1f7193e6a0f6751210fdcb7ec3  /tmp/control-42-3-fresh.zip' | sha256sum -c
+          gh api repos/${{ github.repository }}/actions/artifacts/18188109951/zip > /tmp/candidate-42-3-fresh.zip
+          echo 'b1b0daf0e65e28b51d1e84086c65291d9025b52b39f30ea8c3176939a1165f0d  /tmp/candidate-42-3-fresh.zip' | sha256sum -c
+          gh api repos/${{ github.repository }}/actions/artifacts/18188009339/zip > /tmp/candidate-0-5-fresh.zip
+          echo '96dfe98b0950324035c3b8c25f7463065db24045052856a5fd37b1303811051d  /tmp/candidate-0-5-fresh.zip' | sha256sum -c
+          gh api repos/${{ github.repository }}/actions/artifacts/18187889625/zip > /tmp/control-0-9-fresh.zip
+          echo 'c51890343520a6440a6aff7fcc87ff7883fdb7c911fcc93b61d465c846e7803c  /tmp/control-0-9-fresh.zip' | sha256sum -c
+          gh api repos/${{ github.repository }}/actions/artifacts/18188371265/zip > /tmp/control-0-5-fresh.zip
+          echo '1ea0b6a983541fc1ac9e3dbe176a6b1443a5b625ced216b28185a8aad0d3ec9f  /tmp/control-0-5-fresh.zip' | sha256sum -c
+          gh api repos/${{ github.repository }}/actions/artifacts/18187063479/zip > /tmp/control-42-5-fresh.zip
+          echo '9de1747d53cec3d637f53b259a7295d1af8b2652ca11b19f49427378e6afa820  /tmp/control-42-5-fresh.zip' | sha256sum -c
+          gh api repos/${{ github.repository }}/actions/artifacts/18186619141/zip > /tmp/control-0-3-fresh.zip
+          echo 'f1a28898d432251a471e4f1f2f87efffe60dd3f7108b55a7454f8a893bcdecb8  /tmp/control-0-3-fresh.zip' | sha256sum -c
+          python - <<'PY'
+          import json,zipfile
+          def load(p):
+           z=zipfile.ZipFile(p);return json.loads(z.read(next(n for n in z.namelist() if n.endswith('.json'))))
+          def diff(a,b,p=''):
+           if type(a)!=type(b):return [(p,a,b)]
+           if isinstance(a,dict):
+            out=[]
+            for k in sorted(a.keys()|b.keys()):
+             if k not in a or k not in b:out.append((p+'/'+k,a.get(k),b.get(k)))
+             else:out+=diff(a[k],b[k],p+'/'+k)
+            return out
+           if isinstance(a,list):
+            out=[]
+            if len(a)!=len(b):out.append((p+'/length',len(a),len(b)))
+            for i,(x,y) in enumerate(zip(a,b)):out+=diff(x,y,p+'/'+str(i))
+            return out
+           return [] if a==b else [(p,a,b)]
+          for trial in ['0-3-fresh','42-3-fresh','0-5-fresh','42-5-fresh','0-9-fresh']:
+           c=load('/tmp/control-'+trial+'.zip');t=load('/tmp/candidate-'+trial+'.zip')
+           cr,tr=c['result'],t['result']
+           first=next((x for x in t['logJournal'] if 'guarded factory flow upgrade ' in x['line']),None)
+           print('FACTORY_FIRST_RECEIPT',trial,first)
+           for k,x,y in [('rows',c['rows'],t['rows']),('cash',cr['cashEvents'],tr['cashEvents']),('workers',cr['workers'],tr['workers']),('log',c['logJournal'],t['logJournal'])]:
+            for i,(u,v) in enumerate(zip(x,y)):
+             if u!=v:
+              print('FACTORY_FIRST_DIFF',trial,k,i,'times',u.get('at',u.get('seconds')),v.get('at',v.get('seconds')),json.dumps(diff(u,v)[:12]))
+              if k!='rows': print('VALUES',json.dumps(u)[:1000],json.dumps(v)[:1000])
+              if k=='cash':
+               earliest=min(u['at'],v['at'])
+               for arm,d in [('control',c),('candidate',t)]:
+                entries=[e for e in d['logJournal'] if earliest-180<=e['at']<=earliest+180 and ('dynamic late' in e['line'] or 'guarded factory' in e['line'])]
+                print('CONTEXT',trial,arm,json.dumps(entries)[:4000])
+              break
+          
+          PY
