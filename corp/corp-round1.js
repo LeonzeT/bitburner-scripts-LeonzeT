@@ -440,6 +440,10 @@ export async function main(ns) {
     function getRound1Target() {
         return offerGoal(policy,1,C.ROUND1_ROUTE_TARGET);
     }
+    // Valuation-only comparisons use the same effective target scale. Real cash reserves, native costs and debt caps stay nominal.
+    function round1OfferGate(base) {
+        return base * getRound1Target() / C.ROUND1_ROUTE_TARGET;
+    }
     function getRound1SoftFloor() {
         return offerGoal(policy,1,C.ROUND1_ROUTE_SOFT_FLOOR);
     }
@@ -3254,7 +3258,7 @@ export async function main(ns) {
     function shouldUseRound1Stretch(bestOffer, stagnantChecks) {
         if (!useRound1Route())
             return false;
-        return bestOffer >= C.ROUND1_REINVEST_STRETCH_TRIGGER ||
+        return bestOffer >= round1OfferGate(C.ROUND1_REINVEST_STRETCH_TRIGGER) ||
             stagnantChecks >= C.ROUND1_REINVEST_STRETCH_STAGNATION;
     }
     function getRound1ReinvestReserve(bestOffer) {
@@ -3299,12 +3303,12 @@ export async function main(ns) {
         return isRound1PrepBuiltOut();
     }
     async function investInAgricultureForRound1(bestOffer, stagnantChecks, currentOffer = bestOffer) {
-        if (bestOffer < C.ROUND1_REINVEST_TRIGGER &&
+        if (bestOffer < round1OfferGate(C.ROUND1_REINVEST_TRIGGER) &&
             stagnantChecks < C.ROUND1_REINVEST_TRIGGER_STAGNATION) {
             return {
                 status: 'trigger-wait',
                 message: `Round-1 route waiting for reinvest trigger - best ${formatMoney(bestOffer)} / stagnant ${stagnantChecks}, ` +
-                    `needs ${formatMoney(C.ROUND1_REINVEST_TRIGGER)} or stagnation ${C.ROUND1_REINVEST_TRIGGER_STAGNATION}.`,
+                    `needs ${formatMoney(round1OfferGate(C.ROUND1_REINVEST_TRIGGER))} or stagnation ${C.ROUND1_REINVEST_TRIGGER_STAGNATION}.`,
             };
         }
         const stretch = shouldUseRound1Stretch(bestOffer, stagnantChecks);
@@ -3404,14 +3408,14 @@ export async function main(ns) {
         await refreshBoosts(C.DIV_AGRI, AGRI_BOOST.factors, AGRI_BOOST.sizes, AGRI_BOOST.mats);
         if (actionsTaken < C.ROUND1_REINVEST_MAX_ACTIONS) {
             const usage = getAgriWarehouseUsageSummary();
-            const topUpWindowOpen = (bestOffer >= C.ROUND1_REINVEST_BOOST_TOPUP_TRIGGER &&
+            const topUpWindowOpen = (bestOffer >= round1OfferGate(C.ROUND1_REINVEST_BOOST_TOPUP_TRIGGER) &&
                 stagnantChecks >= R1.ROUND1_REINVEST_BOOST_TOPUP_MIN_STAGNATION) ||
                 (stagnantChecks >= C.ROUND1_REINVEST_BOOST_TOPUP_STAGNATION &&
-                    bestOffer >= C.ROUND1_REINVEST_BOOST_TOPUP_TRIGGER *
+                    bestOffer >= round1OfferGate(C.ROUND1_REINVEST_BOOST_TOPUP_TRIGGER) *
                         C.ROUND1_REINVEST_BOOST_TOPUP_STAGNATION_TRIGGER_PCT);
             const bridgeTopUpWindowOpen = !topUpWindowOpen &&
                 stagnantChecks >= R1.ROUND1_REINVEST_BRIDGE_TOPUP_MIN_STAGNATION &&
-                bestOffer >= C.ROUND1_REINVEST_BRIDGE_TOPUP_TRIGGER &&
+                bestOffer >= round1OfferGate(C.ROUND1_REINVEST_BRIDGE_TOPUP_TRIGGER) &&
                 currentOffer >= bestOffer * C.ROUND1_REINVEST_BRIDGE_TOPUP_NEAR_BEST_PCT &&
                 usage.avg <= C.ROUND1_REINVEST_BRIDGE_TOPUP_MAX_USAGE_PCT &&
                 usage.peak <= C.ROUND1_REINVEST_BRIDGE_TOPUP_MAX_PEAK_PCT;
@@ -3445,13 +3449,13 @@ export async function main(ns) {
                     debtPushGateReason = 'no bridge boost top-up room or debt budget';
                 }
             }
-            else if (bestOffer >= C.ROUND1_REINVEST_BOOST_TOPUP_TRIGGER &&
+            else if (bestOffer >= round1OfferGate(C.ROUND1_REINVEST_BOOST_TOPUP_TRIGGER) &&
                 stagnantChecks < R1.ROUND1_REINVEST_BOOST_TOPUP_MIN_STAGNATION) {
                 debtPushGateReason =
                     `offer still rising, waiting for stagnation before top-up ` +
                         `(${stagnantChecks}/${C.ROUND1_REINVEST_BOOST_TOPUP_MIN_STAGNATION})`;
             }
-            else if (bestOffer >= C.ROUND1_REINVEST_BRIDGE_TOPUP_TRIGGER &&
+            else if (bestOffer >= round1OfferGate(C.ROUND1_REINVEST_BRIDGE_TOPUP_TRIGGER) &&
                 stagnantChecks < R1.ROUND1_REINVEST_BRIDGE_TOPUP_MIN_STAGNATION) {
                 debtPushGateReason =
                     `offer still rising, waiting for stagnation before bridge top-up ` +
@@ -3460,7 +3464,7 @@ export async function main(ns) {
             else if (!topUpWindowOpen) {
                 debtPushGateReason =
                     `waiting for late boost top-up window (${formatMoney(bestOffer)} vs trigger ` +
-                        `${formatMoney(C.ROUND1_REINVEST_BOOST_TOPUP_TRIGGER)})`;
+                        `${formatMoney(round1OfferGate(C.ROUND1_REINVEST_BOOST_TOPUP_TRIGGER))})`;
             }
             else {
                 debtPushGateReason = 'bridge top-up blocked by warehouse headroom';
@@ -3908,7 +3912,7 @@ export async function main(ns) {
                 bestOffer >= round1SoftFloor * C.ROUND1_ROUTE_LATE_WINDOW_SOFT_FLOOR_PCT;
             await waitCycles(lateRound1Window ? 1 : 2);
             let round1ActionState = '';
-            const startupSupplyProfile = !spendingFrozen && bestOffer < C.ROUND1_REINVEST_TRIGGER
+            const startupSupplyProfile = !spendingFrozen && bestOffer < round1OfferGate(C.ROUND1_REINVEST_TRIGGER)
                 ? 'startup'
                 : 'dynamic';
             // Keep Agriculture selling and jobs assigned no office expansion yet.
