@@ -1228,7 +1228,7 @@ export async function main(ns) {
             !findScript(resolveScript('xp-grind')) && ns.fileExists(hwgwScript, 'home') &&
             ((bitNodeMults.ScriptHackMoney ?? 1) * (bitNodeMults.ScriptHackMoneyGain ?? 1) > 0 || trading)) {
             const contractEnvelope=options['contractor-admission-pilot'] ? Math.max(14.2,getScriptRamSafe('/Tasks/contractor.js')+Math.max(helperRam(ns,'scan'),helperRam(ns,'codingcontract.getContractType'),helperRam(ns,'codingcontract.getData'))) : 0;
-            const required = getScriptRamSafe('hwgw-manager') + hwgwChild + Math.max(controllerScratch+contractEnvelope,
+            const required = getScriptRamSafe('hwgw-manager') + hwgwChild + contractEnvelope + Math.max(controllerScratch,
                 corpGap+(trading ? stockRam(ns) : 0)+(preparingNmi?factionBudget()+priorityScratch:(working ? factionRam(ns) : 0)));
             const free = getFreeHomeRam();
             if (free >= required && hwgwChild > 0 && getAllRootedHosts_autopilot(ns).some(h =>
