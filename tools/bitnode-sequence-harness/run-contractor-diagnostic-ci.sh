@@ -4,9 +4,10 @@
 set -euo pipefail
 mode=contractor-diagnostic
 order=legacy
-seed=0
+seed="${2:-0}"
+[[ "$seed" == 0 || "$seed" == 42 || "$seed" == 126 ]]
 lane="${1:?natural|release|hold}"
-[[ "$lane" == bootstrap ]]
+[[ "$lane" == bootstrap || "$lane" == baseline ]]
 export HACK_CONTRACTOR_DIAG_LANE="$lane"
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 root="$(cd "$here/../.." && pwd)"
@@ -30,9 +31,9 @@ if [[ "$order" == legacy ]]; then export HACK_NODE=3; else export HACK_NODE=2; f
 # available. No game state is granted; no forced completion path.
 # Headless omissions are explicit: casino UI/cheat, Go, and infiltration.
 # Sleeves/grafting/Bladeburner locked by actual SF prefix; no artificial unlock.
-export BN_AUTOPILOT_CONFIG_JSON="$(python3 - "$order" <<'PY'
+export BN_AUTOPILOT_CONFIG_JSON="$(python3 - "$order" "$lane" <<'PY'
 import json,sys
-p={"bn-sequence-pilot":sys.argv[1],"bn3-bootstrap-pilot":True,"next-bn":0,
+p={"bn-sequence-pilot":sys.argv[1],"bn3-bootstrap-pilot":sys.argv[2]=="bootstrap","next-bn":0,
    "gang-handoff-pilot":True,"idle-crime-pilot":True,"headless-pilot":True,
    "benchmark-skip-go":True,"disable-casino":True,"disable-casino-crimes":True,
    "disable-auto-destroy-bn":False,"no-tail-windows":True,"corp-mode":"auto",
