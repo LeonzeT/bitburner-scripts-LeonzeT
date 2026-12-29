@@ -1,0 +1,98 @@
+name: Native Map realm destruction regression and historic artifact audit
+on:
+  push:
+    branches: [bitnode-runner-map-realm-pilot]
+    paths:
+      - '.github/workflows/bitnode-map-realm-fixture.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: bitnode-map-realm-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  proof:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Actual compiled worker native destruction, realm bridge and negative controls
+        shell: bash
+        run: |
+          set -euo pipefail
+          here="$GITHUB_WORKSPACE/tools/bitnode-engine-harness"
+          engine="$RUNNER_TEMP/map-realm-engine"
+          logs="$GITHUB_WORKSPACE/map-realm-logs"
+          mkdir -p "$logs"
+          git clone --quiet --depth 1 --branch v3.0.2 https://github.com/bitburner-official/bitburner-src.git "$engine"
+          cd "$engine"
+          test "$(git rev-parse HEAD)" = 5b36fe243bf74d3b667a9224f3a8579e61b24f28
+          npm ci --cache "$RUNNER_TEMP/npm-cache" --ignore-scripts --no-audit --no-fund > "$logs/npm.log" 2>&1
+          cp "$here/NativeMapRealmFixture.test.ts" "$here/RunnerSeedBootstrap.cjs" test/jest/
+          cp "$here/jest.runner-rng.config.cjs" .
+          node - <<'JS'
+          const fs=require('node:fs');
+          const pkg='node_modules/@sinonjs/fake-timers/package.json';
+          if(JSON.parse(fs.readFileSync(pkg,'utf8')).version!=='10.3.0')throw Error('Unexpected fake-timers version');
+          const file='node_modules/@sinonjs/fake-timers/src/fake-timers-src.js';
+          const source=fs.readFileSync(file,'utf8');
+          const anchor='const originalSetTimeout = _global.setImmediate || _global.setTimeout;';
+          if(source.split(anchor).length!==2)throw Error('Unexpected timer-source anchor');
+          fs.writeFileSync(file,source.replace(anchor,'const originalSetTimeout = require("node:timers").setImmediate;'));
+          JS
+          for mode in host-map engine-map bad-nonmap bad-entry; do
+            echo "Map realm synthetic fixture $mode"
+            MAP_REALM_FIXTURE="$mode" HACK_SEED=0 timeout --kill-after=10s 150s \
+              ./node_modules/.bin/jest --config "$engine/jest.runner-rng.config.cjs" --runInBand test/jest/NativeMapRealmFixture.test.ts 2>&1 | tee "$logs/$mode.log"
+          done
+          python3 - "$logs" <<'PY'
+          import json,sys
+          from pathlib import Path
+          root=Path(sys.argv[1]);e={}
+          for mode in ("host-map","engine-map","bad-nonmap","bad-entry"):
+              lines=(root/f"{mode}.log").read_text().splitlines()
+              obs=[json.loads(l.split("NATIVE_MAP_REALM_EVIDENCE ",1)[1]) for l in lines if "NATIVE_MAP_REALM_EVIDENCE " in l]
+              assert len(obs)==1
+              e[mode]=obs[0]
+          assert e["host-map"]["marker"]["workerConstructedMap"] and not e["host-map"]["marker"]["engineMapIsMap"]
+          assert "sourceFileOverrides must be a Map." in e["host-map"]["errors"][0]["message"]
+          assert e["engine-map"]["final"]["node"]==1 and e["engine-map"]["final"]["source"]==1 and e["engine-map"]["callback"]["node"]==1
+          assert not e["engine-map"]["errors"]
+          assert all(e[m]["initial"]==e[m]["final"] for m in ("host-map","bad-nonmap","bad-entry"))
+          print("NATIVE_MAP_REALM_GATE exact compiled host-worker failure reproduced; engine-realm constructor preserves actual victory and rejects invalid input")
+          (root/"map-realm-proof.json").write_text(json.dumps(e,indent=2)+"\n")
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-map-realm-proof
+          path: map-realm-logs/
+          retention-days: 7
+          if-no-files-found: warn
+  artifact_audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          run-id: '52394007748'
+          pattern: native-seed-*
+          path: historic-arms
+      - name: Correct historic game-clock readout without rerunning gameplay
+        run: python3 tools/bitnode-engine-harness/audit-fast-completion-artifacts.py historic-arms historic-audit
+      - uses: actions/upload-artifact@v4
+        with:
+          name: historic-fast-completion-audit
+          path: historic-audit/
+          retention-days: 7
