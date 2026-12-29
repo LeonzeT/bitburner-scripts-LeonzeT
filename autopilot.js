@@ -12,7 +12,7 @@ const argsSchema = [ // The set of all command line arguments
     ['next-bn', 0], // If we destroy the current BN, the next BN to start
     ['disable-auto-destroy-bn', false], // Set to true if you do not want to auto destroy this BN when done
     ['install-at-aug-count', 8], // Automatically install when we can afford this many new augmentations (with NF only counting as 1). Note: This number will automatically be increased by 1 for every level of SF11 you have (up to 3)
-    ['install-at-aug-plus-nf-count', 12], // or... automatically install when we can afford this many augmentations including additional levels of Neuroflux.  Note: This number will automatically be increased by 1 for every level of SF11 you have (up to 3)
+    ['install-at-aug-plus-nf-count', 12], // or... automatically install when we can afford this many augmentations including additional levels of Neuroflux. Automatic defaults: 16 in BN2, 12 elsewhere. Explicit CLI/config values override both through resets. Increased by 1 for each SF11 level (up to 3).
     ['install-for-augs', ["The Red Pill"]], // or... automatically install as soon as we can afford one of these augmentations
     ['install-countdown', 5 * 60 * 1000], // If we're ready to install, wait this long first to see if more augs come online (we might just be gaining momentum)
     ['time-before-boosting-best-hack-server', 15 * 60 * 1000], // Wait this long before picking our best hack-income server and spending hashes on boosting it
@@ -83,6 +83,10 @@ export async function main(ns) {
     const augTRP = "The Red Pill";
     const augStanek = `Stanek's Gift - Genesis`;
     let options; // The options used at construction time
+    const totalAugOption = 'install-at-aug-plus-nf-count';
+    const explicitOptions = { [totalAugOption]: false };
+    // This is an effective policy, never a persisted config value. Derive it after reading native resetInfo.
+    const effectiveInstallTotal = () => explicitOptions[totalAugOption] || resetInfo.currentNode !== 2 ? options[totalAugOption] : 16;
     let playerInGang = false, rushGang = false; // Tells us whether we're should be trying to work towards getting into a gang
     // Small helper used by a few optional UI / launch helpers.
     const safe = (fn, fallback = undefined) => {
@@ -156,7 +160,7 @@ export async function main(ns) {
     /** @param {NS} ns **/
     async function main_start(ns) {
         ns.disableLog('scan');
-        const runOptions = getConfiguration(ns, argsSchema);
+        const runOptions = getConfiguration(ns, argsSchema, explicitOptions);
         if (!runOptions || await instanceCount(ns) > 1) return; // Prevent multiple instances of this script from being started, even with different args.
         options = runOptions; // We don't set the global "options" until we're sure this is the only running instance
         initScriptPaths(ns); // Load script-paths.json so getFilePath() resolves reorganized paths (0 GB)
@@ -192,6 +196,8 @@ export async function main(ns) {
         await persistConfigChanges(ns);
         // Collect and cache some one-time data
         resetInfo = await getNsDataThroughFile(ns, 'ns.getResetInfo()');
+        if (!Number.isInteger(resetInfo?.currentNode) || resetInfo.currentNode < 1) throw new Error('Missing native current BitNode; deferring autopilot startup.');
+        log(ns, `INFO: NF-inclusive install base threshold: ${effectiveInstallTotal()} (BN${resetInfo.currentNode}, ${explicitOptions[totalAugOption] ? 'explicit override' : 'automatic default'}).`);
         bitNodeMults = await tryGetBitNodeMultipliers(ns);
         dictOwnedSourceFiles = await getActiveSourceFiles(ns, false);
         unlockedSFs = await getActiveSourceFiles(ns, true);
@@ -234,7 +240,7 @@ export async function main(ns) {
     async function persistConfigChanges(ns) {
         // Because we cannot pass args to "install" and "destroy" functions, we write them to disk to override defaults
         const changedArgs = argsSchema
-            .filter(a => JSON.stringify(options[a[0]], jsonReplacer) != JSON.stringify(a[1]), jsonReplacer)
+            .filter(a => explicitOptions[a[0]] === true || JSON.stringify(options[a[0]], jsonReplacer) != JSON.stringify(a[1]), jsonReplacer)
             .map(a => [a[0], options[a[0]]]);
         // Fix Bug #237 - do not overwrite the config file if one of the arguments provided is of the wrong type
         // This is a copy of new code in helpers.js which generates warnings, but otherwise ignores the errors.
@@ -243,7 +249,9 @@ export async function main(ns) {
             const defaultValue = argsSchema.find(kvp => kvp[0] == key)[1];
             const strFinalValue = JSON.stringify(finalValue, jsonReplacer);
             const strDefaultValue = JSON.stringify(defaultValue, jsonReplacer);
-            log(ns, `INFO: Default config has been modified: ${key}=${strFinalValue} (type="${typeof finalValue})" ` +
+            if (strFinalValue === strDefaultValue && explicitOptions[key])
+                log(ns, `INFO: Preserving explicit ${key}=${strFinalValue} through resets, even though it matches the global schema default.`);
+            else log(ns, `INFO: Default config has been modified: ${key}=${strFinalValue} (type="${typeof finalValue})" ` +
                 `does not match default value of ${key}=${strDefaultValue} (type="${typeof defaultValue}").`);
             if ((typeof finalValue) !== (typeof defaultValue) && defaultValue != null) {
                 log(ns, `WARNING: A configuration value provided (${key}=${strFinalValue} - ` +
@@ -1523,7 +1531,7 @@ export async function main(ns) {
         // Collect additional information about how many augmentations we need before it's worth resetting, based on the current configuration
         const sf11Level = dictOwnedSourceFiles[11] ?? 0; // SF11 makes augs scale cheaper, so for each level, require +1 augs
         const augsNeeded = Math.max(1, options['install-at-aug-count'] + sf11Level - reducedAugReq);
-        const augsNeededInclNf = Math.max(1, options['install-at-aug-plus-nf-count'] + sf11Level - reducedAugReq);
+        const augsNeededInclNf = Math.max(1, effectiveInstallTotal() + sf11Level - reducedAugReq);
         // Get a count of pending augmentations (augs we plan to buy, plus any we've bought but not yet installed)
         const pendingAugCount = facman.affordable_count_ex_nf + facman.awaiting_install_count_ex_nf; // Excludes neuroflux levels
         const pendingNfCount = facman.affordable_count_nf + facman.awaiting_install_count_nf; // Only neuroflux levels
