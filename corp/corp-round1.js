@@ -1,3 +1,4 @@
+import { corporateRequestPath, corporatePrice } from '/corp/liquidity.js';
 import { readProfile, privateLimit, target as offerGoal, accept as confirmOffer } from '/corp/economics.js';
 /**
 * Corporation round-1 bootstrap.
@@ -816,9 +817,15 @@ export async function main(ns) {
         const inBn3 = ns.getResetInfo().currentNode === 3;
         if (ns.args.includes('--auto-funded')) {
             const plan = JSON.parse(ns.read('/Temp/corp-funding.txt') || '{}');
-            if (!plan.launch || plan.seed || plan.node !== ns.getResetInfo().currentNode ||
-                Date.now() - plan.now > 60000 ||
-                !(ns.getServerMoneyAvailable('home') >= Math.max(Number(ns.read('reserve.txt') || 0),150e9 + plan.protectedCash))) {
+            const epoch=ns.getResetInfo();
+            const cashFloor=corporatePrice+plan.protectedCash;
+            const validPilot=!plan.liquidityPilot || (plan.aug===epoch.lastAugReset && plan.nodeReset===epoch.lastNodeReset &&
+                Number.isInteger(plan.owner) && ns.isRunning(plan.owner) && plan.reason==='manual self-funding' &&
+                Number.isFinite(plan.protectedCash) && plan.protectedCash>=8e9 && plan.protectedCash<=20e9 &&
+                c.canCreateCorporation(true)==='Success');
+            if (!plan.launch || plan.seed || plan.node !== epoch.currentNode || !validPilot ||
+                !Number.isFinite(plan.now) || Date.now() < plan.now || Date.now() - plan.now > (plan.liquidityPilot?15000:60000) ||
+                !(ns.getServerMoneyAvailable('home') >= (plan.liquidityPilot?cashFloor:Math.max(Number(ns.read('reserve.txt') || 0),cashFloor)))) {
                 ns.print('Funding changed. Deferring corporation creation.');
                 return;
             }
@@ -828,6 +835,7 @@ export async function main(ns) {
             return;
         }
         ns.write('/Temp/corp-funding.txt', JSON.stringify({created:true}), 'w');
+        if(ns.read(corporateRequestPath)) ns.write(corporateRequestPath,'','w');
         if (!c.hasCorporation()) return;
         writePhase(0);
         writeSetupRoute(null);
