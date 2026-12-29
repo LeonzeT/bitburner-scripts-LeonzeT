@@ -11,7 +11,8 @@ import {Stock} from "../../src/StockMarket/Stock";
 import {getSellTransactionGain} from "../../src/StockMarket/StockMarketHelpers";
 import {workerScripts} from "../../src/Netscript/WorkerScripts";
 import {killWorkerScript} from "../../src/Netscript/killWorkerScript";
-import {GetAllServers,GetServerOrThrow} from "../../src/Server/AllServers";
+import {GetServerOrThrow} from "../../src/Server/AllServers";
+import {DarknetServer} from "../../src/Server/DarknetServer";
 import {TextFilePath} from "../../src/Paths/TextFilePath";
 import {casinoDecision,remainingCasino,validatedDelays,epochKey} from "./UiCashModelPolicy.js";
 
@@ -65,9 +66,17 @@ export function createUiCashModel(emit:(v:any)=>void,env=process.env){
         // Mirrors the actual casino --kill-all-scripts/cleanup when Temp exists.
         const h=home(),temporary=[...h.scripts.keys(),...h.textFiles.keys()].filter(v=>cleanName(v).startsWith("Temp/"));
         if(!temporary.length)return {killed:0,removed:0,tempRemoved:0};
+        // ns.scan excludes DarknetServer; mimic original scanAllServers BFS.
+        const seen=new Set<string>(["home"]),network=[h];
+        for(const server of network)for(const neighbor of server.serversOnNetwork){
+            if(seen.has(neighbor))continue;
+            const v=GetServerOrThrow(neighbor);
+            if(v instanceof DarknetServer)continue;
+            seen.add(neighbor);network.push(v);
+        }
         let killed=0,removed=0,tempRemoved=0;
-        for(const ws of [...workerScripts.values()])if(ws.pid!==pid){killWorkerScript(ws);killed++;}
-        for(const server of GetAllServers())if(server.hostname!=="home"){
+        for(const ws of [...workerScripts.values()])if(ws.pid!==pid&&seen.has(ws.hostname)){killWorkerScript(ws);killed++;}
+        for(const server of network)if(server.hostname!=="home"){
             for(const name of [...server.scripts.keys(),...server.textFiles.keys(),...server.programs,...server.messages,...server.contracts.map(v=>v.fn)]){
                 if(server.removeFile(name as any).res)removed++;
             }
@@ -89,6 +98,7 @@ export function createUiCashModel(emit:(v:any)=>void,env=process.env){
             const args=payload as any[];
             // Refuse repeated or overlapping model sessions, and never take over another live lease.
             const key=epoch(),claim=getLease();
+            for(const [p,v] of active){if(!v.finished&&(v.epoch!==key||workerScripts.get(p)!==v.worker)){v.finished=true;log(v.kind,"cancelled-stale",{pid:p,token:v.token,priorEpoch:v.epoch});}}
             if(claim&&claim.pid!==pid)return deny(kind,pid,"other-ui-lease");
             for(const [p,v] of active)if(v.epoch===key&&!v.finished&&workerScripts.get(p)===v.worker)return deny(kind,pid,"active-model-session");
             const d=decision(),base={kind,pid,worker:ws,epoch:key,token:++token,started:Date.now(),finished:false};
