@@ -12,6 +12,7 @@ const argsSchema = [ // The set of all command line arguments
     ['corp-mode', 'auto'], // auto, self (force self-funding), off (no new corporation)
     ['frontload-home-pilot', false], // Opt-in fresh BN3 only: first real casino RAM to 2048, one soft reset, second real casino core
     ['corp-liquidity-pilot', false], // Isolated self-funding cash coordination; no effect in auto/off mode
+    ['corp-r2-policy', 'off'], // Explicit opt-in: adaptive validated R2 profiles in BN3/5/9/10; off preserves original R2.
     ['corp-hours', 24], // Planning horizon for corporate payback in hours
     ['next-bn', 0], // If we destroy the current BN, the next BN to start
     ['disable-auto-destroy-bn', false], // Set to true if you do not want to auto destroy this BN when done
@@ -166,6 +167,10 @@ export async function main(ns) {
         ns.disableLog('scan');
         const runOptions = getConfiguration(ns, argsSchema, explicitOptions);
         if (!runOptions || await instanceCount(ns) > 1) return; // Prevent multiple instances of this script from being started, even with different args.
+        if (!['off','adaptive'].includes(runOptions['corp-r2-policy'])) {
+            log(ns, "WARNING: Invalid --corp-r2-policy; using off (original R2 strategy).", true, 'warning');
+            runOptions['corp-r2-policy'] = 'off';
+        }
         options = runOptions; // We don't set the global "options" until we're sure this is the only running instance
         if (ns.read(corporateRequestPath)) ns.write(corporateRequestPath, '', 'w');
         initScriptPaths(ns); // Load script-paths.json so getFilePath() resolves reorganized paths (0 GB)
