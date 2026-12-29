@@ -44,6 +44,8 @@ if [[ "${HACK_TIMER_INDEXED_QUEUE:-0}" == 1 ]]; then
   if grep -REn '\b(clock|_clock|fakeTimers)\.timers\b|\.clock\.timers\b' src test/jest node_modules/@jest/fake-timers/build; then
     echo "Unexpected external raw fake timer table access; indexed runner not admitted" >&2
     exit 1
+  else
+    [[ "$?" == 1 ]] || exit 1
   fi
   echo "INDEX_RAW_TABLE_AUDIT no direct raw clock.timers access in pinned engine/Jest adapter"
   node "$here/patch-timer-indexed-queue.cjs"
