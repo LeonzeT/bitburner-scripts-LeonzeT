@@ -147,3 +147,5 @@ jobs:
 # Actual 8100 native gate already passed raw prefix/Jest in run52592510694; only old summary path was wrong. Reuse the immutable produced artifact, never rerun startup.
 
 # Prior read-only workflow got GitHub artifact server error before audit; bounded exact-ID ZIP retries only.
+
+# Documentation-only whitespace cleanup after source diff gate; no gameplay change.
