@@ -1,0 +1,95 @@
+name: Independent native augmentation timing seed42 holdout 12 vs16
+on:
+  push:
+    branches: [bitnode-runner-aug-timing-holdout]
+    paths: ['.github/workflows/bitnode-aug-timing-holdout.yml']
+permissions:
+  contents: read
+  actions: read
+env:
+  HACK_SEED_PREIMPORT: '1'
+  HACK_HOST_YIELD_IMMEDIATE: '1'
+  HACK_WORKER_MAP_REALM: '1'
+  HACK_STOP_ON_NATIVE_ERROR: '1'
+  HACK_COMPLETION_TIMING: '1'
+  HACK_COMPLETION_HORIZON_SECONDS: '172800'
+  HACK_TIMER_SINGLE_SCAN: '1'
+  HACK_TIMER_INDEXED_QUEUE: '1'
+  HACK_AUG_TIMING_EXPERIMENT: '1'
+jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Frozen strategy and epoch-scoped observer-only adjustment
+        run: |
+          git diff --exit-code 418fa2025f0c00a7ab8a26dc4587e3c41b6c8ef9 HEAD -- . ':!tools/bitnode-engine-harness/BitNodeProgressionPilot.test.ts' ':!tools/bitnode-engine-harness/summarize-aug-timing-holdout.py' ':!tools/bitnode-engine-harness/CI-NATIVE-AUG-TIMING-HOLDOUT-20261229.md' ':!.github/workflows/bitnode-aug-timing-holdout.yml'
+          git diff 418fa2025f0c00a7ab8a26dc4587e3c41b6c8ef9 HEAD -- tools/bitnode-engine-harness/BitNodeProgressionPilot.test.ts
+          bash -n tools/bitnode-engine-harness/run-ci.sh tools/bitnode-engine-harness/run-bitnode.sh
+          python3 -m py_compile tools/bitnode-engine-harness/summarize-aug-timing-holdout.py
+      - uses: actions/download-artifact@v4
+        with:
+          name: aug-timing-audited-summary
+          run-id: 52531608342
+          github-token: ${{ github.token }}
+          path: prior-proof
+      - name: Verify two prior native comparisons and original observation failure retained
+        run: |
+          grep -F 'AUG_TIMING_AUDITED_GATE {"historical126Exact":true,"noWinnerForCensoredPair":true,"pairsBothVerified":2}' prior-proof/audited-summary.log
+          python3 - <<'PY'
+          import json
+          x=json.load(open('prior-proof/original-summary/timing-summary.json'))
+          assert all(not p['bothVerifiedComparable'] and p['winner'] is None for p in x['pairs'].values())
+          print("AUG_HOLDOUT_PREFLIGHT prior exact audited timing pairs; original no-winner receipt preserved")
+          PY
+  arms:
+    needs: preflight
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        threshold: [12, 16]
+    name: aug-holdout-s42-t${{ matrix.threshold }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 170
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Independent actual fresh native seed42 BN2
+        env:
+          HACK_INSTALL_TOTAL_THRESHOLD: ${{ matrix.threshold }}
+        run: bash tools/bitnode-engine-harness/run-ci.sh completion-comparison 42 on
+      - name: Verify actual native SF2 victory or classify terminal outcome
+        if: always()
+        run: python3 tools/bitnode-engine-harness/summarize-queue-completion.py arm ci-benchmark-results
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: aug-holdout-s42-t${{ matrix.threshold }}
+          path: ci-benchmark-results/
+          retention-days: 7
+  summary:
+    needs: [preflight,arms]
+    if: always() && needs.preflight.result == 'success' && !cancelled()
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: aug-holdout-s42-t*
+          path: arms
+      - run: python3 tools/bitnode-engine-harness/summarize-aug-timing-holdout.py arms holdout-summary | tee holdout-summary.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: aug-timing-holdout-summary
+          path: |
+            holdout-summary/
+            holdout-summary.log
+          retention-days: 7
