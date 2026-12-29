@@ -1,0 +1,33 @@
+name: Read-only early R2 native stage audit
+on:
+  push:
+    branches: [bb-corporation-native-matrix-pilot]
+    paths: [.github/workflows/corp-r2-native-gate-audit.yml]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api repos/${{ github.repository }}/actions/artifacts/18185693866/zip >/tmp/bn5.zip
+          echo '522dfce86a782f4a5d20e902f713ebc2b22e522bfb7529cff3293af9719836df  /tmp/bn5.zip' | sha256sum -c
+          python - <<'PY'
+          import json,zipfile,collections
+          d=json.loads(zipfile.ZipFile('/tmp/bn5.zip').read('5-fresh.json'))
+          print('STAGE_WORKERS',d['result']['workers'])
+          for x in d['rows']+[d['last']]:
+            if x['seconds']<730: continue
+            divs=[{'name':q['name'],'rev':q['revenue'],'exp':q['expenses'],'rp':q['rp'],'research':q['research'],'ads':q['ads'],'cities':sum(z['office'] is not None for z in q['cities']),'warehouses':sum(z['warehouse'] is not None for z in q['cities']),'minOffice':min((z['office']['size'] for z in q['cities'] if z['office']),default=0),'minWH':min((z['warehouse']['level'] for z in q['cities'] if z['warehouse']),default=0),'peak':max((z['warehouse']['used']/z['warehouse']['size'] for z in q['cities'] if z['warehouse']),default=0),'products':[{k:p[k] for k in ['name','finished','progress','design','advertising','rating','ta1','ta2']} for p in q['products']]} for q in x['divisions']]
+            print('R2_SAMPLE',json.dumps({'seconds':x['seconds'],'phase':x['phase'],'funds':x['funds'],'offer':x['offer']['funds'],'revenue':x['revenue'],'expenses':x['expenses'],'divs':divs,'spend':x['spend']}))
+          log=[x for x in d['logJournal'] if 'round2' in x['name']]
+          print('R2_ACTION_COUNT',len(log))
+          for x in log[:35]+log[-35:]:print('R2_ACTION',json.dumps(x))
+          hold=[x for x in log if 'hold active' in x['line'] or 'waiting' in x['line'].lower()]
+          print('R2_HOLD_COUNT',len(hold))
+          for x in hold[:20]+hold[-10:]:print('R2_HOLD',json.dumps(x))
+          PY
