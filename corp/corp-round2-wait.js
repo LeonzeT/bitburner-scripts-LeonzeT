@@ -6403,6 +6403,54 @@ export async function main(ns) {
             }
             return factoryFlowChecks >= 3;
         }
+        function isAgriRealizedProfitDominant() {
+            try {
+                const a = c.getDivision(C.DIV_AGRI), total = getStableCorpCycleStats();
+                const agriNet=Number(a.lastCycleRevenue)-Number(a.lastCycleExpenses);
+                const net=Number(total.revenue)-Number(total.expenses);
+                return Number.isFinite(agriNet+net) && agriNet>0 && net>0 &&
+                    Number(a.lastCycleRevenue)>=Number(total.revenue)*.70;
+            } catch { return false; }
+        }
+        function getAgriCityRealizedShare(city) {
+            try {
+                const t=getAgriFlowNumbers(), a=c.getMaterial(C.DIV_AGRI,city,'Food'), b=c.getMaterial(C.DIV_AGRI,city,'Plants');
+                return clamp((Number(a.actualSellAmount)+Number(b.actualSellAmount))/Math.max(1,t.sell),.01,1);
+            } catch { return 0; }
+        }
+        // Classic route has no expanded dynamic allocator. A small cash-backed
+        // production package competes only after actual material fill, profitable
+        // output and real warehouse headroom. Never touches investment targets.
+        function tryClassicProductionLedSpend(reserve,bestOffer,materialFilled) {
+            if (useBn3ExpandedTobaccoRound2() || !materialFilled ||
+                !isAgriRealizedProfitDominant() || !sustainedFactoryFlowHeadroom()) return null;
+            const goal=useBn3Hard5tGoal()?C.MIN_ROUND2:offerGoal(policy,2,C.MIN_ROUND2);
+            if (Number(c.getInvestmentOffer().funds)>=goal*.90) return null;
+            const finance=getBn3LateFinanceProfile(bestOffer);
+            const funds=Number(c.getCorporation().funds), profit=Number(finance.profit);
+            const floor=Math.max(reserve+5e9,funds*.25);
+            if (!(funds>floor && profit>0)) return null;
+            const options=[];
+            for (const name of ['Smart Factories',...C.ROUND2_BN3_LATE_EMPLOYEE_UPGRADES]) {
+                const level=c.getUpgradeLevel(name), cap=name==='Smart Factories'?16:7;
+                if(level>=cap)continue;
+                const cost=c.getUpgradeLevelCost(name);
+                const gain=name==='Smart Factories'?estimateBn3SmartFactoriesRelativeGain():estimateBn3EmployeeUpgradeRelativeGain(name);
+                if (!(cost>0 && gain>0 && Number.isFinite(gain) && canSpend(cost,floor)))continue;
+                const payback=cost/(profit*gain);
+                if(payback<=8*3600) options.push({name,level,cost,gain,payback});
+            }
+            options.sort((a,b)=>a.payback-b.payback||a.cost-b.cost||a.name.localeCompare(b.name));
+            const chosen=options[0];
+            if (!chosen || !readFactoryFlowHeadroom() || !canSpend(chosen.cost,floor))return null;
+            if(c.getUpgradeLevel(chosen.name)!==chosen.level || c.getUpgradeLevelCost(chosen.name)!==chosen.cost)return null;
+            const before=Number(c.getCorporation().funds);
+            c.levelUpgrade(chosen.name);
+            if(c.getUpgradeLevel(chosen.name)!==chosen.level+1)return null;
+            factoryFlowChecks=0;factoryFlowLastAt=-Infinity;
+            log(ns,'INFO: classic production-led upgrade '+JSON.stringify({...chosen,floor,before,after:Number(c.getCorporation().funds)}));
+            return `${chosen.name} -> ${chosen.level+1}`;
+        }
         function getBn3DynamicLateCandidates(reserve, bestOffer, materialFilled, stagnantChecks) {
             if (!isBn3LateValuationSpendReady(bestOffer, materialFilled, stagnantChecks))
                 return [];
@@ -6412,7 +6460,8 @@ export async function main(ns) {
             const productGuard = hasActiveTobaccoDevelopment() || shouldFreezeBn3LeanTobaccoProductCycle(bestOffer)
                 ? 0
                 : getTobaccoProductInvestment(bestOffer);
-            const prioritizeLateTobaccoExpansion = shouldPrioritizeBn3LateTobaccoExpansion(bestOffer, stagnantChecks);
+            const productionLed = isAgriRealizedProfitDominant() && sustainedFactoryFlowHeadroom();
+            const prioritizeLateTobaccoExpansion = shouldPrioritizeBn3LateTobaccoExpansion(bestOffer, stagnantChecks) && !productionLed;
             const tobaccoShare = getBn3TobaccoValueShare();
             const finance = getBn3LateFinanceProfile(bestOffer);
             const throughputBias = finance.margin < 0.45 ? 1.15 : 1.0;
@@ -6560,7 +6609,8 @@ export async function main(ns) {
                 const { finishedProducts } = getTobaccoProductStats();
                 const stageBias = finishedProducts > 0 ? 1.0 : 0.85;
                 const floor = reserve + productGuard;
-                const target = getBn3LateEmployeeUpgradeTarget(bestOffer, stagnantChecks);
+                const baseTarget = getBn3LateEmployeeUpgradeTarget(bestOffer, stagnantChecks);
+                const target = productionLed ? Math.max(baseTarget,7) : baseTarget;
                 for (const upg of C.ROUND2_BN3_LATE_EMPLOYEE_UPGRADES) {
                     if (c.getUpgradeLevel(upg) >= target)
                         continue;
@@ -6603,7 +6653,8 @@ export async function main(ns) {
                             label: `Agriculture ${city} office`,
                             cost,
                             floor,
-                            relGain: estimateBn3AgriOfficeRelativeGain(city, nextTarget, getRound2AgriJobs(nextTarget)) * throughputBias,
+                            relGain: estimateBn3AgriOfficeRelativeGain(city, nextTarget, getRound2AgriJobs(nextTarget)) * throughputBias *
+                                (productionLed ? getAgriCityRealizedShare(city) : 1),
                             bestOffer,
                             perform: () => {
                                 if (!canSpend(cost, floor) || !canSupportBn3Expansion(additionalEmployees, additionalMoraleOffices))
@@ -7470,6 +7521,8 @@ export async function main(ns) {
             const dynamicLateAction = tryBn3DynamicLateSpendStep(reserve, bestOffer, postfillActive, stagnantChecks);
             if (dynamicLateAction)
                 return ret('bn3-dynamic-late', dynamicLateAction);
+            const classicProductionAction=tryClassicProductionLedSpend(reserve,bestOffer,materialFilled);
+            if(classicProductionAction) return ret('bn3-classic-production-led',classicProductionAction);
             const dummyAction = expandedTobacco && postfillActive
                 ? null
                 : (shouldAllowBn3LateDummyCandidate(bestOffer, stagnantChecks)
