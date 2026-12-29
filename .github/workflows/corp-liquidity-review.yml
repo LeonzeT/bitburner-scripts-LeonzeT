@@ -58,3 +58,5 @@ jobs:
           name: native-corp-liquidity-review
           path: review-evidence/
           retention-days: 7
+
+# Retry fixture initialization with native market state and specific receipt diagnostics.
