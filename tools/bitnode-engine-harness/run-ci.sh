@@ -12,6 +12,11 @@ probe="${4:-full}"
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 out="$root/ci-benchmark-results"
 mkdir -p "$out" "$RUNNER_TEMP/bitnode-work"
+if [[ "${HACK_AUG_TIMING_EXPERIMENT:-0}" == 1 ]]; then
+  [[ "$mode" == completion-comparison && "$policy" == on ]]
+  [[ "${HACK_INSTALL_TOTAL_THRESHOLD:-}" == 12 || "${HACK_INSTALL_TOTAL_THRESHOLD:-}" == 16 ]]
+  export HACK_AUG_TIMING_TRACE_JSONL="$out/aug-timing-events.jsonl"
+fi
 if [[ "${HACK_STOP_ON_NATIVE_ERROR:-0}" == 1 ]]; then export HACK_TERMINAL_JSONL="$out/terminal-errors.jsonl"; fi
 profile="$RUNNER_TEMP/synthetic-profile.gz"
 # The harness reads only the sourceFiles map from this minimal envelope.
@@ -98,6 +103,9 @@ else
     export HACK_DURATION_SECONDS=14400 HACK_REQUIRE_GANG=1 BN_STOP_AFTER_AUG_SECONDS=900
   fi
   export BN_AUTOPILOT_CONFIG_JSON="$(python3 -c 'import json,sys; p=json.loads(sys.argv[1]); p["early-aug-budget-pilot"]=sys.argv[2]=="on"; print(json.dumps(p))' "$config" "$policy")"
+  if [[ "${HACK_AUG_TIMING_EXPERIMENT:-0}" == 1 && "$HACK_INSTALL_TOTAL_THRESHOLD" == 16 ]]; then
+    export BN_AUTOPILOT_CONFIG_JSON="$(python3 -c 'import json,sys; p=json.loads(sys.argv[1]); p["install-at-aug-plus-nf-count"]=16; print(json.dumps(p))' "$BN_AUTOPILOT_CONFIG_JSON")"
+  fi
   entry=autopilot.js
   if [[ "$mode" == contract-probe ]]; then
     unset BN_REQUIRE_AUTOPILOT
@@ -132,6 +140,7 @@ fi
 printf 'mode=%s\nseed=%s\npolicy=%s\nprobe=%s\nsource_files=synthetic SF1=3 SF4=3 SF10=3\nmodule_adapter=file-esm\nrevision=%s\nengine=5b36fe243bf74d3b667a9224f3a8579e61b24f28\n' "$mode" "$seed" "$policy" "$probe" "$(git -C "$root" rev-parse HEAD)" > "$out/manifest.txt"
 printf 'seed_preimport=%s\nhost_yield_immediate=%s\nworker_map_realm=%s\nstop_on_native_error=%s\n' "${HACK_SEED_PREIMPORT:-0}" "${HACK_HOST_YIELD_IMMEDIATE:-0}" "${HACK_WORKER_MAP_REALM:-0}" "${HACK_STOP_ON_NATIVE_ERROR:-0}" >> "$out/manifest.txt"
 printf 'timer_single_scan=%s\ntimer_indexed_queue=%s\n' "${HACK_TIMER_SINGLE_SCAN:-0}" "${HACK_TIMER_INDEXED_QUEUE:-0}" >> "$out/manifest.txt"
+if [[ "${HACK_AUG_TIMING_EXPERIMENT:-0}" == 1 ]]; then printf 'install_total_threshold=%s\ntiming_observer=1\n' "$HACK_INSTALL_TOTAL_THRESHOLD" >> "$out/manifest.txt"; fi
 printf 'duration_seconds=%s\nsample_seconds=%s\njest_wall_timeout_ms=%s\nshell_wall_limit=%s\nstrategy_config=%s\n' "$HACK_DURATION_SECONDS" "$HACK_SAMPLE_SECONDS" "$HACK_WALL_TIMEOUT_MS" "$host_limit" "${BN_AUTOPILOT_CONFIG_JSON:-}" >> "$out/manifest.txt"
 set +e
 timeout --kill-after=15s "$host_limit" bash "$root/tools/bitnode-engine-harness/run-bitnode.sh" "$profile" "$expected" "$root" 2 "$entry" "$args" 2>&1 | tee "$out/runner.log"
