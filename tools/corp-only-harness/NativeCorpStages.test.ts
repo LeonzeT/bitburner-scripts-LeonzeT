@@ -180,6 +180,8 @@ function snapshot(div:any,city:string){
         funds:Player.corporation!.funds,round:Player.corporation!.fundingRound,revenue:div.lastCycleRevenue,expenses:div.lastCycleExpenses};
 }
 function noErrors(){expect(ErrorState.Errors.map(x=>({script:x.scriptName,message:x.message}))).toEqual([])}
+// Bind the host monotonic clock before Jest installs fake game time.
+const hostHrtime=process.hrtime.bigint.bind(process.hrtime);
 const cases:[number,string][]=[[3,"fresh"],[5,"fresh"],[5,"seller"],[6,"fresh"],[9,"fresh"],[11,"fresh"]];
 const selected=cases.filter(([n,s])=>process.env.CORP_CASE===n+"-"+s);
 if(selected.length!==1)throw Error("One independent CORP_CASE required per process");
@@ -191,7 +193,7 @@ test.each(selected)("native staged corporation BN%s %s",async(node,scenario)=>{
   const {corp}=await init(node,scenario);
   const profile=JSON.parse(txt("/Temp/corp-policy.txt"));
   expect(profile.node).toBe(node);expect(Number(profile.live.CorporationValuation)).toBeGreaterThan(0);
-  const horizon=Number(process.env.CORP_HORIZON||7200), goal=process.env.CORP_GOAL||"round1",start=Date.now(),hostStart=process.hrtime.bigint(), rows:any[]=[],workers:any[]=[],events:any[]=[],logJournal:any[]=[],cashEvents:any[]=[];
+  const horizon=Number(process.env.CORP_HORIZON||7200), goal=process.env.CORP_GOAL||"round1",start=Date.now(),hostStart=hostHrtime(), rows:any[]=[],workers:any[]=[],events:any[]=[],logJournal:any[]=[],cashEvents:any[]=[];
   expect(["round1","round2","round3","ipo"].includes(goal)).toBe(true);
   const goalRound=goal==="ipo"?null:Number(goal.slice(5));
   const ledger=()=>Number((Player as any).moneySourceA?.corporation??0);
@@ -239,7 +241,7 @@ test.each(selected)("native staged corporation BN%s %s",async(node,scenario)=>{
     }
     if(goal==="ipo"&&firstPublic!==null&&at()>=firstPublic+600&&dividendEvents>0){endReason="public-dividends-observed";break}
   }
-  const last=snap(),result={node,scenario,seed:Number(process.env.HACK_SEED||0),goal,horizon,profile:profile.live,terminal:endReason,last:stage(),hostSeconds:Number(process.hrtime.bigint()-hostStart)/1e9,bestByRound,events,cashEvents,spend,workers,dividendEvents,dividendTotal,dividendOther,errors:ErrorState.Errors.map(x=>({script:x.scriptName,message:x.message})),consoleErrors};
+  const last=snap(),result={node,scenario,seed:Number(process.env.HACK_SEED||0),goal,horizon,profile:profile.live,terminal:endReason,last:stage(),hostSeconds:Number(hostHrtime()-hostStart)/1e9,bestByRound,events,cashEvents,spend,workers,dividendEvents,dividendTotal,dividendOther,errors:ErrorState.Errors.map(x=>({script:x.scriptName,message:x.message})),consoleErrors};
   writeFileSync(resolve(process.env.CORP_RESULT_DIR!,node+"-"+scenario+".json"),JSON.stringify({result,rows,last,logJournal}));
   console.log("CORP_STAGE_RESULT "+JSON.stringify({...result,cashEvents:cashEvents.filter(x=>x.source==="private equity"),workers:workers.filter(x=>/corp-round|corp-setup|corp-autopilot/.test(x.name)),last:result.last}));
   expect(Player.corporation).toBe(corp);noErrors();expect(consoleErrors).toEqual([]);
