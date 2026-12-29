@@ -1,0 +1,29 @@
+name: BN2 scoped policy installer package review
+on:
+  push:
+    branches: [bb-bn2-aug-default-review]
+    paths: ['.github/workflows/bn2-aug-default-package.yml']
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Exact reviewed code and only targeted package changes
+        run: |
+          base=a902282eec252d04b671cf788c0df6618e0796e4
+          git merge-base --is-ancestor "$base" HEAD
+          git diff --exit-code "$base" HEAD -- . ':!autopilot.js' ':!helpers.js' ':!manifest.json' ':!tools/bn2-aug-default-review/' ':!.github/workflows/bn2-aug-default-review.yml' ':!.github/workflows/bn2-aug-default-package.yml'
+          git diff --check "$base" HEAD
+          test "$(git hash-object autopilot.js)" = a31fe6deb3455282a5f986240c31f6487a81e083
+          test "$(git hash-object helpers.js)" = c7f8e0db2e6424814732d6c6a336c14c9467a5ac
+          node --check autopilot.js
+          node --check helpers.js
+          node tools/bn2-aug-default-review/verify-package.mjs
