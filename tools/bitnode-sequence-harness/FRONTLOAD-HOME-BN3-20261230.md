@@ -14,3 +14,25 @@ Policy mock tests only for transaction structure, affordability and one-reset co
 If both actual startups clean and native evidence complete, root approved one matched actual first-credit pair (fresh again, no resume), up to120h=432000 native seconds, 150m Jest/155m shell/170m Actions max, max-parallel1 standard public free runner, counterfactual modeled casino timing same. Observer stops after actual verified BN3→BN3 SF3.1 earned native transition, actual source inventory adds credit, not five-credit sequence target; this is a read-only stop observation and does not change native transition or route. True native event time is primary; measured host processing separate; if one arm runtime error, timeout or game-censor, no matched completion-time winner. Save exact native clock/credit/reset/ledger, model assumptions, host timing and final cash/augmentation progression where recorded. No auto further seed or rollout. Existing 360h prior sequence result remains unchanged and independent.
 
 Current staging branch bitnode-frontload-home-pilot: separate policy module policies/frontload-home.js, default-off AP hook, optional observer, paired runner and summary. Shared resource repair not yet ported; no frontload workflow launched. Changes remain isolated until strict native gate.
+
+## Terminal actual matched first-credit benchmark
+
+[52574465392](https://github.com/LeonzeT/bitburner-scripts-LeonzeT/actions/runs/52574465392), frozen run e0af79e88678133156dc7bbc2f2f11762d7bbd96, summary162690948908: FRONTLOAD_GATE tier1 bothVerified=true, configDiff only frontload-home-pilot. BOTH real native BN3→BN3 SF3.1 exact credit and true source inventory SF1.2/3.1/4.3/5.1, strict zero errors/provenance problems, 45 exact matching earlier startup rows and model events/reset/receipt/RNG at8100s per arm (control3264993032/frontload1593900389). Same actual fresh seed0 common prefix and native modeled assumptions, not measured real UI timing. Total native clock includes all actual bootstrap and ordinary augmentation resets and assumed UI wait. No other seed.
+
+| Actual native outcome | Normal modeled | Two-payout frontload |
+|---|---:|---:|
+| First SF3.1 victory seconds | 153832.526 | 144147.876 |
+| Actual native reset epoch | 1767379432526 | 1767369747876 |
+| Actual aug resets | 13 | 14 (includes one no-aug bootstrap) |
+| Modeled casino payouts | 14 | 15 |
+| Exact valid native checkpoints | 854 | 800 |
+| Valid cleanup seconds (not victory) | 153900 | 144180 |
+| Last valid regular checkpoint | 153720 | 144000 |
+| Measured processing host seconds | 627.1066732 | 766.0804091 |
+| Actual pre-credit hack skill | 6002 | 6000 |
+| Actual pre-credit RAM GB | 524288 | 262144 |
+| Last regular sampled CPU cores | 6 | 5 |
+| Actual pre-credit wallet | 12.840669467T | 70.031104352T |
+| Actual pre-credit cumulative hacking | 149.906386662T | 134.093627867T |
+
+Frontload shorter9684.650s = 2h41m24.65s, 6.2955801688% lower native elapsed time. Host compute separately higher for frontload (different VMs/workload), not a speedup claim. Source credit not inferred from last sample (which predates actual transition); exact native event observed153832.6 vs144148.0. No forced fixture reset or cash gift besides explicitly modeled native casino/infiltration. Both native winning ticks Red Pill and daemon root true, hack6002/6000; zero gang members. Persistent intelligence66/65 and exp3603.92311/3466.51517. Cleanup RNG262821935/662615368 is valid cleanup clock, not exact credit RNG. No conclusion that earlier cash or RAM alone caused all difference; same seed but divergent gameplay, including different reset and stock/faction trajectory. [Exact startup receipt proof](https://github.com/LeonzeT/bitburner-scripts-LeonzeT/blob/bitnode-frontload-home-pilot/tools/bitnode-sequence-harness/FRONTLOAD-HOME-BN3-20261230.md). User approved a distinct third-payout variant only after this completed pair. No production changes, no extra seed or two-arm rerun.
