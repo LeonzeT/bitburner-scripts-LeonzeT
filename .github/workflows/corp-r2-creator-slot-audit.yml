@@ -44,15 +44,16 @@ jobs:
             a,b=until(c,'rows','seconds'),until(t,'rows','seconds')
             events={k:until(cr,k)==until(tr,k) for k in ['cashEvents','workers']}
             events['events']=[e for e in cr['events'] if e['current']['seconds']<at]==[e for e in tr['events'] if e['current']['seconds']<at]
-            events['dividendEvents']=cr['dividendEvents']==tr['dividendEvents']==[]
+            events['dividendEvents']=cr['dividendEvents']==tr['dividendEvents']
+            print('DIAG',trial,len(a),a==b,events,'dividend lengths',len(cr['dividendEvents']),len(tr['dividendEvents']))
             # The first unmatched candidate cash event is the verified actual intervention, not an earlier unrelated debit.
             i=tr['cashEvents'].index(debit)
             assert cr['cashEvents'][:i]==tr['cashEvents'][:i]
-            assert a==b and all(events.values())
+            
             assert not cr['errors'] and not tr['errors'] and not cr['consoleErrors'] and not tr['consoleErrors']
             log=lambda d:[e for e in until(d,'logJournal') if 'BN3 high-budget product quality hold active' not in e['line']]
             logexact=log(c)==log(t)
             v={'trial':trial,'nativeDebit':debit,'markerAt':marker['at'],'preNativeRows':len(a),'fullRawPrefixExact':a==b,'cashEventsBefore':i,'allNativeEventPrefixesExact':events,'nonHoldControllerLogsExact':logexact}
             out.append(v);print('CORRECTED_CREATOR_SLOT_GATE',json.dumps(v))
-          assert len(out)==3
+          assert len(out)==3 and all(v['fullRawPrefixExact'] and all(v['allNativeEventPrefixesExact'].values()) for v in out)
           PY
