@@ -1,0 +1,78 @@
+name: Bounded native BN3 contractor recovery diagnostic
+on:
+  push:
+    branches: [bitnode-sequence-contractor-diagnostic]
+    paths: ['.github/workflows/bitnode-contractor-diagnostic.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  natural:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Confirm frozen sequence runtime and syntactic entry point
+        run: |
+          git diff --exit-code 52c4d693eb43230b2ca4b78c7080ceb553ecaa78 HEAD -- . ':!tools/bitnode-sequence-harness/ContractorRecoveryDiagnostic.test.ts' ':!tools/bitnode-sequence-harness/run-contractor-diagnostic-native.sh' ':!tools/bitnode-sequence-harness/run-contractor-diagnostic-ci.sh' ':!tools/bitnode-sequence-harness/summarize-contractor-diagnostic.py' ':!.github/workflows/bitnode-contractor-diagnostic.yml'
+          bash -n tools/bitnode-sequence-harness/run-contractor-diagnostic-ci.sh tools/bitnode-sequence-harness/run-contractor-diagnostic-native.sh
+      - name: Actual no-gift BN3 natural replay
+        run: bash tools/bitnode-sequence-harness/run-contractor-diagnostic-ci.sh natural
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: contractor-natural
+          path: contractor-diagnostic-results/natural/
+          retention-days: 7
+  controls:
+    needs: natural
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        lane: [release, hold]
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Actual fixture occupancy control after first exact native error
+        env:
+          LANE: ${{ matrix.lane }}
+        run: bash tools/bitnode-sequence-harness/run-contractor-diagnostic-ci.sh "$LANE"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: contractor-${{ matrix.lane }}
+          path: contractor-diagnostic-results/${{ matrix.lane }}/
+          retention-days: 7
+  summary:
+    needs: [natural,controls]
+    if: always() && !cancelled()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: contractor-*
+          path: downloaded
+      - run: |
+          mkdir -p diagnostic
+          for lane in natural release hold; do
+            if [[ -d downloaded/contractor-$lane ]]; then mv downloaded/contractor-$lane diagnostic/$lane; fi
+          done
+          python3 tools/bitnode-sequence-harness/summarize-contractor-diagnostic.py diagnostic
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: contractor-diagnostic-summary
+          path: diagnostic/summary.json
+          retention-days: 7
