@@ -1,0 +1,103 @@
+name: R1 freeze maintenance native diagnostic
+on:
+  push:
+    branches: [bb-round1-freeze-maintenance-pilot]
+    paths: [.github/workflows/corp-round1-freeze-diagnostic.yml]
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    strategy:
+      fail-fast: false
+      matrix:
+        arm: [control, candidate]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Pinned source and native preflight
+        env:
+          ARM: ${{ matrix.arm }}
+        run: |
+          set -euo pipefail
+          root="$PWD"
+          engine="$RUNNER_TEMP/corp-native-engine"
+          scripts="$RUNNER_TEMP/corp-native-scripts"
+          mkdir -p "$root/evidence"
+          base=545487fd3fa3b847d03b0382bcfa6535a8610762
+          candidate=2c3730a7ad960f5b65f3629a1bc45c385a0c64ea
+          ref="$base"; if [ "$ARM" = candidate ]; then ref="$candidate"; fi
+          git worktree add --detach "$scripts" "$ref"
+          test "$(git -C "$scripts" rev-parse HEAD)" = "$ref"
+          git diff --name-only "$base" "$candidate" | grep -Fx corp/corp-round1.js
+          git clone --quiet --depth 1 --branch v3.0.2 https://github.com/bitburner-official/bitburner-src.git "$engine"
+          test "$(git -C "$engine" rev-parse HEAD)" = 5b36fe243bf74d3b667a9224f3a8579e61b24f28
+          cp tools/corp-only-harness/NativeCorpRound1.test.ts "$engine/test/jest/NativeCorpRound1.test.ts"
+          liq=cb9c6cce989931309e2b62301eedb82e6b57d040
+          git show "$liq:tools/corp-liquidity-review/RunnerSeedBootstrap.cjs" > "$engine/test/jest/RunnerSeedBootstrap.cjs"
+          git show "$liq:tools/corp-liquidity-review/jest.runner-rng.config.cjs" > "$engine/jest.runner-rng.config.cjs"
+          cd "$engine"
+          npm ci --cache "$RUNNER_TEMP/corp-native-npm-cache" --ignore-scripts --no-audit --no-fund > "$root/evidence/npm.log" 2>&1
+          node - <<'JS'
+          const fs=require('node:fs');
+          const pkg='node_modules/@sinonjs/fake-timers/package.json';
+          if(JSON.parse(fs.readFileSync(pkg,'utf8')).version!=='10.3.0')throw Error('Unexpected fake-timers version');
+          const file='node_modules/@sinonjs/fake-timers/src/fake-timers-src.js';
+          const source=fs.readFileSync(file,'utf8');
+          const anchor='const originalSetTimeout = _global.setImmediate || _global.setTimeout;';
+          if(source.split(anchor).length!==2)throw Error('Unexpected timer-source anchor');
+          fs.writeFileSync(file,source.replace(anchor,'const originalSetTimeout = require("node:timers").setImmediate;'));
+          JS
+          export HACK_SCRIPTS="$scripts" CORP_RESULT_DIR="$root/evidence" HACK_SEED=0 CORP_HORIZON=1100 CORP_CASE=5-fresh CORP_DENSE=1
+          timeout --kill-after=10s 12m ./node_modules/.bin/jest --config "$engine/jest.runner-rng.config.cjs" --runInBand test/jest/NativeCorpRound1.test.ts 2>&1 | tee "$root/evidence/native.log"
+          test "$(grep -c 'CORP_R1_RESULT {' "$root/evidence/native.log")" = 1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: r1-freeze-diagnostic-${{ matrix.arm }}
+          path: evidence/
+  compare:
+    needs: native
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: r1-freeze-diagnostic-*
+          path: evidence
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api repos/${{ github.repository }}/actions/artifacts/18181939048/zip >/tmp/prior.zip
+          echo 'e631879532ce89040aa9c9d8eb8a2ef07c28ed8f0b10777a2d4e500d8a245ba2  /tmp/prior.zip' | sha256sum -c
+          python - <<'PY'
+          import json,zipfile
+          prior=json.loads(zipfile.ZipFile('/tmp/prior.zip').read('5-fresh.json'))
+          c=json.load(open('evidence/r1-freeze-diagnostic-control/5-fresh.json'))
+          t=json.load(open('evidence/r1-freeze-diagnostic-candidate/5-fresh.json'))
+          assert c['rows']==prior['rows'][:len(c['rows'])], 'prior normalized prefix drift'
+          print('FREEZE_DIAGNOSTIC_PREFIX',len(c['rows']))
+          def summary(x):
+            a=[d for d in x.get('agri',[]) if d]
+            return {'seconds':x['seconds'],'offer':x['offer'],'funds':x['funds'],'rev':x['revenue'],'exp':x['expenses'],'peak':max((d['used']/d['size'] for d in a),default=0),'avg':sum(d['used']/d['size'] for d in a)/len(a) if a else 0,'prod':sum(d['foodProd']+d['plantsProd'] for d in a),'sell':sum(d['foodSell']+d['plantsSell'] for d in a),'buys':sum(b['buy'] for d in a for b in d['boost'].values()),'sales':sum(b['sale'] for d in a for b in d['boost'].values()),'orders':sum(str(b['order']).startswith('MAX*(INV-') for d in a for b in d['boost'].values())}
+          for n,d in [('control',c),('candidate',t)]:
+            j=d['logJournal']; freeze=next((x for x in j if 'freeze=on' in x['line']),None)
+            print('FREEZE_DIAGNOSTIC_FIRST',n,json.dumps(freeze))
+            at=freeze['at'] if freeze else 850
+            for x in j:
+              if at-20<=x['at']<=at+150:print('FREEZE_EVENT',n,json.dumps(x))
+            for x in d['dense']:
+              if at-10<=x['seconds']<=at+180 and (x['seconds']%5==0):print('FREEZE_ROW',n,json.dumps(summary(x)))
+            print('FREEZE_DIAGNOSTIC_LAST',n,d['result']['terminal'],json.dumps(summary(d['result']['last'])))
+          print('FREEZE_DIAGNOSTIC_GATE',json.dumps({'baselineRowsExact':True,'candidateRowsSharedThrough730':c['rows'][:6]==t['rows'][:6],'controlErrors':c['result']['errors'],'candidateErrors':t['result']['errors']}))
+          assert c['rows'][:6]==t['rows'][:6]
+          PY
