@@ -1,0 +1,37 @@
+name: R3 terminal audit
+on:
+  push:
+    branches: [bitnode-r3-window-terminal-audit]
+    paths: [.github/workflows/r3-window-terminal-audit.yml]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Read verified raw artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api repos/${{ github.repository }}/actions/artifacts/18174844364/zip > /tmp/raw.zip
+          echo '68b188eb35bb9d5aec44f777049937d2b553be30ef97c1f7c362e2051393ba7f  /tmp/raw.zip' | sha256sum -c
+          python - <<'PY'
+          import zipfile,json,os
+          z=zipfile.ZipFile('/tmp/raw.zip')
+          print('FILES', z.namelist())
+          def find(name):
+            paths=[p for p in z.namelist() if p.endswith('/'+name) or p==name]
+            assert len(paths)==1,paths
+            return z.read(paths[0]).decode()
+          print('SUMMARY',find('r3-summary.json'))
+          for name in ['manifest.txt','workload.json','transitions.jsonl','terminal-errors.jsonl','corp-stage-events.jsonl']:
+            a=find(name)
+            print('FILE',name,'lines',len(a.splitlines()))
+            print(a if len(a)<90000 else a[:45000]+'\n...\n'+a[-45000:])
+          rows=[json.loads(s) for s in find('samples.jsonl').splitlines() if s]
+          print('SAMPLECOUNT',len(rows),'FIRST',json.dumps(rows[0]),'LAST',json.dumps(rows[-1]))
+          timing=[json.loads(s) for s in find('host-timing.jsonl').splitlines() if s]
+          print('TIMING',len(timing),json.dumps(timing[0]),json.dumps(timing[-1]))
+          PY
