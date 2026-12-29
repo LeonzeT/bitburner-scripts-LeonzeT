@@ -10,8 +10,24 @@ export const SEED_WINDOW = 20 * 60000;
 export const CASINO_WINDOW = 60 * 60000;
 const terminal = r => r && ['done','aborted'].includes(r.stage);
 export function readRecord(ns) {
-    try { return {ok:true,value:JSON.parse(ns.read(FRONTLOAD_HOME_RECORD)||'null')}; }
-    catch { return {ok:false,value:null}; }
+    try {
+        const value=JSON.parse(ns.read(FRONTLOAD_HOME_RECORD)||'null');
+        if(value===null)return {ok:true,value:null};
+        const r=value,stages=['done','aborted','first-armed','second-armed','first-casino','second-casino',
+            'first-returned','second-returned','ram-pending','reset-pending','core-pending'];
+        if(typeof r!=='object'||r.version!==1||!stages.includes(r.stage)||!Number.isFinite(r.nodeReset)||!Number.isFinite(r.firstEpoch))
+            return {ok:false,value:null};
+        if(!terminal(r)) {
+            if(r.firstEpoch!==r.nodeReset||!Number.isFinite(r.armedAt)||r.seedDeadline!==r.armedAt+SEED_WINDOW)
+                return {ok:false,value:null};
+            if((r.stage.startsWith('second')||r.stage==='core-pending')&&!(r.secondEpoch>r.firstEpoch))return {ok:false,value:null};
+            if(!r.stage.endsWith('-armed')&&(!Number.isFinite(r.launchedAt)||typeof r.token!=='string'||!r.token))
+                return {ok:false,value:null};
+            if(!r.stage.endsWith('-armed')&&!r.stage.endsWith('-casino')&&(!Number.isFinite(r.returnedAt)||r.callbackCasino<TARGET_CASINO))
+                return {ok:false,value:null};
+        }
+        return {ok:true,value:r};
+    } catch { return {ok:false,value:null}; }
 }
 export function writeRecord(ns,r) {
     ns.write(FRONTLOAD_HOME_RECORD,JSON.stringify(r),'w');
@@ -234,7 +250,7 @@ export function frontloadFail(ns,c,reason) {
     const {ok,value:r}=readRecord(ns);
     if(!ok){c.report("invalid record; skip");return false;}
     if(r?.nodeReset===c.resetInfo.lastNodeReset&&activeStage(r))return abortRecord(ns,r,reason,c.report);
-    if(!r&&c.enabled&&c.resetInfo.currentNode===3)
+    if((!r||r.nodeReset!==c.resetInfo.lastNodeReset)&&c.enabled&&c.resetInfo.currentNode===3)
         return abortRecord(ns,{version:1,nodeReset:c.resetInfo.lastNodeReset,firstEpoch:c.resetInfo.lastAugReset},reason,c.report);
     return false;
 }
