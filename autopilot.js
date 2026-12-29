@@ -704,7 +704,7 @@ export async function main(ns) {
         const stock = findScriptHelper('stockmaster',running,s=>s.args.includes('--corp-liquidity-pilot'));
         const creation = ['corp','corp-setup','corp-round1'].some(n=>findScriptHelper(n,running));
         const needed = corpRam('corp-round1');
-        const cash = ns.getServerMoneyAvailable('home');
+        const cash = (await getPlayerInfo(ns)).money;
         const floor=corporatePrice+snap.protectedCash;
         if (!stock || !Number.isFinite(needed) || (!creation && getFreeHomeRam()<needed) ||
             (cash<floor && cash+stocks<floor)) {
@@ -758,7 +758,7 @@ export async function main(ns) {
         const reserve = corpPlan.reserve ? Math.max(floor,protectedCash + corpSaved) : floor;
         corporateSnapshot = liquidityEnabled() && eligible && corpPlan.reserve === corporatePrice && !corpPlan.seed ? {protectedCash} : null;
         ns.write('/Temp/corp-funding.txt',JSON.stringify({...corpPlan,now,node,corpSaved,protectedCash,
-            reserve,needed,corpIncome,sampleCount:corpRates.length,liquidityPilot:liquidityEnabled(),aug:resetInfo.lastAugReset,nodeReset:resetInfo.lastNodeReset,owner:ns.pid},null,2),'w');
+            reserve,needed,corpIncome,sampleCount:corpRates.length,...(liquidityEnabled()?{liquidityPilot:true,aug:resetInfo.lastAugReset,nodeReset:resetInfo.lastNodeReset,owner:ns.pid}:{})},null,2),'w');
         return reserve;
     }
     /** Ensure the right corporation script is running after resets and manual restarts.
