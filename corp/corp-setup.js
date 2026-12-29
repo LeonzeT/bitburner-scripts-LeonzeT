@@ -387,8 +387,15 @@ export async function main(ns) {
         throw error;
     }
     if(nextTarget){
-        const args=ns.args.includes('--corp-growth-pilot')||ns.args.includes('--corp-q-focused')
-            ?withGrowthPilot(ns.args,readProfile(ns)):ns.args;
+        const args=(ns.args.includes('--corp-growth-pilot')||ns.args.includes('--corp-q-focused')
+            ?withGrowthPilot(ns.args,readProfile(ns)):ns.args).filter(x=>x!=='--r3-decision-window');
+        // Explicit persisted AP choice is consulted ONLY at actual R3 handoff.
+        // Earlier stages, their args and public manager remain unchanged.
+        if(normalizeScriptPath(nextTarget)===normalizeScriptPath(ROUND3_SCRIPT)){
+            let config=null;try{config=JSON.parse(ns.read('autopilot.js.config.txt')||'null');}catch{}
+            const enabled=Array.isArray(config)?config.some(e=>Array.isArray(e)&&e[0]==='r3-decision-window'&&e[1]===true):config?.['r3-decision-window']===true;
+            if(enabled)args.push('--r3-decision-window');
+        }
         handoff(ns,nextTarget,normalizeScriptPath(nextTarget)===normalizeScriptPath(AUTOPILOT_SCRIPT)?publicStageArgs(args):args);
     }
 }
