@@ -145,3 +145,5 @@ jobs:
           name: r3-window-native-frontload
           path: frontload-results/frontload/
           retention-days: 7
+
+# Retry preflight only: historical audit rawSha is canonical valid-row JSON hash.
