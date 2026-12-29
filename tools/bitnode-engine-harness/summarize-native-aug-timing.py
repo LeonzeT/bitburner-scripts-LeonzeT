@@ -38,7 +38,9 @@ def arm(d,seed,t,historical=False,prior126=False):
     if t==16:expected['install-at-aug-plus-nf-count']=16
     setup=(cfg==expected and m.get('mode')=='completion-comparison' and m.get('seed')==str(seed) and m.get('policy')=='on'
         and m.get('duration_seconds')=='172800' and m.get('sample_seconds')=='180' and m.get('jest_wall_timeout_ms')=='9000000' and m.get('shell_wall_limit')=='155m'
-        and m.get('seed_preimport')==m.get('host_yield_immediate')==m.get('worker_map_realm')==m.get('stop_on_native_error')=='1')
+        and m.get('seed_preimport')==m.get('host_yield_immediate')==m.get('worker_map_realm')==m.get('stop_on_native_error')=='1'
+        and m.get('source_files')=='synthetic SF1=3 SF4=3 SF10=3' and dict(r.get('startingProfile',{}).get('sourceFiles',[]))=={1:3,4:3,10:3}
+        and r.get('preimportRng') is True and r.get('workerMapRealm') is True)
     valid=[x for x in raw if x.get('nodeProgress') and not x.get('postError') and not x.get('postTransition') and isinstance(x.get('seconds'),(int,float)) and 0<=x['seconds']<=172800 and x.get('cycles')==5*x['seconds']]
     resets=r.get('resetHistory') or logrows(log,'NATIVE_AUG_RESET')
     tr=r.get('nodeTransition') or next(iter(logrows(log,'NATIVE_NODE_TRANSITION')),None)
