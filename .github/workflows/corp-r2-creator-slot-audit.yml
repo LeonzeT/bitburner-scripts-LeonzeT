@@ -1,0 +1,67 @@
+name: R2 creator slot raw event audit
+on:
+  push:
+    branches: [bb-corporation-native-matrix-pilot]
+    paths: [.github/workflows/corp-r2-creator-slot-audit.yml]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api repos/${{ github.repository }}/actions/artifacts/18188920731/zip > /tmp/candidate-42-5-fresh.zip
+          echo 'e01a66c47ad83dcf5f886f3f5a4fb9f0b15815cfc935aa5b54203f76d5050619  /tmp/candidate-42-5-fresh.zip' | sha256sum -c
+          gh api repos/${{ github.repository }}/actions/artifacts/18188745820/zip > /tmp/candidate-0-3-fresh.zip
+          echo '448f1d0d12c6f18395b6fd739352f9f6eb22c498bb1b537417349d9a9269fa40  /tmp/candidate-0-3-fresh.zip' | sha256sum -c
+          gh api repos/${{ github.repository }}/actions/artifacts/18188371265/zip > /tmp/control-0-5-fresh.zip
+          echo '1ea0b6a983541fc1ac9e3dbe176a6b1443a5b625ced216b28185a8aad0d3ec9f  /tmp/control-0-5-fresh.zip' | sha256sum -c
+          gh api repos/${{ github.repository }}/actions/artifacts/18187063479/zip > /tmp/control-42-5-fresh.zip
+          echo '9de1747d53cec3d637f53b259a7295d1af8b2652ca11b19f49427378e6afa820  /tmp/control-42-5-fresh.zip' | sha256sum -c
+          gh api repos/${{ github.repository }}/actions/artifacts/18186754607/zip > /tmp/candidate-0-5-fresh.zip
+          echo '97a0bea8fbe6b7545adef2097b0ad3c72946d16dde6f721b73fe129109c567a4  /tmp/candidate-0-5-fresh.zip' | sha256sum -c
+          gh api repos/${{ github.repository }}/actions/artifacts/18186619141/zip > /tmp/control-0-3-fresh.zip
+          echo 'f1a28898d432251a471e4f1f2f87efffe60dd3f7108b55a7454f8a893bcdecb8  /tmp/control-0-3-fresh.zip' | sha256sum -c
+          python - <<'PY'
+          import json,zipfile,glob
+          def load(p):
+           z=zipfile.ZipFile(p)
+           j=[n for n in z.namelist() if n.endswith('.json')]
+           print('FILES',p,j)
+           return json.loads(z.read(j[0]))
+          def diff(a,b,p=''):
+           if type(a)!=type(b):return [(p,a,b)]
+           if isinstance(a,dict):
+            out=[]
+            for k in sorted(a.keys()|b.keys()):
+             if k not in a or k not in b:out.append((p+'/'+k,a.get(k),b.get(k)))
+             else:out+=diff(a[k],b[k],p+'/'+k)
+            return out
+           if isinstance(a,list):
+            out=[]
+            if len(a)!=len(b):out.append((p+'/length',len(a),len(b)))
+            for i,(x,y) in enumerate(zip(a,b)):out+=diff(x,y,p+'/'+str(i))
+            return out
+           return [] if a==b else [(p,a,b)]
+          for trial in ['0-3-fresh','0-5-fresh','42-5-fresh']:
+           c=load('/tmp/control-'+trial+'.zip');t=load('/tmp/candidate-'+trial+'.zip')
+           print('KEYS',trial,list(c))
+           for k in c:
+            if isinstance(c[k],list):
+             x,y=c[k],t[k]
+             print('ARRAY',k,len(x),len(y))
+             for i,(u,v) in enumerate(zip(x,y)):
+              if u!=v:
+               print('FIRST_DIFF',trial,k,i,json.dumps(diff(u,v)[:12]),'control',json.dumps(u)[:1200],'candidate',json.dumps(v)[:1200]);break
+           for k in c:
+            if isinstance(c[k],list) and 'log' in k.lower():
+             for e in t[k]:
+              if 'creator minimum free-slot' in str(e):
+               print('MARKER',trial,str(e)[:800]);break
+          
+          PY
