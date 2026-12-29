@@ -1,0 +1,60 @@
+name: BN3 actual compiled corporation RAM diagnostic
+on:
+  push:
+    branches: [bitnode-bn3-diagnosis-pilot]
+    paths: ['.github/workflows/bn3-corp-ram-diagnostic.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  ram:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Source provenance and observer only diff
+        run: |
+          git diff --exit-code 4a7b0ab7ebd752c1c3b4b5474f96ce6a4e7e95ef HEAD -- . ':!tools/bitnode-sequence-harness/audit-bn3-history.py' ':!.github/workflows/bn3-history-audit.yml' ':!tools/bitnode-sequence-harness/BitNodeSequencePilot.test.ts' ':!tools/bitnode-sequence-harness/run-bn3-ram-diagnostic.sh' ':!.github/workflows/bn3-corp-ram-diagnostic.yml'
+          python3 - <<'PY'
+          import pathlib,subprocess
+          p='tools/bitnode-sequence-harness/BitNodeSequencePilot.test.ts'
+          old=subprocess.check_output(['git','show','4a7b0ab7ebd752c1c3b4b5474f96ce6a4e7e95ef:'+p]).decode()
+          assert old.replace('"Tasks/contractor.js","faction-manager.js"]','"Tasks/contractor.js","faction-manager.js","corp/corp.js","corp/corp-setup.js","corp/corp-round1.js","corp/corp-round2-buildout.js","corp/corp-round2-wait.js","corp/corp-round3.js","corp/corp-autopilot.js"]')==pathlib.Path(p).read_text()
+          PY
+      - name: Native actual no-gift fresh BN3 startup 600 seconds
+        run: bash tools/bitnode-sequence-harness/run-bn3-ram-diagnostic.sh legacy
+      - uses: actions/download-artifact@v4
+        with:
+          name: sequence-seed-0-legacy
+          run-id: 52453115931
+          github-token: ${{ github.token }}
+          path: legacy
+      - name: Read actual RAM and historical requirements (not causal proof)
+        run: |
+          python3 - <<'PY'
+          import json,pathlib
+          p=pathlib.Path('bn3-ram-diagnostic')
+          r=json.loads((p/'workload.json').read_text());assert not any(r[k] for k in ('nativeErrors','errors','consoleErrors'))
+          assert r['duration']==600 and r['startingHome']==32 and r['startingCash']==1262 and r['startingProfile']['sourceFiles']==[[1,2],[4,3],[5,1]]
+          c=r['ramCatalog'];print('BN3_ACTUAL_STAGE_RAM '+json.dumps(c))
+          for k in ('corp','corp-setup','corp-round1','corp-round2-buildout','corp-round2-wait','corp-round3','corp-autopilot'): assert c['corp/'+k+'.js']>0
+          needed=max(c['corp/corp.js'],c['corp/corp-setup.js'],c['corp/corp-round1.js'])+32
+          s=[json.loads(l) for l in pathlib.Path('legacy/samples.jsonl').read_text().splitlines() if l.strip()]
+          pre=[v for v in s if v.get('sequence') and v['sequence']['step']==1 and not v['sequence']['corporation']]
+          def compact(v):
+            return None if v is None else {k:v.get(k) for k in ('seconds','cash','hack','homeRam','homeUsed','homeRamUpgradeCost','workers','stock','nodeIncome')}
+          def first(fn):return compact(next((v for v in pre if fn(v)),None))
+          print('BN3_RAM_WINDOWS '+json.dumps({'need':needed,'firstHomeCapacity':first(lambda v:v['homeRam']>=needed+16),'firstFreeEnough':first(lambda v:v['homeRam']-v['homeUsed']>=needed),'first512':first(lambda v:v['homeRam']==512),'firstCanAffordNextAt512':first(lambda v:v['homeRam']==512 and v['cash']>=v['homeRamUpgradeCost']),'firstHalfCashBudgetAt512':first(lambda v:v['homeRam']==512 and v['cash']>=2*v['homeRamUpgradeCost']),'lastPreCorp':compact(pre[-1])}))
+          print('BN3_RAM_GATE real compiled native stage RAM, no gifted cash/ram or strategy change')
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bn3-corp-ram-diagnostic
+          path: bn3-ram-diagnostic/
+          retention-days: 7
