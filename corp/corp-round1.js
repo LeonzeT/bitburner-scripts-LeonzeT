@@ -2384,7 +2384,7 @@ export async function main(ns) {
             for (const o of orders) {
                 if (!(o.units>0)) continue;
                 plannedCost += o.units*o.price;
-                if (plannedCost > budget + 1e-6) throw Error('Guarded R1 refill exceeded aggregate budget');
+                if (plannedCost > budget + Math.max(.01,budget*1e-12)) throw Error('Guarded R1 refill exceeded aggregate budget');
                 guardedRefillOrders.push([o.city,o.mat]);
                 c.buyMaterial(C.DIV_AGRI,o.city,o.mat,o.units/C.CYCLE_SECS);
             }
