@@ -1,0 +1,41 @@
+name: Native queue bounded pressure and full-size plain/profile follow-up
+on:
+  push:
+    branches: [bitnode-runner-timer-queue-pilot]
+    paths: ['.github/workflows/bitnode-queue-pressure-followup.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  high_plain:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: bash tools/bitnode-engine-harness/run-queue-fixtures.sh high-plain
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: queue-high-plain-profile
+          path: queue-fixture-results/
+          retention-days: 7
+  pressure:
+    needs: high_plain
+    if: always() && !cancelled()
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: bash tools/bitnode-engine-harness/run-queue-fixtures.sh pressure
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: queue-bounded-pressure
+          path: queue-fixture-results/
+          retention-days: 7
