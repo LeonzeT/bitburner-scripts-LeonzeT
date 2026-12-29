@@ -162,6 +162,9 @@ async function init(){
         div.updateWarehouseSizeUsed(w);
     }
     corp.funds=-50e9;
+    // Establish the synthetic balance-sheet baseline using actual native
+    // asset calculation; no fictitious first-cycle asset injection/offer spike.
+    corp.updateTotalAssets();corp.updateTotalAssets();
     root().writeToTextFile(ROOT_PHASE,"2");
     return {corp,div};
 }
