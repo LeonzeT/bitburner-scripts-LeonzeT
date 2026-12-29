@@ -3950,7 +3950,10 @@ export async function main(ns) {
             else {
                 stagnantChecks++;
             }
-            if (bestOffer >= round1Target * getRound1FreezeRatio())
+            // Optional investment freeze must account for the same real post-settlement
+            // working capital floor that native acceptance enforces. Never lower the original target.
+            const freezeTarget = Math.max(round1Target, offerGoal(policy, 1, C.ROUND1_ROUTE_TARGET, c.getCorporation().funds));
+            if (bestOffer >= freezeTarget * getRound1FreezeRatio())
                 spendingFrozen = true;
             if (!spendingFrozen) {
                 if (!phase2PrepDone) {
