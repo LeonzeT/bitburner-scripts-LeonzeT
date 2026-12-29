@@ -41,7 +41,12 @@ jobs:
                                   if v and all(isinstance(y,dict) and "seconds" in y for y in v):
                                       ts=[0,60,120,180,240,300,360,420,480,540,600,720,900,1200,1800,3600,5400,7200]
                                       compact=[min(v,key=lambda y:abs(y["seconds"]-t)) for t in ts]
-                                      print("LOW_SAMPLES",tag,n,k,json.dumps(compact,separators=(",",":"))[:28000])
+                                      print("LOW_SAMPLES",tag,n,k,json.dumps([{q:y.get(q) for q in ["seconds","phase","offer","funds","valuation","revenue","expenses","rp"]}|{"whPeak":max((a["used"]/a["size"] for a in y.get("agri",[])),default=0),"boost":sum(sum(b.get("stored",0) for b in a.get("boost",{}).values()) for a in y.get("agri",[])),"input":sum(a.get("water",0)+a.get("chem",0) for a in y.get("agri",[])),"prod":sum(a.get("foodProd",0)+a.get("plantsProd",0) for a in y.get("agri",[])),"sale":sum(a.get("foodSell",0)+a.get("plantsSell",0) for a in y.get("agri",[]))} for y in v],separators=(",",":")))
+                                  if k=="logJournal":
+                                      for line in v:
+                                          if any(q in line["line"] for q in ["refill active","boost deficit","boost passes","reinvest","boost trim","pressure relief","spend:","trigger-wait"]):
+                                              if line["at"]<1800 or "refill active" in line["line"]:
+                                                  print("LOW_JOURNAL",tag,line["at"],line["line"][:600])
                               elif isinstance(v,dict) and k in ("last","initial","terminal","accepted"):
                                   print("LOW_STATE",tag,n,k,json.dumps(v))
                   elif n.endswith(".log") and z.getinfo(n).file_size<20000000:
