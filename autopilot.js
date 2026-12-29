@@ -20,6 +20,7 @@ import {
 import { planFor as sequencePlanFor, nextTarget as sequenceNextTarget, projectVictory as sequenceProjectVictory } from './bitnode-sequence-pilot.js';
 const argsSchema = [ // The set of all command line arguments
     ['startup-shared-ram-pilot', false], // measured shared helper headroom, opt-in
+    ['frontload-home-third-payout-pilot', false], // separate optional second native soft reset after core purchase
     ['frontload-home-pilot', false], // BN3 isolated: native casino RAM purchases, one soft reset, second core
     ['contractor-admission-pilot', false], // resource-based contractor admission and HWGW coexistence reserve
     ['bn3-bootstrap-pilot', false], // experimental: defer optional HWGW manager on low-RAM BN3, retain ordinary daemon
@@ -484,7 +485,7 @@ export async function main(ns) {
             log_once(ns, 'WARNING: Casino startup deferred. ' + String(error).split('\n')[0]);
         }
         if (options['frontload-home-pilot'] && await frontloadHomeBootstrap(ns, {
-            enabled:true,resetInfo,ranCasino,
+            enabled:true,thirdPayout:options['frontload-home-third-payout-pilot'],resetInfo,ranCasino,
             query:(command,path,args)=>getNsDataThroughFile(ns,command,path,args),
             run:(command,path,args)=>runCommand(ns,command,path,args),
             wait:pid=>waitForProcessToComplete(ns,pid),
