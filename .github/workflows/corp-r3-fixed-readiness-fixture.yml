@@ -1,0 +1,99 @@
+name: Native R3 fixed readiness actual synthetic corporation fixture
+on:
+  push:
+    branches: [bb-corporation-native-matrix-pilot]
+    paths: [.github/workflows/corp-r3-fixed-readiness-fixture.yml]
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        arm: [control,candidate]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Pinned actual native fixture and R3 entry point
+        env:
+          ARM: ${{ matrix.arm }}
+        run: |
+          set -euo pipefail
+          root="$PWD"
+          engine="$RUNNER_TEMP/corp-native-engine"
+          scripts="$RUNNER_TEMP/corp-native-scripts"
+          mkdir -p "$root/evidence"
+          base=043feedb529a37c51cc26395abc2f3765c9c9314
+          candidate=15894f50b4f17ffb6548e3faa0aa19c96fe01388
+          ref="$base";if [ "$ARM" = candidate ];then ref="$candidate";fi
+          git worktree add --detach "$scripts" "$ref"
+          test "$(git -C "$scripts" rev-parse HEAD)" = "$ref"
+          test "$(git diff --name-only "$base" "$candidate")" = corp/corp-round3.js
+          node --check "$scripts/corp/corp-round3.js"
+          git clone --quiet --depth 1 --branch v3.0.2 https://github.com/bitburner-official/bitburner-src.git "$engine"
+          test "$(git -C "$engine" rev-parse HEAD)" = 5b36fe243bf74d3b667a9224f3a8579e61b24f28
+          test "$(git hash-object tools/corp-only-harness/NativeCorpR3Fixture.test.ts)" = 6bfa09f0b6d5a02fac8e2b4b46fee3cd223c1378
+          cp tools/corp-only-harness/NativeCorpR3Fixture.test.ts "$engine/test/jest/NativeCorpR3Fixture.test.ts"
+          liq=cb9c6cce989931309e2b62301eedb82e6b57d040
+          git show "$liq:tools/corp-liquidity-review/RunnerSeedBootstrap.cjs" > "$engine/test/jest/RunnerSeedBootstrap.cjs"
+          git show "$liq:tools/corp-liquidity-review/jest.runner-rng.config.cjs" > "$engine/jest.runner-rng.config.cjs"
+          cd "$engine"
+          npm ci --cache "$RUNNER_TEMP/corp-native-npm-cache" --ignore-scripts --no-audit --no-fund > "$root/evidence/npm.log" 2>&1
+          node - <<'JS'
+          const fs=require('node:fs');
+          const file='node_modules/@sinonjs/fake-timers/src/fake-timers-src.js';
+          if(JSON.parse(fs.readFileSync('node_modules/@sinonjs/fake-timers/package.json','utf8')).version!=='10.3.0')throw Error('version');
+          const source=fs.readFileSync(file,'utf8'),anchor='const originalSetTimeout = _global.setImmediate || _global.setTimeout;';
+          if(source.split(anchor).length!==2)throw Error('anchor');
+          fs.writeFileSync(file,source.replace(anchor,'const originalSetTimeout = require("node:timers").setImmediate;'));
+          JS
+          export HACK_SCRIPTS="$scripts" CORP_RESULT_DIR="$root/evidence" CORP_JOURNAL=1 CORP_GOAL=ipo CORP_HORIZON=7200 CORP_R3_FIXTURE=1 HACK_SEED=0 CORP_CASE=3-fresh
+          timeout --kill-after=10s 25m ./node_modules/.bin/jest --config "$engine/jest.runner-rng.config.cjs" --runInBand test/jest/NativeCorpR3Fixture.test.ts 2>&1 | tee "$root/evidence/native.log"
+          test "$(grep -c 'R3_FIXTURE_START {' "$root/evidence/native.log")" = 1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: r3-fixed-fixture-${{ matrix.arm }}
+          path: evidence/
+  compare:
+    needs: native
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: r3-fixed-fixture-*
+          path: evidence
+      - run: |
+          set -euo pipefail
+          python - <<'PY'
+          import json,pathlib
+          c,t=[json.load(open('evidence/r3-fixed-fixture-'+x+'/3-fresh.json')) for x in ('control','candidate')]
+          cr,tr=c['result'],t['result']
+          assert cr['fixtureStart']==tr['fixtureStart'], 'different actual fixture starts'
+          f=cr['fixtureStart'];assert f['state']['round']==2 and f['state']['offer']['round']==3 and len(f['setupCredits'])==2
+          def actual(d):
+            r=d['result'];f=r['fixtureStart'];l=d['last'];credits=[x for x in r['cashEvents'] if x['source']=='private equity' and x['at']>=f['at']]
+            logs=[x for x in d['logJournal'] if 'Round 3 debug:' in x['line'] and x['at']>=f['at']]
+            return {'terminal':r['terminal'],'end':l['seconds'],'elapsed':l['seconds']-f['at'],'round':l['round'],'public':l['public'],'firstPublic':r['firstPublic'],'dividendTotal':r['dividendTotal'],'dividendEvents':r['dividendEvents'],'credits':credits,'readyDebugCount':sum('missing=none' in x['line'] for x in logs),'quietDebugCount':sum('decisionQuiet=on' in x['line'] for x in logs),'firstDebug':logs[:2],'lastDebug':logs[-2:],'lastOffer':l['offer'],'lastFunds':l['funds'],'lastRevenue':l['revenue'],'lastExpenses':l['expenses'],'errors':r['errors'],'consoleErrors':r['consoleErrors']}
+          a,b=actual(c),actual(t)
+          out={'fixtureAt':f['at'],'actualOffer':f['state']['offer'],'actualFunds':f['state']['funds'],'actualRevenue':f['state']['revenue'],'actualExpenses':f['state']['expenses'],'actualThreshold':f['threshold'],'qualifyingFixtureStart':f['qualifying'],'control':a,'candidate':b}
+          print('R3_FIXED_NATIVE_FIXTURE '+json.dumps(out))
+          pathlib.Path('r3-fixed-fixture-summary.json').write_text(json.dumps(out,indent=2))
+          assert not a['errors'] and not b['errors'] and not a['consoleErrors'] and not b['consoleErrors']
+          assert b['credits'] and b['credits'][0]['round']==3 and b['credits'][0]['after']>=150e9,'native R3 credit proof absent'
+          assert b['quietDebugCount']>0 and b['public'] and b['dividendTotal']>0,'native post-R3 IPO/dividend proof absent'
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: r3-fixed-fixture-summary
+          path: r3-fixed-fixture-summary.json
