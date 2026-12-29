@@ -7,3 +7,39 @@ Workflow [e57b07d](https://github.com/LeonzeT/bitburner-scripts-LeonzeT/commit/e
 Observer-only fix in the disposable native harness: dedup now keyed by actual augmentation reset epoch plus native PID, not PID alone (native prestige resets PID counter); journal records epoch. No changes to actual autopilot, helpers, native gameplay, RNG, callbacks or config logic. Verify actual parsed threshold12/16 and ordinary8 at initial and post-reset launches where available; every actual reset epoch must show direct parsed config or actual active runtime waiting threshold (difference between ordinary/total counts4 vs8 in nonfloored values) with correct native epoch/age. All observed waiting thresholds must match; no infer from victory outcome. Native config persistence and bare callback args were independently proven in previous forensic audit. Explicitly record parsed epoch coverage and any direct waiting fallback; no unverified interval allowed. Actual full native BN2→BN1, SF2 credit0→1, native reset timestamp and strict zero errors, raw journal/transition/reset arrays equal corresponding logs, valid actual clock. Actual native time main endpoint, exact reset/NF/ordinary/Red Pill timing, aligned sample comparisons secondary; no winner from censor/failure/provenance uncertainty. Preserve prior artifacts; no rerun prior arms, no automatic further seeds or promotion. No sequence experiment.
 
 Monitor AUG_HOLDOUT_PREFLIGHT, NATIVE_AUG_RESET, NATIVE_NODE_TRANSITION, native terminal errors, AUG_TIMING_HOLDOUT_ARM/PAIR/GATE, artifacts aug-holdout-s42-t12/t16 and aug-timing-holdout-summary. Root monitors and reports.
+
+## Terminal evidence, 29 Dec 22:30 (UTC+8)
+
+[Native run 52532319259](https://github.com/LeonzeT/bitburner-scripts-LeonzeT/actions/runs/52532319259), [summary 162548290902](https://github.com/LeonzeT/bitburner-scripts-LeonzeT/actions/runs/52532319259/job/162548290902), all jobs successful. AUG_TIMING_HOLDOUT_GATE bothVerifiedComparable=true; both arms clean, actual parsed configuration and direct waiting threshold in **every** reset epoch (15/14 respectively), zero provenance failures, zero native or console errors, actual native victory/SF2 credit. PID reuse observer fix vindicated; no retrospective inferred configuration or missing epoch.
+
+| Seed42 | Threshold12 | Threshold16 |
+|---|---:|---:|
+| Actual victory game seconds | 80863.4 | 78348 |
+| Exact augmentation resets | 14 | 13 |
+| Verified actual config+waiting epochs | 15 | 14 |
+| Exact first install game seconds | 7504.204 | 7504.204 |
+| Final ordinary/NF levels | 98 / 45 | 98 / 50 |
+| First sampled Red Pill game seconds | 64080 | 59220 |
+| First sampled 4S game seconds | 34560 | 30420 |
+| First sampled NMI game seconds | 47700 | 40860 |
+| Valid final RNG | 2051150043 | 3197772632 |
+
+Threshold16 saved 2515.4 actual game seconds =41m55.4s (3.11068%). Red Pill/4S/NMI observations are sampled at 180s precision, not exact trigger instants. Identical first reset time and higher final NF at threshold16 preclude attributing all improvement to fewer NF purchases or earlier first install. Policy also changes the existing countdown denominator, not merely install readiness. No production experiment, sequence or new seed authorized here.
+
+## Combined evidence and scope
+
+| Matched seed | t12 actual victory s | t16 actual victory s | saved s | percent faster to victory (shorter elapsed time) |
+|---|---:|---:|---:|---:|
+| 0 | 81531.2 | 78343.6 | 3187.6 | 3.91% |
+| 42 (independent predeclared holdout) | 80863.4 | 78348 | 2515.4 | 3.11% |
+| 126 | 84957 | 78910.6 | 6046.4 | 7.12% |
+
+Aggregate 247351.6→235602.2 native seconds, 11749.4s saved (4.75008% less game time), unweighted per-seed mean absolute saving3916.47s (65m16.47s). Earlier two-seed audit corrected observer-only PID reuse using actual raw waiting logs across every epoch and historical seed126 exact replay; see linked report and audit 52531608342. All six arms actual native BN2 victories with no errors. Evidence is specifically fresh BN2 with SF1/4/10=3, early budget ON, corp OFF and all other frozen settings, not arbitrary nodes, source inventories, saves, or complete sequence comparisons. This supports considering a BN2-only default, not claiming universal improvement.
+
+## Proposed minimal rollout (not implemented or authorized)
+
+Current production branch inspection: `autopilot.js` argsSchema global numeric default12; `helpers.js::getConfiguration` applies config dictionary/entry-array to defaults then native `ns.flags` CLI parsing. `main_start` parses before native resetInfo is fetched; `startUp` persists generic user options BEFORE collecting resetInfo. Persistence currently serializes only nondefault values, silently losing an explicitly selected default12 on callback restart. The actual threshold expression is in the install policy and its downstream waiting/countdown/status logic. Do NOT set the global schema to16, pass a new CLI16 automatically on every restart, or mutate `options` and persist the derived value; any would leak the BN2 policy to other nodes or challenge user preferences.
+
+Recommended bounded change: leave the public global threshold12 and native flags behavior intact; calculate a separate effective total base threshold from actual `resetInfo.currentNode` only after successful reset info retrieval, at the existing install-policy threshold computation. If no explicitly configured threshold is present, choose BN2=16, all other nodes=12. Preserve explicit global CLI/config values (including12), using actual native parse/explicit-option detection rather than guessing based on numeric inequality, parse existing dictionary and entry-array config formats. For an explicit per-node option, consider a separate numeric `bn2-install-at-aug-plus-nf-count` with fallback16; global explicit override intentionally takes precedence to preserve existing user's all-node setting, otherwise explicit BN2 override applies only in BN2. Explain precedence in help/status; retain all explicit threshold entries, including values numerically equal to defaults, through the targeted persistence routine. Native CLI overrides same-key saved config; deleting the explicit global entry restores node default selection. Do not persist the derived automatic16 to global config. A simple explicit global override12 remains a valid opt-out. Avoid touching helper's behavior for unrelated scripts; use optional config metadata or an autopilot-local explicit key detector following the pinned native flags parser. Log resolved base threshold, source of choice and current BN exactly once per startup. Preserve SF11 adjustment/age/special cases and existing denominator unchanged except for selected base. No change to strategy other than default selection.
+
+Acceptance before rollout: real entry-point tests default BN2=16 vs BN1/BN3/BN8/BN9/other=12; CLI explicit12/16/other legal values; saved dictionary and array exact-default12 and nondefault values; CLI precedence over same-key persisted config; dedicated BN2 override (if adopted) no effect on other nodes; actual augmentation callback restart preserving explicit12 and automatic16 without persisting it; real BN2→BN1 and repeated node transition preserving user override but automatic fallback12, no prior node default leakage; help/error handling and RAM/startup admission, invalid or missing reset info fails safely/retries; SF11/age/Red Pill/favor/ordinary thresholds unchanged. Verify native effective config/wait/status over real reset epochs using corrected observer, and actual compiled native short cross-node replay; compare against exact t16 BN2 historical prefix and default t12 other-node control where settings match. Retain a reversible isolated candidate and report checks; no rollout or sequence launch until user explicitly approves.
