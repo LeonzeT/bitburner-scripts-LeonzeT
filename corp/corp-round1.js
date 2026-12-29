@@ -884,6 +884,7 @@ export async function main(ns) {
     const round1ExperimentalBoostTrimActive = {};
     const round1ExperimentalBoostTrimMode = {};
     const round1ExperimentalBoostTrimSellRates = {};
+    const round1InputReliefOrders = new Map();
     const teaCooldownByOffice = {};
     const partyCooldownByOffice = {};
     //  Lock
@@ -920,6 +921,7 @@ export async function main(ns) {
     }
     ns.tprint(`INFO: Round1 lock acquired - pid=${ns.pid}`);
     ns.atExit(() => { try {
+        clearRound1InputRelief();
         ns.rm(WORKER_LOCK, 'home');
     }
     catch { } });
@@ -2640,6 +2642,63 @@ export async function main(ns) {
             await waitCycles(1);
         }
     }
+    // Native Agriculture has positive net warehouse space per production
+    // unit (Food + Plants - consumed Water/Chemicals). Full input orders can
+    // deadlock production even with ample inputs. Scope this experiment to
+    // the low-valuation R1 lane and retain the original inventory target.
+    function useRound1InputHeadroom() {
+        return useRound1Route() && Number.isFinite(policy.value) && policy.value > 0 &&
+            policy.value <= 100e9/435e9;
+    }
+    function clearRound1InputRelief(city = null) {
+        for (const [key,order] of round1InputReliefOrders) {
+            if (city!==null && order.city!==city) continue;
+            try { c.sellMaterial(C.DIV_AGRI,order.city,order.mat,'0','MP'); round1InputReliefOrders.delete(key); }
+            catch { /* Retry cleanup while this worker owns the order. */ }
+        }
+    }
+    function getRound1InputHeadroom(city, wh, rawProd) {
+        const inputData=Object.entries(ROUND1_AGRI_REQUIRED).map(([mat,coeff])=>{
+            const info=c.getMaterial(C.DIV_AGRI,city,mat),size=getMaterialSize(mat);
+            return {mat,coeff,stored:Math.max(0,Number(info.stored)),size};
+        });
+        const inputPerUnit=inputData.reduce((sum,m)=>sum+m.coeff*m.size,0);
+        const outputPerUnit=getMaterialSize('Food')+getMaterialSize('Plants');
+        const netPerUnit=Math.max(0,outputPerUnit-inputPerUnit);
+        const actualInputSpace=inputData.reduce((sum,m)=>sum+m.stored*m.size,0);
+        const nonInputSpace=Math.max(0,Number(wh.sizeUsed)-actualInputSpace);
+        // Keep enough input and net output room for a feasible entire native
+        // cycle, capped by physical capacity after existing boosts/products.
+        const feasibleUnits=Math.max(0,Math.min(rawProd*C.CYCLE_SECS,
+            Math.max(0,Number(wh.size)-nonInputSpace)/Math.max(outputPerUnit,inputPerUnit,1e-9)));
+        const netReserve=feasibleUnits*netPerUnit;
+        return {inputData,feasibleUnits,netReserve};
+    }
+    function relieveRound1InputLock(city, headroom, shortage) {
+        const {inputData,feasibleUnits}=headroom;
+        const excess=inputData.map(m=>({...m,keep:Math.min(m.stored,
+            Math.max(C.ROUND1_SUPPLY_SEED[m.mat]??0,feasibleUnits*m.coeff))}))
+            .map(m=>({...m,sellable:Math.max(0,m.stored-m.keep)}));
+        const totalSpace=excess.reduce((sum,m)=>sum+m.sellable*m.size,0);
+        if (!(totalSpace>0 && shortage>0)) return false;
+        const fraction=Math.min(1,shortage/totalSpace);
+        let planned=0;
+        // Never order a purchase in a locked city during its bounded input
+        // relief, and never sell below one feasible production cycle.
+        for (const m of excess) c.buyMaterial(C.DIV_AGRI,city,m.mat,0);
+        clearRound1InputRelief(city);
+        for (const m of excess) {
+            const units=m.sellable*fraction;
+            if (!(units>0)) continue;
+            const floor=Math.max(m.keep,m.stored-units);
+            const formula=`MAX*(INV-${floor})/(INV+0.000000001)`;
+            c.sellMaterial(C.DIV_AGRI,city,m.mat,formula,'MP');
+            round1InputReliefOrders.set(city+'|'+m.mat,{city,mat:m.mat});
+            planned+=units*m.size;
+        }
+        noteRound1Gate('input-lock-'+city,`Agriculture ${city} input headroom relief scheduled (not actual sale): ${planned.toFixed(2)} space, ${feasibleUnits.toFixed(1)} feasible production units retained for next native cycle.`);
+        return planned>0;
+    }
     function maintainRound1AgriSupply(cities = C.CITIES, reserve = 0, refreshSecs = C.CYCLE_SECS, profile = 'dynamic') {
         const funds = Number(c.getCorporation().funds ?? 0);
         const reserveConstrained = Number.isFinite(reserve) && reserve > 0 && funds <= reserve;
@@ -2685,9 +2744,29 @@ export async function main(ns) {
                     needed[mat] = deficit;
                     totalNeedSize += deficit * (ROUND1_AGRI_MAT_SIZES[mat] ?? 0.05);
                 }
-                const scale = totalNeedSize > freeSpace && totalNeedSize > 0 ? freeSpace / totalNeedSize : 1;
+                let usableFreeSpace=freeSpace, guardedHorizon=refillHorizonSecs;
+                if (useRound1InputHeadroom()) {
+                    const h=getRound1InputHeadroom(city,wh,rawProd);
+                    const sold=Math.max(0,Number(food.actualSellAmount??0))+Math.max(0,Number(plants.actualSellAmount??0));
+                    const locked=usage>=.985 && freeSpace<Math.max(1,h.netReserve*.25) &&
+                        productStock<Math.max(10,h.feasibleUnits*.1) && sold<Math.max(1,rawProd*.5);
+                    if (locked && h.netReserve>freeSpace && relieveRound1InputLock(city,h,h.netReserve-freeSpace)) continue;
+                    // Do not refill the same material while a relief sale is
+                    // pending; this also clears our dynamic bounded orders
+                    // as soon as the city recovers usable output space.
+                    clearRound1InputRelief(city);
+                    if ([...round1InputReliefOrders.values()].some(o=>o.city===city)) continue;
+                    usableFreeSpace=Math.max(0,freeSpace-h.netReserve);
+                    const hasCycle=h.inputData.every(m=>m.stored>=h.feasibleUnits*m.coeff);
+                    // When a full input cycle is already stocked and headroom
+                    // binds, allow one extra native purchase interval in the
+                    // numeric rate so a stale 2-cycle order does not fill the
+                    // reserved production space before our next update.
+                    if (hasCycle && totalNeedSize>usableFreeSpace) guardedHorizon=Math.max(refillHorizonSecs,effectiveRefreshSecs+C.CYCLE_SECS);
+                }
+                const scale = totalNeedSize > usableFreeSpace && totalNeedSize > 0 ? usableFreeSpace / totalNeedSize : 1;
                 for (const [mat, deficit] of Object.entries(needed)) {
-                    c.buyMaterial(C.DIV_AGRI, city, mat, Math.max(0, deficit * scale / refillHorizonSecs));
+                    c.buyMaterial(C.DIV_AGRI, city, mat, Math.max(0, deficit * scale / guardedHorizon));
                 }
             }
             catch { }
@@ -2695,6 +2774,7 @@ export async function main(ns) {
     }
     function stopRound1AgriSupply(cities = C.CITIES) {
         for (const city of cities) {
+            if (useRound1InputHeadroom()) clearRound1InputRelief(city);
             for (const mat of Object.keys(ROUND1_AGRI_REQUIRED)) {
                 try {
                     c.buyMaterial(C.DIV_AGRI, city, mat, 0);
@@ -4025,6 +4105,7 @@ export async function main(ns) {
             }
         }
         stopExperimentalRound1BoostTrim();
+        if (useRound1InputHeadroom()) clearRound1InputRelief();
         await waitCycles(1);
         writePhase(3);
         phase = 3;
