@@ -1,0 +1,113 @@
+name: R1 working-capital freeze 12-arm native matrix
+on:
+  push:
+    branches: [bb-corporation-native-matrix-pilot]
+    paths: [.github/workflows/corp-r1-working-cap-freeze-matrix.yml]
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    strategy:
+      fail-fast: false
+      max-parallel: 12
+      matrix:
+        arm: [control, candidate]
+        trial: [0-3-fresh, 0-5-fresh, 0-6-fresh, 0-9-fresh, 0-11-fresh, 42-6-fresh]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Pinned source and native preflight
+        env:
+          ARM: ${{ matrix.arm }}
+          TRIAL: ${{ matrix.trial }}
+        run: |
+          set -euo pipefail
+          root="$PWD"
+          engine="$RUNNER_TEMP/corp-native-engine"
+          scripts="$RUNNER_TEMP/corp-native-scripts"
+          mkdir -p "$root/evidence"
+          base=c9780c0c1faff4e438a08d261095dc8f45cc9e85
+          candidate=df8861cbb14eef5bf417e33604524bebfad71a8e
+          ref="$base"; if [ "$ARM" = candidate ]; then ref="$candidate"; fi
+          git worktree add --detach "$scripts" "$ref"
+          test "$(git -C "$scripts" rev-parse HEAD)" = "$ref"
+          git diff --name-only "$base" "$candidate" | grep -Fx corp/corp-round1.js
+          git clone --quiet --depth 1 --branch v3.0.2 https://github.com/bitburner-official/bitburner-src.git "$engine"
+          test "$(git -C "$engine" rev-parse HEAD)" = 5b36fe243bf74d3b667a9224f3a8579e61b24f28
+          git show 30db87d04fcde65443e3f8a66b76c921e4883f99:tools/corp-only-harness/NativeCorpRound1.test.ts > "$engine/test/jest/NativeCorpRound1.test.ts"
+          liq=cb9c6cce989931309e2b62301eedb82e6b57d040
+          git show "$liq:tools/corp-liquidity-review/RunnerSeedBootstrap.cjs" > "$engine/test/jest/RunnerSeedBootstrap.cjs"
+          git show "$liq:tools/corp-liquidity-review/jest.runner-rng.config.cjs" > "$engine/jest.runner-rng.config.cjs"
+          cd "$engine"
+          npm ci --cache "$RUNNER_TEMP/corp-native-npm-cache" --ignore-scripts --no-audit --no-fund > "$root/evidence/npm.log" 2>&1
+          node - <<'JS'
+          const fs=require('node:fs');
+          const pkg='node_modules/@sinonjs/fake-timers/package.json';
+          if(JSON.parse(fs.readFileSync(pkg,'utf8')).version!=='10.3.0')throw Error('Unexpected fake-timers version');
+          const file='node_modules/@sinonjs/fake-timers/src/fake-timers-src.js';
+          const source=fs.readFileSync(file,'utf8');
+          const anchor='const originalSetTimeout = _global.setImmediate || _global.setTimeout;';
+          if(source.split(anchor).length!==2)throw Error('Unexpected timer-source anchor');
+          fs.writeFileSync(file,source.replace(anchor,'const originalSetTimeout = require("node:timers").setImmediate;'));
+          JS
+          export HACK_SCRIPTS="$scripts" CORP_HORIZON=7200 CORP_JOURNAL=1
+          export HACK_SEED=${TRIAL%%-*} CORP_CASE=${TRIAL#*-} CORP_RESULT_DIR="$root/evidence"
+          timeout --kill-after=10s 12m ./node_modules/.bin/jest --config "$engine/jest.runner-rng.config.cjs" --runInBand test/jest/NativeCorpRound1.test.ts 2>&1 | tee "$root/evidence/native.log"
+          test "$(grep -c 'CORP_R1_RESULT {' "$root/evidence/native.log")" = 1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: r1-working-cap-${{ matrix.arm }}-${{ matrix.trial }}
+          path: evidence/
+  compare:
+    needs: native
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: r1-working-cap-*
+          path: evidence
+      - run: |
+          python - <<'PY'
+          import json,pathlib
+          summary=[]
+          for trial in ['0-3-fresh','0-5-fresh','0-6-fresh','0-9-fresh','0-11-fresh','42-6-fresh']:
+            case=trial.split('-',1)[1]
+            paths=[pathlib.Path('evidence/r1-working-cap-'+a+'-'+trial+'/'+case+'.json') for a in ('control','candidate')]
+            if not all(p.is_file() for p in paths):
+              summary.append({'trial':trial,'incomplete':True})
+              continue
+            c,t=[json.loads(p.read_text()) for p in paths]; cr,tr=c['result'],t['result']
+            def freezing(d):
+              return next((x['at'] for x in d['logJournal'] if 'freeze=on' in x['line']),None)
+            def stats(d):
+              x=d['result']; r=x['last']; a=[q for q in r.get('agri',[]) if q]
+              return {'terminal':x['terminal'],'acceptedAt':x['accepted']['observed']['seconds'] if x['accepted'] else None,'acceptedFunds':x['accepted']['observed']['funds'] if x['accepted'] else None,'handoffAt':x['handoffAt'],'freezeAt':freezing(d),'best':x['best'],'last':{k:r[k] for k in ['seconds','offer','funds','revenue','expenses','rng']},'peak':max((q['used']/q['size'] for q in a),default=0),'prod':sum(q['foodProd']+q['plantsProd'] for q in a),'sales':sum(q['foodSell']+q['plantsSell'] for q in a),'errors':x['errors'],'consoleErrors':x['consoleErrors']}
+            cf,tf=freezing(c),freezing(t)
+            assert tf is None or cf is None or tf>=cf, (trial,'candidate froze earlier',cf,tf)
+            before=[x for x in c['rows'] if cf is None or x['seconds']<cf]
+            candidate=[x for x in t['rows'] if cf is None or x['seconds']<cf]
+            exact=before==candidate and bool(before)
+            identical=c['rows']==t['rows'] and cr['last']==tr['last'] and cr['accepted']==tr['accepted'] and cr['workers']==tr['workers']
+            comparable=exact and cr['terminal']=='accepted-and-handoff' and tr['terminal']=='accepted-and-handoff'
+            summary.append({'trial':trial,'preInterventionExact':exact,'preInterventionRows':len(before),'allNativeStateExact':identical,'control':stats(c),'workingCapFreeze':stats(t),'savedSeconds':cr['accepted']['observed']['seconds']-tr['accepted']['observed']['seconds'] if comparable else None})
+          print('R1_WORKING_CAP_MATRIX '+json.dumps(summary))
+          pathlib.Path('working-cap-summary.json').write_text(json.dumps(summary,indent=2))
+          assert len(summary)==6 and not any(x.get('incomplete') for x in summary)
+          assert all(x['preInterventionExact'] for x in summary)
+          assert all(x['allNativeStateExact'] for x in summary if x['trial'] in ['0-3-fresh','0-5-fresh','0-9-fresh','0-11-fresh'])
+          assert not any(x[k]['errors'] or x[k]['consoleErrors'] for x in summary for k in ['control','workingCapFreeze'])
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: r1-working-cap-summary
+          path: working-cap-summary.json
