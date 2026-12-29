@@ -135,7 +135,7 @@ function capture(){
         // Capture ACTUAL original casino worker launch. Headless boundary:
         // stop that real worker before its browser-only UI, and mimic only the
         // normal casino cleanup before separately supplying a synthetic ledger.
-        const c=[...workerScripts.values()].find(w=>w.name.replace(/^\\//,"")==="casino.js");
+        const c=[...workerScripts.values()].find(w=>w.name.split("/").pop()==="casino.js");
         if(c&&line.includes("Launched")&&line.includes("casino.js")){
             const args=[...c.scriptRef.args];const row=record();
             casino.push({args,epoch:Player.lastAugReset,node:Player.bitNodeN,record:row,pid:c.pid,wallet:Player.money});
