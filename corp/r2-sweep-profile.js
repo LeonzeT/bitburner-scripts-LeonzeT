@@ -106,6 +106,45 @@ const variations = {
     "priceCadenceMs": 40000,
     "priceUp": 1.12,
     "priceMax": 48
+  },
+  "flow-cash": {
+    "sfCap": 20,
+    "employeeCap": 8,
+    "agriShare": 0.62,
+    "agriWeight": 1.2,
+    "tobWeight": 0.95,
+    "factoryWeight": 1.15,
+    "classicReservePct": 0.35,
+    "classicExtraReserve": 6000000000,
+    "classicPaybackHours": 8,
+    "priceCadenceMs": 40000,
+    "priceUp": 1.12,
+    "freeSlotDemand": 0.93
+  },
+  "patient-demand": {
+    "agriShare": 0.76,
+    "agriWeight": 0.95,
+    "tobWeight": 1.15,
+    "freeSlotDemand": 0.95,
+    "freeSlotStockCycles": 1.25,
+    "freeSlotCap": 3500000000,
+    "freeSlotFraction": 0.45,
+    "priceCadenceMs": 75000,
+    "priceUp": 1.1,
+    "priceDown": 0.82,
+    "priceMax": 48
+  },
+  "classic-moderate": {
+    "sfCap": 18,
+    "employeeCap": 9,
+    "agriShare": 0.6,
+    "agriWeight": 1.15,
+    "tobWeight": 0.95,
+    "employeeWeight": 1.15,
+    "factoryWeight": 1.15,
+    "classicReservePct": 0.3,
+    "classicExtraReserve": 6000000000,
+    "classicPaybackHours": 10
   }
 };
 export const R2_SWEEP_PROFILES = Object.freeze(Object.fromEntries([['balanced',R2_SWEEP_DEFAULTS],...Object.entries(variations).map(([name,delta])=>[name,Object.freeze({...R2_SWEEP_DEFAULTS,...delta})])]));
