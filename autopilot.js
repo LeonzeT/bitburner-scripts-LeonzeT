@@ -1,3 +1,4 @@
+import { frontloadHomeBootstrap } from "./policies/frontload-home.js";
 import { EARLY_AUG_BUDGET, readEarlyAugBudget, nextEarlyBudget } from "./policies/early-aug-budget.js";
 import { HANDOFF_RAM_FILE, readHandoffScratch } from "./gangs/handoff-ram.js";
 import { stageRamNeed, phaseWorker, reserveGap, corpRamFile, startupFundingRoom, attachFundingRoom, fundedStartupAllowed } from "./corp/ram-policy.js";
@@ -18,6 +19,7 @@ import {
 } from './helpers.js'
 import { planFor as sequencePlanFor, nextTarget as sequenceNextTarget, projectVictory as sequenceProjectVictory } from './bitnode-sequence-pilot.js';
 const argsSchema = [ // The set of all command line arguments
+    ['frontload-home-pilot', false], // BN3 isolated: native casino RAM purchases, one soft reset, second core
     ['contractor-admission-pilot', false], // resource-based contractor admission and HWGW coexistence reserve
     ['bn3-bootstrap-pilot', false], // experimental: defer optional HWGW manager on low-RAM BN3, retain ordinary daemon
     ['bn-sequence-pilot', ''], // experimental legacy/reordered integer target selection; empty preserves old behavior
@@ -480,6 +482,15 @@ export async function main(ns) {
         catch (error) {
             log_once(ns, 'WARNING: Casino startup deferred. ' + String(error).split('\n')[0]);
         }
+        if (options['frontload-home-pilot'] && await frontloadHomeBootstrap(ns, {
+            enabled:true,resetInfo,ranCasino,
+            query:(command,path,args)=>getNsDataThroughFile(ns,command,path,args),
+            run:(command,path,args)=>runCommand(ns,command,path,args),
+            wait:pid=>waitForProcessToComplete(ns,pid),
+            helperRam:(...functions)=>helperRam(ns,...functions),
+            freeRam:getFreeHomeRam,
+            report:message=>log(ns,"FRONTLOAD_HOME "+message,true,"info")
+        })) return true;
         if (managedMode(options['infiltration-mode'])) {
             // Reserve enough home RAM for the scheduler and its helpers
             // before daemon/optional controllers fill a new node's home.
