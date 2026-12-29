@@ -28,4 +28,5 @@ jobs:
             print(p)
             for f in a:
               if f['messages']: print(os.path.basename(f['filePath']),[(m.get('line'),m.get('ruleId'),m['message']) for m in f['messages']])
+          assert not any(f['messages'] for f in json.load(open('/tmp/current.json')) if os.path.basename(f['filePath']) in ['corp-round2-buildout.js','corp-round2-wait.js'])
           PY
