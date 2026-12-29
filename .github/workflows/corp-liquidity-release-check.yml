@@ -1,0 +1,147 @@
+name: Combined immutable corporation liquidity and config release validation
+on:
+  push:
+    branches: [bb-corp-liquidity-release-check]
+    paths: ['.github/workflows/corp-liquidity-release-check.yml']
+permissions:
+  contents: read
+jobs:
+  combined-release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: b6af111c7e52e2e0fe3e7a70e087166715d1cd9b
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Immutable scope and actual sync entrypoint gate
+        run: |
+          set -euo pipefail
+          mkdir -p review-evidence
+          base=d9eb310f78bbe877b589ad0a25e2749578af93b3
+          git merge-base --is-ancestor "$base" HEAD
+          test "$(git diff --name-only "$base" HEAD | sort | tr '\n' ' ')" = "autopilot.js corp/corp-round1.js corp/liquidity.js helpers.js manifest.json stocks/stockmaster.js "
+          git -c core.whitespace=cr-at-eol diff --check "$base" HEAD
+          test "$(git hash-object autopilot.js)" = d3ef5a79ac9ab6ae4dddd412704ddc3c4dad6f46
+          test "$(git hash-object stocks/stockmaster.js)" = d66d770d41e2ba589e2a046e3a4f457b9f27adff
+          test "$(git hash-object corp/corp-round1.js)" = e409b0990435c18e67a15f77565ec7aa4fbe27ba
+          test "$(git hash-object corp/liquidity.js)" = 9178944bdf431cddd9e3142b19e52383a757e7e0
+          test "$(git hash-object helpers.js)" = 6c398a6de4bd15afa7ed8856557cc6fbc952d8cc
+          test "$(git hash-object manifest.json)" = 8a388d71f5b7d9b14632ae7f6d09002f661bbe95
+          for p in autopilot.js stocks/stockmaster.js corp/corp-round1.js corp/liquidity.js helpers.js sync.js; do node --check "$p"; done
+          cat > .release-verify.mjs <<'JS'
+          import assert from "node:assert/strict";
+          import { readFileSync } from "node:fs";
+          import { execFileSync } from "node:child_process";
+          import { createHash } from "node:crypto";
+          import { main as sync } from "./sync.js";
+          
+          const base = "d9eb310f78bbe877b589ad0a25e2749578af93b3";
+          const branch = "b6af111c7e52e2e0fe3e7a70e087166715d1cd9b";
+          assert.equal(execFileSync("git",["rev-parse","HEAD"],{encoding:"utf8"}).trim(),branch);
+          const source = path => readFileSync(path, "utf8");
+          const previous = path => execFileSync("git",["show",base+":"+path],{encoding:"utf8"});
+          const sha = s => createHash("sha256").update(s.replace(/^\uFEFF/,"").replace(/\r\n?/g,"\n"),"utf8").digest("hex");
+          const before = JSON.parse(previous("manifest.json")), after = JSON.parse(source("manifest.json"));
+          assert.deepEqual(Object.keys(after).filter(p=>!Object.hasOwn(before,p)),["corp/liquidity.js"]);
+          assert.ok(Object.keys(before).every(p=>Object.hasOwn(after,p)));
+          const changes = Object.keys(after).filter(path=>before[path]!==after[path]).sort();
+          assert.deepEqual(changes,["autopilot.js","corp/corp-round1.js","corp/liquidity.js","helpers.js","stocks/stockmaster.js"]);
+          const baseContents=new Map(),candidateContents=new Map();
+          for (const path of Object.keys(after)) {
+              const fresh=source(path);
+              if(Object.hasOwn(before,path)){const old=previous(path);assert.equal(sha(old),before[path],"stale stable digest: "+path);baseContents.set(path,old);}
+              assert.equal(sha(fresh),after[path],"stale candidate digest: "+path);
+              candidateContents.set(path,fresh);
+          }
+          const savedConfig='[["gang-handoff-pilot",true],["idle-crime-pilot",true],["corp-growth-pilot",true],["corp-q-focused",true],["corp-mode","self"],["disable-auto-destroy-bn",true],["infiltration-mode","adaptive"],["no-tail-windows",true]]';
+          baseContents.set("autopilot.js.config.txt",savedConfig);
+          const originalInstaller=baseContents.get("sync.js");
+          const fetches=[],logs=[],stage="/Temp/sync-42.txt";
+          const ns={
+              args:[branch],pid:42,
+              getHostname:()=> "home",
+              tprint:s=>logs.push(String(s)),
+              read:file=>baseContents.get(file)??"",
+              write:(file,data,mode)=>{assert.equal(mode,"w");baseContents.set(file,data);},
+              rm:file=>baseContents.delete(file),
+              wget:async(url,file,host)=>{
+                  assert.equal(host,"home");
+                  assert.equal(file,stage);
+                  const prefix="https://raw.githubusercontent.com/LeonzeT/bitburner-scripts-LeonzeT/"+branch+"/";
+                  assert.ok(url.startsWith(prefix),url);
+                  const path=url.slice(prefix.length).split("?")[0];
+                  fetches.push(path);
+                  const data=path==="manifest.json"?source(path):candidateContents.get(path);
+                  if(data===undefined)return false;
+                  baseContents.set(file,data);
+                  return true;
+              }
+          };
+          await sync(ns);
+          assert.deepEqual(fetches,["manifest.json",...Object.keys(after).filter(path=>changes.includes(path))]);
+          assert.equal(baseContents.get("autopilot.js.config.txt"),savedConfig);
+          assert.equal(baseContents.get("sync.js"),originalInstaller);
+          assert.ok(!baseContents.has(stage),"staged download not removed");
+          assert.ok(logs.some(s=>s.includes("5 updated")&&s.includes("0 failed")),logs);
+          for(const [path,content] of candidateContents)assert.equal(baseContents.get(path),content,path);
+          console.log("COMBINED_SYNC_PACKAGE_GATE "+JSON.stringify({managed:Object.keys(after).length,changed:changes,logs,configPreserved:true}));
+          const supportedConfig=JSON.stringify([["corp-mode","self"],["corp-liquidity-pilot",true],["disable-auto-destroy-bn",true],["no-tail-windows",true]]);
+          baseContents.set("autopilot.js.config.txt",supportedConfig);
+          fetches.length=0;logs.length=0;
+          await sync(ns);
+          assert.deepEqual(fetches,["manifest.json"]);
+          assert.ok(logs.some(s=>s.includes("0 updated")&&s.includes("0 failed")),logs);
+          assert.equal(baseContents.get("autopilot.js.config.txt"),supportedConfig);
+          assert.ok(!baseContents.has(stage));
+          console.log("COMBINED_SYNC_REPEAT_GATE "+JSON.stringify({logs,configPreserved:true}));
+          
+          JS
+          node .release-verify.mjs | tee review-evidence/sync.log
+          rm .release-verify.mjs
+      - name: Native config threshold and actual stock/founding suites
+        run: |
+          set -euo pipefail
+          root="$PWD"
+          engine="$RUNNER_TEMP/combined-release-engine"
+          git clone --quiet --depth 1 --branch v3.0.2 https://github.com/bitburner-official/bitburner-src.git "$engine"
+          test "$(git -C "$engine" rev-parse HEAD)" = 5b36fe243bf74d3b667a9224f3a8579e61b24f28
+          cfg=fe4edaa62204a3200f866869f83a19520edf90e6
+          liq=cb9c6cce989931309e2b62301eedb82e6b57d040
+          git show "$cfg:tools/config-validation-review/NativeAugDefault.test.ts" > "$engine/test/jest/NativeAugDefault.test.ts"
+          git show "$liq:tools/corp-liquidity-review/NativeCorpLiquidity.test.ts" > "$engine/test/jest/NativeCorpLiquidity.test.ts"
+          git show "$liq:tools/corp-liquidity-review/RunnerSeedBootstrap.cjs" > "$engine/test/jest/RunnerSeedBootstrap.cjs"
+          git show "$liq:tools/corp-liquidity-review/jest.runner-rng.config.cjs" > "$engine/jest.runner-rng.config.cjs"
+          test "$(git hash-object "$engine/test/jest/NativeAugDefault.test.ts")" = 17ea6e26a6c92a9432be9c4c679151adfaacd877
+          test "$(git hash-object "$engine/test/jest/NativeCorpLiquidity.test.ts")" = 8e0fefeb79f46f28d85d2f4789d4b2a8d4661f3b
+          cd "$engine"
+          npm ci --cache "$RUNNER_TEMP/combined-release-npm-cache" --ignore-scripts --no-audit --no-fund > "$root/review-evidence/npm.log" 2>&1
+          node - <<'JS'
+          const fs=require('node:fs');
+          const pkg='node_modules/@sinonjs/fake-timers/package.json';
+          if(JSON.parse(fs.readFileSync(pkg,'utf8')).version!=='10.3.0')throw Error('Unexpected fake-timers version');
+          const file='node_modules/@sinonjs/fake-timers/src/fake-timers-src.js';
+          const source=fs.readFileSync(file,'utf8');
+          const anchor='const originalSetTimeout = _global.setImmediate || _global.setTimeout;';
+          if(source.split(anchor).length!==2)throw Error('Unexpected timer-source anchor');
+          fs.writeFileSync(file,source.replace(anchor,'const originalSetTimeout = require("node:timers").setImmediate;'));
+          JS
+          export HACK_SCRIPTS="$root"
+          timeout --kill-after=10s 10m ./node_modules/.bin/jest --config "$engine/jest.runner-rng.config.cjs" --runInBand test/jest/NativeAugDefault.test.ts test/jest/NativeCorpLiquidity.test.ts 2>&1 | tee "$root/review-evidence/native.log"
+          test "$(grep -c 'AUG_DEFAULT_NATIVE_CASE {' "$root/review-evidence/native.log")" = 25
+          test "$(grep -c 'CONFIG_REJECTION_NATIVE {' "$root/review-evidence/native.log")" = 2
+          test "$(grep -c 'CONFIG_VALID_NATIVE {' "$root/review-evidence/native.log")" = 2
+          test "$(grep -c 'CORP_NATIVE_FIXTURE {' "$root/review-evidence/native.log")" = 2
+          test "$(grep -c 'CORP_OFF_NATIVE {' "$root/review-evidence/native.log")" = 1
+          test "$(grep -c 'CORP_GUARD_NATIVE ' "$root/review-evidence/native.log")" = 1
+          test "$(grep -c 'CORP_INSUFFICIENT_NATIVE {' "$root/review-evidence/native.log")" = 1
+          echo 'COMBINED_RELEASE_NATIVE_GATE 17 config/threshold cases + 5 liquidity cases' | tee "$root/review-evidence/gate.txt"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: combined-release-evidence
+          path: review-evidence/
+          retention-days: 7
