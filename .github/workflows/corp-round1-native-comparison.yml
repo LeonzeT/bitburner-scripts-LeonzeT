@@ -1,0 +1,102 @@
+name: Corporation-only native R1 comparison
+on:
+  push:
+    branches: [bb-round1-valuation-normalization-pilot]
+    paths: [.github/workflows/corp-round1-native-comparison.yml]
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 28
+    strategy:
+      fail-fast: false
+      matrix:
+        arm: [control, candidate]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Pinned source and bounded actual R1
+        env:
+          ARM: ${{ matrix.arm }}
+        run: |
+          set -euo pipefail
+          root="$PWD"
+          engine="$RUNNER_TEMP/corp-native-engine"
+          scripts="$RUNNER_TEMP/corp-native-scripts"
+          mkdir -p "$root/evidence"
+          base=be18190ee59bbc0fb42f20f9834d7bcfdfc2d48d
+          candidate=545487fd3fa3b847d03b0382bcfa6535a8610762
+          ref="$base"; if [ "$ARM" = candidate ]; then ref="$candidate"; fi
+          git worktree add --detach "$scripts" "$ref"
+          test "$(git -C "$scripts" rev-parse HEAD)" = "$ref"
+          git diff --name-only "$base" "$candidate" | grep -Fx corp/corp-round1.js
+          git clone --quiet --depth 1 --branch v3.0.2 https://github.com/bitburner-official/bitburner-src.git "$engine"
+          test "$(git -C "$engine" rev-parse HEAD)" = 5b36fe243bf74d3b667a9224f3a8579e61b24f28
+          cp tools/corp-only-harness/NativeCorpRound1.test.ts "$engine/test/jest/NativeCorpRound1.test.ts"
+          liq=cb9c6cce989931309e2b62301eedb82e6b57d040
+          git show "$liq:tools/corp-liquidity-review/RunnerSeedBootstrap.cjs" > "$engine/test/jest/RunnerSeedBootstrap.cjs"
+          git show "$liq:tools/corp-liquidity-review/jest.runner-rng.config.cjs" > "$engine/jest.runner-rng.config.cjs"
+          cd "$engine"
+          npm ci --cache "$RUNNER_TEMP/corp-native-npm-cache" --ignore-scripts --no-audit --no-fund > "$root/evidence/npm.log" 2>&1
+          node - <<'JS'
+          const fs=require('node:fs');
+          const pkg='node_modules/@sinonjs/fake-timers/package.json';
+          if(JSON.parse(fs.readFileSync(pkg,'utf8')).version!=='10.3.0')throw Error('Unexpected fake-timers version');
+          const file='node_modules/@sinonjs/fake-timers/src/fake-timers-src.js';
+          const source=fs.readFileSync(file,'utf8');
+          const anchor='const originalSetTimeout = _global.setImmediate || _global.setTimeout;';
+          if(source.split(anchor).length!==2)throw Error('Unexpected timer-source anchor');
+          fs.writeFileSync(file,source.replace(anchor,'const originalSetTimeout = require("node:timers").setImmediate;'));
+          JS
+          export HACK_SCRIPTS="$scripts" CORP_RESULT_DIR="$root/evidence" HACK_SEED=0 CORP_HORIZON=7200
+          timeout --kill-after=10s 24m ./node_modules/.bin/jest --config "$engine/jest.runner-rng.config.cjs" --runInBand test/jest/NativeCorpRound1.test.ts 2>&1 | tee "$root/evidence/native.log"
+          test "$(grep -c 'CORP_R1_RESULT {' "$root/evidence/native.log")" = 6
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: r1-native-${{ matrix.arm }}
+          path: evidence/
+  compare:
+    needs: native
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: r1-native-*
+          path: evidence
+      - run: |
+          python - <<'PY'
+          import json, pathlib
+          p=pathlib.Path('evidence')
+          cases=['3-fresh','5-fresh','5-seller','6-fresh','9-fresh','11-fresh']
+          summary=[]
+          for case in cases:
+            paths=[p/('r1-native-'+a)/(case+'.json') for a in ('control','candidate')]
+            if not all(x.is_file() for x in paths):
+              summary.append({'case':case,'incomplete':True})
+              continue
+            c,t=[json.loads(x.read_text()) for x in paths]
+            cr,tr=c['result'],t['result']
+            def report(x):
+              return {k:x[k] for k in ('profile','initialFunds','terminal','best','handoffAt','errors','consoleErrors')}|{'acceptedAt':x['accepted']['observed']['seconds'] if x['accepted'] else None,'acceptedFunds':x['accepted']['observed']['funds'] if x['accepted'] else None,'last':{k:x['last'][k] for k in ('seconds','phase','offer','round','funds','valuation','revenue','expenses','rng')}}
+            exact=c['rows']==t['rows'] and cr['last']==tr['last'] and cr['accepted']==tr['accepted'] and cr['workers']==tr['workers']
+            comparable=all(x['terminal']=='accepted-and-handoff' and not x['errors'] and not x['consoleErrors'] for x in (cr,tr))
+            summary.append({'case':case,'exactNativeState':exact,'control':report(cr),'candidate':report(tr),'actualAcceptedComparable':comparable,'savedSeconds':cr['accepted']['observed']['seconds']-tr['accepted']['observed']['seconds'] if comparable else None})
+          print('CORP_R1_COMPARISON '+json.dumps(summary))
+          pathlib.Path('comparison.json').write_text(json.dumps(summary,indent=2))
+          assert len(summary)==6 and not any(x.get('incomplete') for x in summary)
+          assert summary[0]['exactNativeState'], 'BN3 identity failed'
+          assert not any(x[a]['terminal']=='error' or x[a]['errors'] or x[a]['consoleErrors'] for x in summary for a in ('control','candidate'))
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: r1-native-comparison
+          path: comparison.json
