@@ -533,7 +533,7 @@ test("Native BitNode sequence pilot: exact earned SF inventory and continuous ga
         }else{
             const count=installRepo(process.env.HACK_SCRIPTS!,home);
             console.log("HACK_INSTALLED",count);
-            for(const name of ["autopilot.js","daemon/daemon.js","gangs/gangs.js","sleeve/sleeve.js","work-for-factions.js","stocks/stockmaster.js","hacking/hwgw-manager.js","hacking/hwgw-prep.js","Tasks/contractor.js","faction-manager.js"]){
+            for(const name of ["autopilot.js","daemon/daemon.js","gangs/gangs.js","sleeve/sleeve.js","work-for-factions.js","stocks/stockmaster.js","hacking/hwgw-manager.js","hacking/hwgw-prep.js","Tasks/contractor.js","faction-manager.js","corp/corp.js","corp/corp-setup.js","corp/corp-round1.js","corp/corp-round2-buildout.js","corp/corp-round2-wait.js","corp/corp-round3.js","corp/corp-autopilot.js"]){
                 const file=home.scripts.get(name as ScriptFilePath);if(file)ramCatalog[name]=file.getRamUsage(home.scripts);
             }
             console.log("NATIVE_RAM_CATALOG "+JSON.stringify(ramCatalog));
