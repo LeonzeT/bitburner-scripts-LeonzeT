@@ -1,0 +1,162 @@
+name: Native R2 classic free-slot product matrix
+on:
+  push:
+    branches: [bb-corporation-native-matrix-pilot]
+    paths: [.github/workflows/corp-r2-classic-free-slot-matrix.yml]
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      max-parallel: 7
+      matrix:
+        include:
+          - case: 3-fresh
+            seed: 0
+            arm: candidate
+          - case: 5-fresh
+            seed: 0
+            arm: candidate
+          - case: 9-fresh
+            seed: 0
+            arm: candidate
+          - case: 9-fresh
+            seed: 42
+            arm: control
+          - case: 9-fresh
+            seed: 42
+            arm: candidate
+          - case: 10-fresh
+            seed: 0
+            arm: control
+          - case: 10-fresh
+            seed: 0
+            arm: candidate
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Pinned actual native stage observation
+        env:
+          CORP_CASE: ${{ matrix.case }}
+          CORP_GOAL: round2
+          CORP_HORIZON: 43200
+          HACK_SEED: ${{ matrix.seed }}
+          ARM: ${{ matrix.arm }}
+        run: |
+          set -euo pipefail
+          root="$PWD"
+          engine="$RUNNER_TEMP/corp-native-engine"
+          scripts="$RUNNER_TEMP/corp-native-scripts"
+          mkdir -p "$root/evidence"
+          ref=c9780c0c1faff4e438a08d261095dc8f45cc9e85
+          if [ "$ARM" = candidate ]; then ref=eadcb0b71b0857961cfd1ac07bad8853f1865e7d; fi
+          git worktree add --detach "$scripts" "$ref"
+          test "$(git -C "$scripts" rev-parse HEAD)" = "$ref"
+          git clone --quiet --depth 1 --branch v3.0.2 https://github.com/bitburner-official/bitburner-src.git "$engine"
+          test "$(git -C "$engine" rev-parse HEAD)" = 5b36fe243bf74d3b667a9224f3a8579e61b24f28
+          cp tools/corp-only-harness/NativeCorpStages.test.ts "$engine/test/jest/NativeCorpStages.test.ts"
+          liq=cb9c6cce989931309e2b62301eedb82e6b57d040
+          git show "$liq:tools/corp-liquidity-review/RunnerSeedBootstrap.cjs" > "$engine/test/jest/RunnerSeedBootstrap.cjs"
+          git show "$liq:tools/corp-liquidity-review/jest.runner-rng.config.cjs" > "$engine/jest.runner-rng.config.cjs"
+          cd "$engine"
+          npm ci --cache "$RUNNER_TEMP/corp-native-npm-cache" --ignore-scripts --no-audit --no-fund > "$root/evidence/npm.log" 2>&1
+          node - <<'JS'
+          const fs=require('node:fs');
+          const file='node_modules/@sinonjs/fake-timers/src/fake-timers-src.js';
+          if(JSON.parse(fs.readFileSync('node_modules/@sinonjs/fake-timers/package.json','utf8')).version!=='10.3.0')throw Error('version');
+          const source=fs.readFileSync(file,'utf8'),anchor='const originalSetTimeout = _global.setImmediate || _global.setTimeout;';
+          if(source.split(anchor).length!==2)throw Error('anchor');
+          fs.writeFileSync(file,source.replace(anchor,'const originalSetTimeout = require("node:timers").setImmediate;'));
+          JS
+          export HACK_SCRIPTS="$scripts" CORP_RESULT_DIR="$root/evidence" CORP_JOURNAL=1
+          timeout --kill-after=10s 20m ./node_modules/.bin/jest --config "$engine/jest.runner-rng.config.cjs" --runInBand test/jest/NativeCorpStages.test.ts 2>&1 | tee "$root/evidence/native.log"
+          python - <<'PY'
+          import json,os
+          d=json.load(open(os.path.join(os.environ['CORP_RESULT_DIR'],os.environ['CORP_CASE']+'.json')))
+          r=d['result']; equities=[x for x in r['cashEvents'] if x['source']=='private equity']
+          assert not r['errors'] and not r['consoleErrors']
+          assert r['hostSeconds']>0 and r['hostSeconds']<r['last']['seconds'], 'host clock fake or invalid'
+          expected={'3-fresh':(1038.2,390984868771.5179),'5-fresh':(913.2,285342171680.3103),'9-fresh':(1122.2,175512113793.78534)}
+          if os.environ['HACK_SEED']=='0' and os.environ['CORP_CASE'] in expected:
+            e=next(x for x in r['events'] if x['current']['round']==1)
+            assert (e['current']['seconds'],e['current']['funds'])==expected[os.environ['CORP_CASE']], 'R1 exact native acceptance baseline drift'
+          if r['terminal']=='accepted-and-handoff': assert len(equities)>=2 and any(w['name']=='corp/corp-round3.js' for w in r['workers'])
+          print('CORP_R2_CLASSIC_SLOT_NATIVE_GATE '+json.dumps({'case':r['node'],'goal':r['goal'],'terminal':r['terminal'],'equities':equities,'eventCount':len(r['events']),'sampleCount':len(d['rows']),'journalCount':len(d['logJournal']),'hostSeconds':r['hostSeconds'],'last':r['last']}))
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: corp-r2-classic-slot-${{ matrix.arm }}-${{ matrix.seed }}-${{ matrix.case }}
+          path: evidence/
+  summarize:
+    needs: native
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: corp-r2-classic-slot-*
+          path: evidence
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api repos/${{ github.repository }}/actions/artifacts/18186569521/zip >/tmp/bn3.zip
+          gh api repos/${{ github.repository }}/actions/artifacts/18187995148/zip >/tmp/bn5.zip
+          gh api repos/${{ github.repository }}/actions/artifacts/18187526828/zip >/tmp/bn9.zip
+          echo '7468b3f039c9a28b1e2909b7dc5bf01cd53c033990b574128d54126c780756c6  /tmp/bn3.zip' | sha256sum -c
+          echo '9adb55145aab616dbc622c2d296cc6f08abfe9d512cb35b2f3c0210686fbe440  /tmp/bn5.zip' | sha256sum -c
+          echo 'abfea9b5ae56c67be7a6916ed6f22d68560261544047195f087c46718882e4b1  /tmp/bn9.zip' | sha256sum -c
+          python - <<'PY'
+          import json,zipfile,pathlib
+          summary=[]
+          def read(arm,seed,case):
+            if arm=='control' and seed==0 and case in ['3-fresh','5-fresh','9-fresh']:
+              return json.loads(zipfile.ZipFile('/tmp/bn'+case.split('-')[0]+'.zip').read(case+'.json'))
+            return json.load(open('evidence/corp-r2-classic-slot-'+arm+'-'+str(seed)+'-'+case+'/'+case+'.json'))
+          def actual(d):
+            r=d['result'];l=d['last']; equity=[x for x in r['cashEvents'] if x['source']=='private equity']
+            prods={}
+            for s in d['rows']+[l]:
+              for div in s['divisions']:
+                for p in div['products']:
+                  key=div['name']+'/'+p['name'];v=prods.setdefault(key,{'firstObserved':s['seconds'],'finishedFirstObserved':None})
+                  if p['finished'] and v['finishedFirstObserved'] is None:v['finishedFirstObserved']=s['seconds']
+                  v.update({'lastProgress':p['progress'],'rating':p['rating'],'design':p['design'],'advertising':p['advertising']})
+            lastTob=next((x for x in l['divisions'] if x['name']=='Tobacco'),None)
+            prev=next((x for x in reversed(d['rows']) if l['seconds']-x['seconds']>=1800),None)
+            def credit(s,k):return s['spend'].get(k,{}).get('credit',0)
+            def debit(s,k):return s['spend'].get(k,{}).get('debit',0)
+            def net(s):return credit(s,'operating revenue')-debit(s,'operating expenses')-debit(s,'tea')-debit(s,'parties')
+            sustained=(net(l)-net(prev))/(l['seconds']-prev['seconds']) if prev else None
+            return {'terminal':r['terminal'],'last':r['last'],'hostSeconds':r['hostSeconds'],'best':r['bestByRound'],'equities':equity,'products':prods,'lastTobaccoRevenue':lastTob['revenue'] if lastTob else 0,'lastTobaccoExpenses':lastTob['expenses'] if lastTob else 0,'sustainedNetAfterMorale':sustained,'spend':r['spend'],'errors':r['errors'],'consoleErrors':r['consoleErrors']}
+          for seed,case in [(0,'3-fresh'),(0,'5-fresh'),(0,'9-fresh'),(42,'9-fresh'),(0,'10-fresh')]:
+            c,t=[read(a,seed,case) for a in ['control','candidate']]
+            first=next((x['at'] for x in t['logJournal'] if 'Started product Tobac-v2' in x['line'] and 'route classic' in x['line']),None)
+            pre=[x for x in c['rows'] if first is None or x['seconds']<first]
+            p2=[x for x in t['rows'] if first is None or x['seconds']<first]
+            exact=pre==p2 and bool(pre)
+            allExact=c['rows']==t['rows'] and c['last']==t['last'] and all(c['result'][k]==t['result'][k] for k in ['events','cashEvents','spend','workers','bestByRound','last','terminal'])
+            summary.append({'seed':seed,'case':case,'firstClassicV2':first,'preInterventionExact':exact,'preInterventionRows':len(pre),'allNativeStateExact':allExact,'control':actual(c),'freeSlot':actual(t)})
+          print('CORP_R2_CLASSIC_SLOT_MATRIX '+json.dumps(summary))
+          pathlib.Path('r2-classic-slot-summary.json').write_text(json.dumps(summary,indent=2))
+          assert len(summary)==5 and all(x['preInterventionExact'] for x in summary)
+          assert all(x['allNativeStateExact'] for x in summary if x['case'] in ['3-fresh','5-fresh'])
+          assert not any(x[k]['errors'] or x[k]['consoleErrors'] for x in summary for k in ['control','freeSlot'])
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: r2-classic-slot-summary
+          path: r2-classic-slot-summary.json
