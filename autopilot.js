@@ -1,3 +1,4 @@
+import { corporateRequestPath, corporatePrice } from '/corp/liquidity.js';
 import { profile as corpProfile, funding as planFunding, trend as corpTrend, opportunity as corpOpportunity } from '/corp/economics.js';
 import {
     setupComplete as isComplete } from "/corp/setup-state.js";
@@ -8,6 +9,7 @@ import {
 } from './helpers.js'
 const argsSchema = [ // The set of all command line arguments
     ['corp-mode', 'auto'], // auto, self (force self-funding), off (no new corporation)
+    ['corp-liquidity-pilot', false], // Isolated self-funding cash coordination; no effect in auto/off mode
     ['corp-hours', 24], // Planning horizon for corporate payback in hours
     ['next-bn', 0], // If we destroy the current BN, the next BN to start
     ['disable-auto-destroy-bn', false], // Set to true if you do not want to auto destroy this BN when done
@@ -163,6 +165,7 @@ export async function main(ns) {
         const runOptions = getConfiguration(ns, argsSchema, explicitOptions);
         if (!runOptions || await instanceCount(ns) > 1) return; // Prevent multiple instances of this script from being started, even with different args.
         options = runOptions; // We don't set the global "options" until we're sure this is the only running instance
+        if (ns.read(corporateRequestPath)) ns.write(corporateRequestPath, '', 'w');
         initScriptPaths(ns); // Load script-paths.json so getFilePath() resolves reorganized paths (0 GB)
         // Also load script-paths.json locally — robust fallback if helpers.js wasn't updated
         try {
@@ -285,6 +288,9 @@ export async function main(ns) {
     /** Logic run periodically throughout the BN
      * @param {NS} ns */
     async function mainLoop(ns) {
+        // Keep any legitimate protected floor while reevaluating priorities, but
+        // withdraw permission to sell until this complete pass has checked them.
+        if (liquidityEnabled()) holdCorporateLiquidity();
         const player = await getPlayerInfo(ns);
         await updateCachedData(ns);
         let stocksValue = 0;
@@ -298,8 +304,22 @@ export async function main(ns) {
         await checkOnDaedalusStatus(ns, player, stocksValue);
         await checkIfBnIsComplete(ns, player);
         await maybeAcceptStaneksGift(ns, player);
-        await checkOnRunningScripts(ns, player);
-        await maybeInstallAugmentations(ns, player);
+        if (liquidityEnabled()) {
+            // Complete existing augmentation/Daedalus/casino decisions FIRST.
+            // If sufficient wealth and actual launch RAM already exist, let the
+            // stockmaster hand off cash before admitting new optional workers.
+            // This does not kill or stop existing income workers and is capped.
+            await maybeInstallAugmentations(ns, player);
+            const lease = await publishCorporateLiquidity(player, stocksValue);
+            if (lease?.state === 'active' && lease.cash < lease.floor) {
+                if (corporateHandoffStart === null) corporateHandoffStart=Date.now();
+                if (Date.now()-corporateHandoffStart < 5000) return shouldWeKeepRunning(ns);
+            }
+            await checkOnRunningScripts(ns, player);
+        } else {
+            await checkOnRunningScripts(ns, player);
+            await maybeInstallAugmentations(ns, player);
+        }
         return shouldWeKeepRunning(ns); // Return false to shut down autopilot.js if we installed augs, or don't have enough home RAM
     }
     /** Ram-dodge getting player info.
@@ -452,6 +472,7 @@ export async function main(ns) {
                     `augmentations installed (scripts cannot check this without SF4).`, true, 'success');
                 return autoJoinDaedalusUnavailable = true; // We won't show this again.
             }
+            invalidateCorporateLiquidity('Daedalus priority');
             reservingMoneyForDaedalus = true; // Flag to pause all spending (set reserve.txt) until we've gotten the Daedalus invite
             if (player.money < moneyReq) { // Only liquidate stocks if we don't have enough cash lying around.
                 disableStockmasterForDaedalus = true; // Flag to keep stockmaster offline until we've gotten a daedalus invite
@@ -461,6 +482,7 @@ export async function main(ns) {
         } else if ((bitNodeMults.FavorToDonateToFaction ?? 1) === 0) {
             // FavorToDonateToFaction=0: can donate immediately once we have $100b.
             // Reserve the money and wait for enough wealth to liquidate stocks.
+            invalidateCorporateLiquidity('Daedalus priority');
             reservingMoneyForDaedalus = true;
         } // Cancel the reserve if our money drops below the threshold before getting an invite (due to other scripts not respecting the reserve?)
         else if (reservingMoneyForDaedalus && totalWorth < moneyReq * 0.999 /* slight buffer to let cash recover */) {
@@ -495,6 +517,7 @@ export async function main(ns) {
         // We cannot technically destroy WD until we have root. If we recently reset, we may have to wait a bit
         // for daemon.js to get a little money, buy the crack tools, and nuke the server first.
         if (bnComplete) {
+            invalidateCorporateLiquidity('BitNode completion priority');
             const caveRooted = await getNsDataThroughFile(ns, 'ns.hasRootAccess(ns.args[0])', null, ["w0r1d_d43m0n"]);
             if (!caveRooted) {
                 log(ns, `INFO: Hack level sufficient (${player.skills.hacking} >= ${wdHack}) but w0r1d_d43m0n not rooted. Attempting crack...`);
@@ -548,6 +571,7 @@ export async function main(ns) {
         else if (!hackLevelInsufficient)
             prioritizeHackForWd = false; // Hack level met — don't waste time on XP
         if (!bnComplete) return false; // No win conditions met
+        invalidateCorporateLiquidity('BitNode completion priority');
         if (!loggedBnCompletion) {
             const text = `BN ${resetInfo.currentNode}.${(dictOwnedSourceFiles[resetInfo.currentNode] || 0) + 1} completed at ` +
                 `${formatDuration(getTimeInBitnode())} ` +
@@ -664,8 +688,64 @@ export async function main(ns) {
         // Allow both ends of a handoff to overlap briefly.
         return launcher + setup + ram + CORP_LAUNCH_BUFFER;
     }
+    const liquidityEnabled = () => options['corp-liquidity-pilot'] && options['corp-mode'] === 'self';
+    function invalidateCorporateLiquidity(reason) {
+        if (!liquidityEnabled()) return;
+        if (ns.read(corporateRequestPath)) ns.write(corporateRequestPath, '', 'w');
+        corpPlan = null;
+        corporateSnapshot = null;
+        ns.write('/Temp/corp-funding.txt', JSON.stringify({launch:false,reason}), 'w');
+    }
+    function holdCorporateLiquidity() {
+        let r;
+        try { r = JSON.parse(ns.read(corporateRequestPath) || '{}'); } catch { return; }
+        if (r.owner === ns.pid && r.state === 'active')
+            ns.write(corporateRequestPath, JSON.stringify({...r,state:'hold'}), 'w');
+    }
+    let corporateSnapshot = null, corporateHandoffStart = null;
+    async function publishCorporateLiquidity(player, stocks) {
+        const snap = corporateSnapshot;
+        if (reservedPurchase || reservingMoneyForDaedalus || seedActive ||
+            (!ranCasino && !options['disable-casino']) || prioritizeHackForWd ||
+            safe(()=>ns.corporation.hasCorporation(),false) ||
+            !safe(()=>ns.corporation.canCreateCorporation(true)==='Success',false)) {
+            invalidateCorporateLiquidity('inactive or higher priority');
+            return;
+        }
+        if(!snap) {
+            // A transient drop in free RAM must not immediately reinvest a
+            // freshly raised cash floor. Retain the prior hold ONLY until its
+            // original expiry, never renew it without actual launch admission.
+            let prior;
+            try { prior=JSON.parse(ns.read(corporateRequestPath)||'{}'); } catch {}
+            if(prior?.owner===ns.pid && prior?.state==='hold' && prior.node===resetInfo.currentNode &&
+                prior.aug===resetInfo.lastAugReset && prior.nodeReset===resetInfo.lastNodeReset &&
+                Date.now()>=prior.now && Date.now()-prior.now<=15000 &&
+                ns.getServerMaxRam('home')>=prior.needed) return prior;
+            if(ns.read(corporateRequestPath))ns.write(corporateRequestPath,'','w');
+            return;
+        }
+        const running = await getRunningScripts(ns);
+        // Never authorize an old stockmaster that does not implement native guards.
+        const stock = findScriptHelper('stockmaster',running,s=>s.args.includes('--corp-liquidity-pilot'));
+        const creation = ['corp','corp-setup','corp-round1'].some(n=>findScriptHelper(n,running));
+        const needed = corpRam('corp-round1');
+        const cash = (await getPlayerInfo(ns)).money;
+        const floor=corporatePrice+snap.protectedCash;
+        if (!stock || !Number.isFinite(needed) || (!creation && getFreeHomeRam()<needed) ||
+            (cash<floor && cash+stocks<floor)) {
+            if (ns.read(corporateRequestPath)) ns.write(corporateRequestPath,'','w');
+            return;
+        }
+        const lease={version:1,mode:'self',owner:ns.pid,stockPid:stock.pid,
+            node:resetInfo.currentNode,aug:resetInfo.lastAugReset,nodeReset:resetInfo.lastNodeReset,now:Date.now(),
+            protectedCash:snap.protectedCash,floor,needed,state:creation?'hold':'active'};
+        ns.write(corporateRequestPath,JSON.stringify(lease),'w');
+        return {...lease,cash};
+    }
     function corporationBudget(player, stocks, floor) {
         if (safe(() => ns.corporation.hasCorporation(), false)) {
+            if (liquidityEnabled()) invalidateCorporateLiquidity('corporation exists');
             corpSaved = 0;
             corpPlan = null;
             return floor;
@@ -704,8 +784,9 @@ export async function main(ns) {
         else corpSaved = Math.min(corpPlan.reserve,Math.max(0,player.money-protectedCash),
             Math.max(corpSaved + Math.max(0,change) * corpPlan.fraction, (player.money-protectedCash)*corpPlan.fraction));
         const reserve = corpPlan.reserve ? Math.max(floor,protectedCash + corpSaved) : floor;
+        corporateSnapshot = liquidityEnabled() && eligible && corpPlan.reserve === corporatePrice && !corpPlan.seed ? {protectedCash} : null;
         ns.write('/Temp/corp-funding.txt',JSON.stringify({...corpPlan,now,node,corpSaved,protectedCash,
-            reserve,needed,corpIncome,sampleCount:corpRates.length},null,2),'w');
+            reserve,needed,corpIncome,sampleCount:corpRates.length,...(liquidityEnabled()?{liquidityPilot:true,aug:resetInfo.lastAugReset,nodeReset:resetInfo.lastNodeReset,owner:ns.pid}:{})},null,2),'w');
         return reserve;
     }
     /** Ensure the right corporation script is running after resets and manual restarts.
@@ -717,6 +798,7 @@ export async function main(ns) {
             if (!corpPlan?.launch || reservedPurchase || reservingMoneyForDaedalus ||
                 getFreeHomeRam() < corpRam('corp-round1') ||
                 ['corp','corp-setup','corp-autopilot'].some(name => findScriptHelper(name,runningScripts))) return false;
+            if (liquidityEnabled()) holdCorporateLiquidity();
             return !!launchScriptHelper(ns,'corp-setup',corpPlan.seed ? [] : ['--self-fund','--auto-funded']);
         }
 
@@ -874,6 +956,7 @@ export async function main(ns) {
                 "--fracH", (bitNodeMults.ScriptHackMoneyGain ?? 1) === 0 ? 0.001 : 0.1,
                 "--fracB", (bitNodeMults.ScriptHackMoneyGain ?? 1) === 0 ? 0.001 : 0.15,
                 "--reserve", pendingDarkwebReserve,
+                ...(liquidityEnabled() ? ['--corp-liquidity-pilot'] : []),
             ]);
         // Launch sleeves and allow them to also ignore the reserve so they can train up to boost gang unlock speed
         if ((10 in unlockedSFs) && (2 in unlockedSFs) && !findScript(resolveScript('sleeve'))) {
@@ -1447,6 +1530,7 @@ export async function main(ns) {
 
     async function maybeDoCasino(ns, player, stocksValue) {
         if (ranCasino || options['disable-casino']) return;
+        invalidateCorporateLiquidity('casino priority');
         const goal = player.city === 'Aevum' ? 100000 : 300000;
         if (player.money < goal && Date.now() < seedRetry) return;
         seedActive = false;
@@ -1587,6 +1671,7 @@ export async function main(ns) {
         // If we want to reset, but there is a reason to delay, don't reset
         if (await shouldDelayInstall(ns, player, facman)) // If we're currently in a state where we should not be resetting, skip reset logic
             return reservedPurchase = 0;
+        invalidateCorporateLiquidity('augmentation priority');
         // Ensure the money needed for the above augs doesn't get ripped out from under us by reserving it
         if (reservedPurchase < totalCost) {
             // A countdown is displayed to give the user a heads up, and give us time to potentially earn money for more augmentations
@@ -1726,12 +1811,16 @@ export async function main(ns) {
      * @param {NS} ns
      * @param {Player} player */
     function manageReservedMoney(ns, player, stocksValue) {
-        if (reservedPurchase) return; // Do not mess with money reserved for installing augmentations
+        if (reservedPurchase) { invalidateCorporateLiquidity('augmentation priority'); return; } // Do not mess with money reserved for installing augmentations
         const currentReserve = Number(ns.read("reserve.txt") || 0);
-        if (reservingMoneyForDaedalus) // Reserve 100b to get the daedalus invite
+        if (reservingMoneyForDaedalus) { // Reserve 100b to get the daedalus invite
+            invalidateCorporateLiquidity('Daedalus priority');
             return currentReserve == 100E9 ? true : ns.write("reserve.txt", 100E9, "w");
-        if (seedActive)
+        }
+        if (seedActive) {
+            invalidateCorporateLiquidity('casino seed priority');
             return currentReserve === 300000 || ns.write('reserve.txt', 300000, 'w');
+        }
         // Otherwise, reserve money for stocks for a while, as it's our main source of income early in the BN
         // It also acts as a decent way to save up for augmentations
         // Scale the stock floor down when the casino windfall is absent or already spent.
