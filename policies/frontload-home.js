@@ -23,7 +23,7 @@ export function readRecord(ns) {
             if((r.stage.startsWith('second')||r.stage==='core-pending')&&!(r.secondEpoch>r.firstEpoch))return {ok:false,value:null};
             if(!r.stage.endsWith('-armed')&&(!Number.isFinite(r.launchedAt)||typeof r.token!=='string'||!r.token))
                 return {ok:false,value:null};
-            if(!r.stage.endsWith('-armed')&&!r.stage.endsWith('-casino')&&(!Number.isFinite(r.returnedAt)||r.callbackCasino<TARGET_CASINO))
+            if(!r.stage.endsWith('-armed')&&!r.stage.endsWith('-casino')&&(!Number.isFinite(r.returnedAt)||!Number.isFinite(r.callbackCasino)||r.callbackCasino<TARGET_CASINO))
                 return {ok:false,value:null};
         }
         return {ok:true,value:r};
