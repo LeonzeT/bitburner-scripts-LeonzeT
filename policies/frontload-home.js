@@ -6,6 +6,8 @@ export const FRONTLOAD_CORE_TARGET=2;
 const CASINO_TARGET=1e10;
 const RAM_FUNCTIONS=['getResetInfo','getMoneySources','singularity.getOwnedAugmentations','getServerMaxRam','getServerMoneyAvailable','singularity.getUpgradeHomeRamCost','singularity.upgradeHomeRam'];
 const CORE_FUNCTIONS=['getResetInfo','getMoneySources','singularity.getOwnedAugmentations','getServer','getServerMoneyAvailable','singularity.getUpgradeHomeCoresCost','singularity.upgradeHomeCores'];
+const THIRD_RESET_FUNCTIONS=['getResetInfo','getMoneySources','singularity.getOwnedAugmentations','getServer','singularity.softReset'];
+const THIRD_VERIFY_FUNCTIONS=['getResetInfo','getMoneySources','singularity.getOwnedAugmentations','getServer','getServerMoneyAvailable'];
 const RESET_FUNCTIONS=['getResetInfo','getMoneySources','singularity.getOwnedAugmentations','getServerMaxRam','singularity.softReset'];
 const args=(info)=>[info.lastNodeReset,info.lastAugReset];
 const commonCheck=`
@@ -47,11 +49,27 @@ if(r.currentNode===3&&r.lastNodeReset===ns.args[1]&&r.lastAugReset===ns.args[2]&
     ns.singularity.softReset(ns.args[0]);
 `;
 
+const thirdResetCommand=`
+const r=ns.getResetInfo(),home=ns.getServer("home"),money=ns.getMoneySources();
+if(r.currentNode===3&&r.lastNodeReset===ns.args[1]&&r.lastAugReset===ns.args[2]&&
+   money.sinceInstall.casino>=10000000000&&money.sinceStart.casino>=20000000000&&
+   home.maxRam===2048&&home.cpuCores===2&&
+   ns.singularity.getOwnedAugmentations(true).length===ns.singularity.getOwnedAugmentations(false).length&&
+   JSON.stringify(ns.singularity.getOwnedAugmentations(false).sort())===ns.args[3])
+    ns.singularity.softReset(ns.args[0]);
+`;
+const thirdVerifyCommand=`(()=>{
+${commonCheck}
+const home=ns.getServer("home"),nodeCasino=ns.getMoneySources().sinceStart.casino,cash=ns.getServerMoneyAvailable("home");
+const ok=home.maxRam===2048&&home.cpuCores===2&&nodeCasino>=30000000000&&JSON.stringify([...installed].sort())===ns.args[2];
+return {ok,reason:ok?"third actual casino payout retained":"third epoch/hardware/ledger guard",ram:home.maxRam,cores:home.cpuCores,cash,casino,nodeCasino,installed,queuedCount,epoch:r.lastAugReset};
+})()`;
+
 /** Called once per AP main-loop pass, after ordinary casino eligibility/handoff.
  * Its only deliberate reset is a single native no-augmentation soft reset.
  * A persistent node/epoch-stamped transaction record prevents any retry loop.
  * Return true to pause remaining normal startup for this pass only. */
-export async function frontloadHomeBootstrap(ns,{enabled,resetInfo,ranCasino,query,run,wait,helperRam,freeRam,report}){
+export async function frontloadHomeBootstrap(ns,{enabled,thirdPayout=false,resetInfo,ranCasino,query,run,wait,helperRam,freeRam,report}){
     if(!enabled||resetInfo.currentNode!==3)return false;
     const nodeReset=resetInfo.lastNodeReset,augReset=resetInfo.lastAugReset;
     let previous=null;
@@ -63,9 +81,16 @@ export async function frontloadHomeBootstrap(ns,{enabled,resetInfo,ranCasino,que
     if(previous?.stage==="ram-pending")return abort("interrupted RAM purchase; never repeat an incomplete transaction");
     if(previous?.stage==="core-pending")return abort("interrupted core purchase; never repeat an incomplete transaction");
     if(previous?.stage==="reset-pending"&&previous.firstEpoch===augReset)return abort("native soft reset did not change epoch");
+    if(previous?.stage==="third-reset-pending"&&(!thirdPayout||previous.secondEpoch===augReset))return abort("third variant disabled or second soft reset did not change epoch");
     // Casino may be in progress, skipped or unavailable. Never block ordinary
     // AP progression indefinitely to manufacture an eligible model payout.
     if(!ranCasino)return false;
+    if(previous?.stage==="third-reset-pending"){
+        if(!(augReset>previous.secondEpoch)||freeRam()<helperRam(...THIRD_VERIFY_FUNCTIONS))return abort("third epoch/helper guard");
+        const third=await query(thirdVerifyCommand,"/Temp/frontload-home-third-verify.txt",[...args(resetInfo),JSON.stringify([...previous.ram.installed].sort())]);
+        if(!third?.ok||third.queuedCount!==0)return abort("third native payout or hardware verification failed",{third:third??null});
+        save({...previous,stage:"done",thirdEpoch:augReset,third});return false;
+    }
     if(!previous){
         if(augReset!==nodeReset)return abort("not the initial augmentation epoch");
         if(freeRam()<helperRam(...RAM_FUNCTIONS))return abort("insufficient actual RAM for native RAM quotation/purchases");
@@ -85,6 +110,14 @@ export async function frontloadHomeBootstrap(ns,{enabled,resetInfo,ranCasino,que
     save({...previous,stage:"core-pending",secondEpoch:augReset});
     const receipt=await query(coreCommand,"/Temp/frontload-home-core-purchase.txt",[...args(resetInfo),JSON.stringify([...previous.ram.installed].sort())]);
     if(!receipt?.ok||receipt.queuedCount!==0||receipt.after!==FRONTLOAD_CORE_TARGET||JSON.stringify([...receipt.installed].sort())!==JSON.stringify([...previous.ram.installed].sort()))return abort("core target not affordable or refused",{core:receipt??null});
+    if(thirdPayout){
+        if(freeRam()<helperRam(...THIRD_RESET_FUNCTIONS))return abort("insufficient real RAM for second native reset",{core:receipt});
+        save({...previous,stage:"third-reset-pending",secondEpoch:augReset,core:receipt});
+        const pid=await run(thirdResetCommand,"/Temp/frontload-home-third-soft-reset.js",[ns.getScriptName(),nodeReset,augReset,JSON.stringify([...receipt.installed].sort())]);
+        if(!pid)return abort("second native soft reset launch refused");
+        await wait(pid);
+        return abort("second native soft reset returned without stopping autopilot");
+    }
     save({...previous,stage:"done",secondEpoch:augReset,core:receipt});
     return false;
 }
