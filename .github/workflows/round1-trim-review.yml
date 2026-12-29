@@ -66,3 +66,5 @@ jobs:
           name: round1-trim-review-evidence
           path: review-evidence/
           retention-days: 7
+
+# Retry fixture-only removed setAutoJobAssignment API; actual production uses setJobAssignment.
