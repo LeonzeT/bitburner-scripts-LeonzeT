@@ -39,7 +39,8 @@ fixDoImportIssue();
 // Do not mutate the host realm or production source files.
 const clockSource = `
 let hooks;
-export function install(h){hooks=h}
+export let ClockMap;
+export function install(h){hooks=h;ClockMap=h.mapCtor}
 export function ClockTrace(label,name){hooks.trace?.(label,name)}
 const RealDate=globalThis.Date, RealMath=globalThis.Math, RealPerformance=globalThis.performance;
 export function ClockDate(...args){
@@ -76,8 +77,11 @@ const dataModule=(source:string)=>{
 const clockUrl=dataModule(clockSource);
 async function installWorkerClock(timeOrigin:number){
     const bridge=await compilerConfig.doImport(clockUrl as any) as unknown as {install:(hooks:any)=>void};
-    bridge.install({now:()=>Date.now(),random:()=>Math.random(),performanceNow:()=>Date.now()-timeOrigin,timeOrigin,trace:(label:string,name:string)=>startupDiagnostic(label,{name})});
-    const clockImport='import {ClockDate as Date,ClockMath as Math,ClockPerformance as performance} from "'+clockUrl+'";\n';
+    bridge.install({now:()=>Date.now(),random:()=>Math.random(),performanceNow:()=>Date.now()-timeOrigin,timeOrigin,mapCtor:Map,trace:(label:string,name:string)=>startupDiagnostic(label,{name})});
+    // Optional real game-realm Map constructor, preserving the pinned native
+    // API's actual instanceof and validation logic. No engine type-check patch.
+    const mapImport=process.env.HACK_WORKER_MAP_REALM==="1"?',ClockMap as Map':'';
+    const clockImport='import {ClockDate as Date,ClockMath as Math,ClockPerformance as performance'+mapImport+'} from "'+clockUrl+'";\n';
     if(!process.env.HACK_IMPORT_PROBE){
         global.URL.createObjectURL=(blob)=>dataModule(clockImport+String((blob as unknown as {code:string}).code));
         return;
@@ -318,7 +322,19 @@ test("BitNode progression pilot: native autopilot, worker scheduling, and game e
     const observeResets=!!targetResets||trackNode;
     const startingNodeReset=(Player as any).lastNodeReset;
     const startingNodeSourceLevel=Player.sourceFiles.get(node)??0;
-    let nodeTransition:any=null;
+    let nodeTransition:any=null,terminalNativeError:any=null;
+    const stopOnNativeError=process.env.HACK_STOP_ON_NATIVE_ERROR==="1";
+    const captureNativeError=()=>{
+        if(!stopOnNativeError||terminalNativeError||nodeTransition||!ErrorState.Errors.length)return false;
+        const seconds=(Date.now()-started)/1000,cycleEquivalentSeconds=cycleCount/5;
+        const clockValid=Number.isFinite(seconds)&&seconds>=0&&seconds<=duration&&Math.abs(seconds-cycleEquivalentSeconds)<=0.201;
+        terminalNativeError={seconds:clockValid?seconds:null,rawSeconds:seconds,clockValid,cycles:cycleCount,cycleEquivalentSeconds,
+            errors:ErrorState.Errors.map(x=>({script:x.scriptName,message:x.message.slice(0,500)})),lastTick};
+        console.log("NATIVE_TERMINAL_ERROR "+JSON.stringify(terminalNativeError));
+        if(process.env.HACK_TERMINAL_JSONL)appendFileSync(process.env.HACK_TERMINAL_JSONL,JSON.stringify(terminalNativeError)+"\n");
+        stopAt=clockValid?seconds:cycleEquivalentSeconds;
+        return true;
+    };
     const captureNodeTransition=()=>{
         if(!trackNode||nodeTransition||Player.bitNodeN===node)return;
         const sourceLevel=Player.sourceFiles.get(node)??0;
@@ -334,13 +350,13 @@ test("BitNode progression pilot: native autopilot, worker scheduling, and game e
     const tickSnapshot=()=>({seconds:(Date.now()-started)/1000,cash:Player.money,hack:Player.skills.hacking,homeRam:home.maxRam,gangMembers:Player.gang?.members.length??0,cycleHacking:Player.moneySourceA.hacking,nodeHacking:Player.moneySourceB.hacking,nodeTotal:Player.moneySourceB.total});
     let lastTick=observeResets?tickSnapshot():null;
     const cycle=setInterval(()=>{
-        captureNodeTransition();
-        if(nodeTransition){cycleCount++;return;}
+        captureNodeTransition();captureNativeError();
+        if(nodeTransition||terminalNativeError){cycleCount++;return;}
         const gangMembersBefore=Player.gang?.members.length??0;
         if(cycleCount===0)startupDiagnostic("engine:firstTick:begin");
         Engine.updateGame(1);Player.lastUpdate=Date.now();
-        captureNodeTransition();
-        if(nodeTransition){cycleCount++;return;}
+        captureNodeTransition();captureNativeError();
+        if(nodeTransition||terminalNativeError){cycleCount++;return;}
         if(cycleCount===0)startupDiagnostic("engine:firstTick:updateComplete");
         if(firstPurchaseAt===null&&Player.queuedAugmentations.length>0){
             firstPurchaseAt=(Date.now()-started)/1000;firstPurchaseNames=Player.queuedAugmentations.map(a=>a.name);
@@ -375,8 +391,9 @@ test("BitNode progression pilot: native autopilot, worker scheduling, and game e
         if(cycleCount===1)startupDiagnostic("engine:firstTick:end");
     },200);
     const observe=()=>{
-        captureNodeTransition();
+        captureNodeTransition();captureNativeError();
         if(nodeTransition){trace.push({seconds:(Date.now()-started)/1000,cycles:cycleCount,nodeTransition,postTransition:true});return;}
+        if(terminalNativeError){trace.push({seconds:(Date.now()-started)/1000,cycles:cycleCount,terminalNativeError,postError:true});return;}
         for(const [pid,w] of workerScripts)workerLog[pid]={name:w.name,host:w.hostname,args:w.scriptRef.args,ram:w.scriptRef.ramUsage,logs:[...(w.scriptRef.logs??[])].slice(-5)};
         const all=GetAllServers();
         const handoff=home.textFiles.get("Temp/gang-handoff-status.txt" as TextFilePath)?.text;
@@ -576,9 +593,16 @@ test("BitNode progression pilot: native autopilot, worker scheduling, and game e
         await stopProfile();
         if(perfDir)writeFileSync(resolve(perfDir,"module-origins.json"),JSON.stringify(moduleOrigins));
         startupDiagnostic("cleanup:begin");
-        clearInterval(cycle);observe();
-        startupDiagnostic("cleanup:observed",{seconds:trace.at(-1).seconds});
-        const result={mode,node,moduleAdapter:esmDir?"file-esm":"data-url",workerClock:"virtual Date/new Date/performance.now/seeded Math.random",initialSeed:(12345678+Number(process.env.HACK_SEED||0))>>>0,seed:currentSeed(),preimportRng:!!boot,sourceSha:sha,nativeHome,startingHome,startingCash,startingHack,startingProfile,fixture,milestones,firstPurchaseAt,firstPurchaseNames,firstResetAt,firstResetSnapshot,resetHistory,targetResets,ramCatalog,launch,duration,cycleCount,trace,workers:workerLog,errors,consoleErrors,nativeErrors:ErrorState.Errors.map(x=>({script:x.scriptName,message:x.message.slice(0,500)})),nodeTransition,ending:{cash:Player.money,hack:Player.skills.hacking,corporation:!!Player.corporation}};
+        clearInterval(cycle);
+        // Jest can restore real Date before a timed-out async body reaches
+        // finally. Never turn that epoch jump into millions of game seconds.
+        const rawSeconds=(Date.now()-started)/1000,cycleEquivalentSeconds=cycleCount/5;
+        const cleanupClock={rawSeconds,cycleEquivalentSeconds,valid:Number.isFinite(rawSeconds)&&rawSeconds>=0&&rawSeconds<=duration&&Math.abs(rawSeconds-cycleEquivalentSeconds)<=0.201,
+            lastValidSampleSeconds:[...trace].reverse().find(s=>s.nodeProgress&&!s.postTransition&&!s.postError)?.seconds??null};
+        if(cleanupClock.valid)observe();
+        else console.log("NATIVE_CLEANUP_CLOCK_REJECTED "+JSON.stringify(cleanupClock));
+        startupDiagnostic("cleanup:observed",{seconds:trace.at(-1).seconds,cleanupClock});
+        const result={mode,node,moduleAdapter:esmDir?"file-esm":"data-url",workerClock:"virtual Date/new Date/performance.now/seeded Math.random",initialSeed:(12345678+Number(process.env.HACK_SEED||0))>>>0,seed:currentSeed(),preimportRng:!!boot,workerMapRealm:process.env.HACK_WORKER_MAP_REALM==="1",cleanupClock,terminalNativeError,sourceSha:sha,nativeHome,startingHome,startingCash,startingHack,startingProfile,fixture,milestones,firstPurchaseAt,firstPurchaseNames,firstResetAt,firstResetSnapshot,resetHistory,targetResets,ramCatalog,launch,duration,cycleCount,trace,workers:workerLog,errors,consoleErrors,nativeErrors:ErrorState.Errors.map(x=>({script:x.scriptName,message:x.message.slice(0,500)})),nodeTransition,ending:{cash:Player.money,hack:Player.skills.hacking,corporation:!!Player.corporation}};
         if(process.env.HACK_RESULT)writeFileSync(process.env.HACK_RESULT,JSON.stringify(result,null,2));
         if(process.env.HACK_STATE)writeFileSync(process.env.HACK_STATE,JSON.stringify({role:"native-hacking-state",node,seed:currentSeed(),playerSave:JSON.stringify(Player,Replacer),allServersSave:saveAllServers(),virtualNow:Date.now(),result}));
         for(const ws of [...workerScripts.values()])killWorkerScript(ws);
