@@ -374,7 +374,7 @@ test("Bounded native BN3 contractor recovery diagnostic (not progression evidenc
         if(w?.name==="Temp/scanAllServers.txt.js")diag("scan-helper-exit",{pid});
         return origDelete.call(this,pid);
     };
-    const exactAdmission=(e:any)=>e.scriptName==="Tasks/contractor.js"&&String(e.message).includes("The temp script was not run (likely due to insufficient RAM).")&&String(e.message).includes("/Temp/scanAllServers.txt.js")&&String(e.message).includes("scanAllServers(ns)");
+    const exactAdmission=(e:any)=>e.scriptName==="Tasks/contractor.js"&&String(e.message).includes("The temp script was not run (likely due to insufficient RAM).")&&String(e.message).includes("/Temp/scanAllServers.txt.js")&&String(e.message).includes("scanAllServers(ns)")&&String(e.message).includes("Args:    []")&&String(e.message).includes("Unexpected type of error thrown.");
     const beginOccupancy=()=>{
         if(diagnosticLane==="natural")return;
         const name="contractor-diagnostic-blocker.js" as ScriptFilePath;
