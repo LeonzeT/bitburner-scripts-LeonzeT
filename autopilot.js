@@ -312,7 +312,7 @@ export async function main(ns) {
                 wait:pid=>waitForProcessToComplete(ns,pid),
                 helperRam:(...functions)=>helperRam(ns,...functions),
                 freeRam:getFreeHomeRam,
-                report:message=>log(ns,'FRONTLOAD_HOME '+message,true,'info')
+                report:message=>message.startsWith('{')?log(ns,'FRONTLOAD_HOME '+message,true,'info'):log_once(ns,'FRONTLOAD_HOME '+message,true,'info')
             };
             frontloadOwn=await frontloadHomeBootstrap(ns,frontload);
         }
@@ -1582,13 +1582,13 @@ export async function main(ns) {
             log_once(ns,'WARNING: Casino missing or insufficient home RAM. Keeping income scripts running.');
             return;
         }
+        const frontloadArgs=frontload?await frontloadCasinoArgs(ns,frontload):null;
         // Make sure resolveScript('work-for-factions') is dead first, lest it steal focus and break the casino script before it has a chance to kill all scripts.
         await killScript(ns, resolveScript('work-for-factions'),running);
         await killScript(ns, resolveScript('daemon'),running); // We also have to kill daemon which can make us study.
         // Kill any action, in case we are studying or working out, as it might steal focus or funds before we can bet it at the casino.
         if (4 in unlockedSFs && getFreeHomeRam() >= helperRam(ns,'singularity.stopAction'))
             await getNsDataThroughFile(ns, 'ns.singularity.stopAction()');
-        const frontloadArgs=frontload?await frontloadCasinoArgs(ns,frontload):null;
         const pid = launchScriptHelper(ns, 'casino.js', frontloadArgs || ['--kill-all-scripts', '--on-completion-script', ns.getScriptName()]);
         if (pid) {
             await waitForProcessToComplete(ns, pid);
