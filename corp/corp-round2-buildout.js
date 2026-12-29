@@ -1941,13 +1941,60 @@ export async function main(ns) {
             maintainChemicalWaterSupply(C.CITIES);
             boostMorale(C.DIV_AGRI, C.DIV_CHEM, C.DIV_TOBACCO);
         }
+        // Experimental phase-3-only priority: buy at most the first two native
+        // factory levels before discretionary expansion, never required shell.
+        function tryPhase3ProductiveCapitalStep(reserve) {
+            if (!isBn3HighBudgetRound2ShellReady() || c.getUpgradeLevel('Smart Factories') >= 2)
+                return null;
+            // Do not advance this priority at the expense of completing Chem's
+            // actual six-city supporting footprint or the existing Tobacco shell.
+            const chem = c.getDivision(C.DIV_CHEM);
+            if (!C.CITIES.every(city => chem.cities.includes(city) && c.hasWarehouse(C.DIV_CHEM, city) &&
+                c.getWarehouse(C.DIV_CHEM, city).level >= C.PHASE3_CHEM_INITIAL_WAREHOUSE &&
+                c.getOffice(C.DIV_CHEM, city).numEmployees >= C.PHASE3_CHEM_INITIAL_OFFICE))
+                return null;
+            const flow = getAgriFlowNumbers(), usage = getAgriWarehouseUsageSummary();
+            const agri = c.getDivision(C.DIV_AGRI), corp = c.getCorporation();
+            // Actual realized sell-through, positive operating margin, available
+            // output space. Exports can make the sell ratio slightly lower.
+            if (!(flow.production > 0 && flow.sell >= 0.9 * flow.production &&
+                usage.peak > 0 && usage.peak <= 0.85 &&
+                agri.lastCycleRevenue > agri.lastCycleExpenses &&
+                corp.revenue > corp.expenses))
+                return null;
+            // Quote the last physically purchased essential-input rates at live
+            // market prices, in addition to the prior operating expense buffer.
+            let inputQuote = 0;
+            for (const [div, materials] of [[C.DIV_AGRI, ['Water', 'Chemicals']], [C.DIV_CHEM, ['Water']], [C.DIV_TOBACCO, ['Plants']]]) {
+                for (const city of c.getDivision(div).cities) {
+                    if (!c.hasWarehouse(div, city)) continue;
+                    for (const mat of materials) {
+                        const info = c.getMaterial(div, city, mat);
+                        const rate = Number(info.buyAmount), price = Number(info.marketPrice);
+                        if (!Number.isFinite(rate) || rate < 0 || !Number.isFinite(price) || price < 0) return null;
+                        inputQuote += rate * price * C.CYCLE_SECS;
+                    }
+                }
+            }
+            const operating = Math.max(inputQuote, Number(corp.expenses) * C.CYCLE_SECS);
+            const cost = Number(c.getUpgradeLevelCost('Smart Factories'));
+            const before = Number(corp.funds), level = c.getUpgradeLevel('Smart Factories');
+            if (!Number.isFinite(operating) || operating < 0 || !Number.isFinite(cost) || cost <= 0 ||
+                !Number.isFinite(before) || before - cost < reserve + operating)
+                return null;
+            c.levelUpgrade('Smart Factories');
+            const after = c.getCorporation().funds, next = c.getUpgradeLevel('Smart Factories');
+            log(ns, 'INFO: R2_PHASE3_CAPITAL_NATIVE ' + JSON.stringify({level,next,cost,before,after,reserve,operating,inputQuote,production:flow.production,sell:flow.sell,peak:usage.peak}), false);
+            return `Smart Factories -> ${next} (productive capital priority)`;
+        }
         async function runBn3HighBudgetPhase3Budget(maxActions = 64) {
             const actions = [];
             for (let i = 0; i < maxActions; i++) {
                 const reserve = getBn3HighBudgetPhase3Reserve();
                 ensureTobaccoProduct(getBn3LeanTobaccoProductReserve(reserve));
                 const { finishedProducts } = getTobaccoProductStats();
-                let action = tryAggressiveWarmupHQStep(reserve) ??
+                let action = tryPhase3ProductiveCapitalStep(reserve) ??
+                    tryAggressiveWarmupHQStep(reserve) ??
                     // Chem HQ then all support cities — more Chem throughput flushes
                     // Agri warehouses and lifts Agri/Tobacco product quality.
                     tryRound2ChemStep(reserve, supportCities().length) ??
