@@ -2013,6 +2013,11 @@ export async function main(ns) {
             try {
                 const key = `${div}|${city}`;
                 const cap = c.getWarehouse(div, city).size;
+                // A pressure trim owns these boost orders until it releases.
+                // Defer capacity-triggered refill rather than buy and sell in
+                // the same city; leave the old cap so normal refresh resumes.
+                if (div === C.DIV_AGRI && useRound1Route() && round1ExperimentalBoostTrimActive[city])
+                    continue;
                 if (cap !== prevWHCapacity[key]) {
                     prevWHCapacity[key] = cap;
                     const targets = useRound1Route() && div === C.DIV_AGRI
@@ -2422,7 +2427,7 @@ export async function main(ns) {
                     const size = getPhysicalMaterialSize(mat, C.ROUND1_ROUTE_BOOST_TRIM_SIZES[mat] ?? 0);
                     const sellableUnits = Math.max(0, stored - keepTarget);
                     const sellableSpace = sellableUnits * size;
-                    trimEntries.push({ mat, size, sellableUnits, sellableSpace, sellUnits: 0, fractional: 0 });
+                    trimEntries.push({ mat, size, stored, keepTarget, sellableUnits, sellableSpace, sellUnits: 0, fractional: 0 });
                     totalSellableSpace += sellableSpace;
                 }
                 if (remainingSpaceNeeded > 0 && totalSellableSpace > 0) {
@@ -2462,20 +2467,34 @@ export async function main(ns) {
                     }
                 }
                 for (const entry of trimEntries) {
-                    const { mat, sellUnits } = entry;
+                    const { mat, stored, keepTarget, sellUnits } = entry;
+                    // In native v3.0.2 MAX is inventory / (sale cycle seconds
+                    // * actual batched cycles), INV is current inventory. A
+                    // numeric per-second order can unintentionally sell again
+                    // in the second normal/bonus cycle before our next poll.
+                    // Dynamic remaining-inventory floor caps the entire stale
+                    // order at the planned quantity, never at all inventory.
+                    const units = Number.isFinite(sellUnits) ? Math.max(0, Math.min(sellUnits, stored - keepTarget)) : 0;
+                    const floor = Math.max(0, keepTarget, stored - units);
+                    const sellRate = units > 0 ? units / C.CYCLE_SECS : 0; // requested one-cycle equivalent, not actual sale
+                    const sellAmount = units > 0 && Number.isFinite(floor)
+                        ? `MAX*(INV-${floor})/(INV+0.000000001)` : '0';
+                    round1ExperimentalBoostTrimSellRates[city] ??= {};
                     try {
                         c.buyMaterial(C.DIV_AGRI, city, mat, 0);
+                        c.sellMaterial(C.DIV_AGRI, city, mat, sellAmount, 'MP');
+                        round1ExperimentalBoostTrimSellRates[city][mat] = sellAmount === '0' ? 0 : sellRate;
+                        if (sellAmount !== '0')
+                            trimNotes.push(`${mat} request -${Math.round(units)} (floor ${Math.round(floor)})`);
                     }
-                    catch { }
-                    const sellRate = 0;
-                    try {
-                        c.sellMaterial(C.DIV_AGRI, city, mat, '0', 'MP');
+                    catch (error) {
+                        // Do not claim a sale or leave a conflicting buy/sell
+                        // order if native order submission failed.
+                        let cancellation = '';
+                        try { c.sellMaterial(C.DIV_AGRI, city, mat, '0', 'MP'); round1ExperimentalBoostTrimSellRates[city][mat] = 0; }
+                        catch (cancelError) { cancellation = `; cancel failed: ${String(cancelError)}`; }
+                        events.push(`WARNING: Agriculture ${city} ${mat} trim order rejected: ${String(error)}${cancellation}`);
                     }
-                    catch { }
-                    round1ExperimentalBoostTrimSellRates[city] ??= {};
-                    round1ExperimentalBoostTrimSellRates[city][mat] = sellRate;
-                    if (sellUnits > 0)
-                        trimNotes.push(`${mat} -${Math.round(sellUnits)}`);
                 }
                 if (trimNotes.length > 0) {
                     const label = isPretrim ? 'boost pre-trim' : 'boost trim';
@@ -2483,7 +2502,7 @@ export async function main(ns) {
                         : wasMode === mode ? 'adjusted'
                             : wasMode === 'pre' && mode === 'full' ? 'escalated'
                                 : 'stepped-down';
-                    events.push(`Agriculture ${city} ${label} ${prefix} ` +
+                    events.push(`Agriculture ${city} ${label} ${prefix} (scheduled orders, not yet actual sales) ` +
                         `(usage ${(usage * 100).toFixed(1)}%, pred ${(predictedUsage * 100).toFixed(1)}%, ${trimNotes.join(', ')}).`);
                 }
             }
@@ -3039,6 +3058,7 @@ export async function main(ns) {
             let revenue = 0;
             let activeCities = 0;
             let activeRate = 0;
+            let actualRate = 0;
             for (const city of C.CITIES) {
                 const cityRates = round1ExperimentalBoostTrimSellRates[city] ?? {};
                 let cityActive = false;
@@ -3048,15 +3068,17 @@ export async function main(ns) {
                         continue;
                     cityActive = true;
                     activeRate += rate;
-                    revenue += rate * getMaterialBuyPrice(C.DIV_AGRI, city, mat);
+                    const sold = Math.max(0, Number(c.getMaterial(C.DIV_AGRI, city, mat).actualSellAmount ?? 0));
+                    actualRate += sold;
+                    revenue += sold * getMaterialBuyPrice(C.DIV_AGRI, city, mat); // last native SALE rate at MP
                 }
                 if (cityActive)
                     activeCities++;
             }
-            return { revenue, activeCities, activeRate };
+            return { revenue, activeCities, activeRate, actualRate };
         }
         catch {
-            return { revenue: 0, activeCities: 0, activeRate: 0 };
+            return { revenue: 0, activeCities: 0, activeRate: 0, actualRate: 0 };
         }
     }
     function getStableCorpCycleStats() {
@@ -3749,7 +3771,9 @@ export async function main(ns) {
             cycleRev: formatMoney(cycle.revenue),
             cycleExp: formatMoney(cycle.expenses),
             cycleProfit: formatMoney(cycleProfit),
-            trimRev: formatMoney(trim.revenue),
+            trimRevMP: formatMoney(trim.revenue),
+            trimRequested: `${trim.activeRate.toFixed(2)}/s`,
+            trimActual: `${trim.actualRate.toFixed(2)}/s`,
             trimCities: trim.activeCities,
             state: `${cycle.prevState}->${cycle.nextState}`,
             ss: `${prep.smartStorageCurrent}/${prep.smartStorageTarget}`,
