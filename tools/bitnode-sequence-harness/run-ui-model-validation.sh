@@ -5,8 +5,8 @@ set -euo pipefail
 mode=gate
 order=legacy
 seed=0
-lane="${1:?reference,off,on,reset}"
-[[ "$lane" == reference || "$lane" == off || "$lane" == on || "$lane" == reset ]]
+lane="${1:?reference,off,on,reset,stale}"
+[[ "$lane" == reference || "$lane" == off || "$lane" == on || "$lane" == reset || "$lane" == stale ]]
 [[ "$mode" == gate || "$mode" == tier1 ]]
 [[ "$order" == legacy || "$order" == reordered ]]
 export HACK_TIMER_SINGLE_SCAN=1 HACK_TIMER_INDEXED_QUEUE=1
@@ -39,15 +39,16 @@ p={"bn-sequence-pilot":sys.argv[1],"bn3-bootstrap-pilot":True,"next-bn":0,
    "disable-auto-destroy-bn":False,"no-tail-windows":True,"corp-mode":"auto",
    "corp-growth-pilot":False,"corp-q-focused":False,"corp-low-valuation-pilot":False,
    "disable-bladeburner":False,"infiltration-mode":"off","early-aug-budget-pilot":False}
-if sys.argv[2] in ("on","reset"):
+if sys.argv[2] in ("on","reset","stale"):
     p.update({"disable-casino":False,"disable-casino-crimes":False,"infiltration-mode":"bootstrap"})
 print(json.dumps(p))
 PY
 )"
 if [[ "$mode" == gate ]]; then
     export HACK_DURATION_SECONDS=600 HACK_SAMPLE_SECONDS=30 HACK_WALL_TIMEOUT_MS=600000
-    if [[ "$lane" == on || "$lane" == reset ]]; then export HACK_UI_CASH_MODEL=1 HACK_UI_MODEL_VALIDATION=1; fi
+    if [[ "$lane" == on || "$lane" == reset || "$lane" == stale ]]; then export HACK_UI_CASH_MODEL=1 HACK_UI_MODEL_VALIDATION=1; fi
     if [[ "$lane" == reset ]]; then export HACK_UI_MODEL_RESET_FIXTURE=1 HACK_DURATION_SECONDS=900; fi
+    if [[ "$lane" == stale ]]; then export HACK_UI_MODEL_STALE_FIXTURE=1; fi
     host_limit=12m
 else
     # Conditional five-credit pilot. Never run unbounded; compare exact common
