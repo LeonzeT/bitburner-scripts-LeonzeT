@@ -44,8 +44,8 @@ jobs:
             a,b=until(c,'rows','seconds'),until(t,'rows','seconds')
             events={k:until(cr,k)==until(tr,k) for k in ['cashEvents','workers']}
             events['events']=[e for e in cr['events'] if e['current']['seconds']<at]==[e for e in tr['events'] if e['current']['seconds']<at]
-            events['dividendEvents']=cr['dividendEvents']==tr['dividendEvents']
-            print('DIAG',trial,len(a),a==b,events,'dividend lengths',len(cr['dividendEvents']),len(tr['dividendEvents']))
+            events['dividendEvents']=cr['dividendEvents']==tr['dividendEvents']==0
+            print('DIAG',trial,len(a),a==b,events,'dividend lengths',cr['dividendEvents'],tr['dividendEvents'])
             # The first unmatched candidate cash event is the verified actual intervention, not an earlier unrelated debit.
             i=tr['cashEvents'].index(debit)
             assert cr['cashEvents'][:i]==tr['cashEvents'][:i]
@@ -55,5 +55,15 @@ jobs:
             logexact=log(c)==log(t)
             v={'trial':trial,'nativeDebit':debit,'markerAt':marker['at'],'preNativeRows':len(a),'fullRawPrefixExact':a==b,'cashEventsBefore':i,'allNativeEventPrefixesExact':events,'nonHoldControllerLogsExact':logexact}
             out.append(v);print('CORRECTED_CREATOR_SLOT_GATE',json.dumps(v))
+            for arm,d in [('control',c),('candidate',t)]:
+              last=d['last']; print('R2_LAST_FIELDS',trial,arm,list(last))
+              for div in last['divisions']:
+                print('DIVISION_SUM',trial,arm,json.dumps({k:v for k,v in div.items() if k not in ['cities','products']}), 'products',json.dumps(div.get('products',[]))[:1800])
+                for n in ('Food','Plants','Chemicals'):
+                  m=[m for city in div.get('cities',[]) if city.get('warehouse') for m in city['warehouse']['materials'] if m.get('name')==n]
+                  if m: print('OUTPUT',trial,arm,n,len(m),json.dumps(m[0])[:500],{k:sum(float(q.get(k,0) or 0) for q in m) for k in ['prod','sale','stored']})
+              print('SPEND',trial,arm,json.dumps(last['spend']))
+              waits=[x for x in d['logJournal'] if 'dynamic late waiting' in x['line'] or 'dynamic late chose' in x['line'] or 'paused while banking' in x['line']]
+              print('DYNAMIC',trial,arm,len(waits),json.dumps(waits[-4:])[:2300])
           assert len(out)==3 and all(v['fullRawPrefixExact'] and all(v['allNativeEventPrefixesExact'].values()) for v in out)
           PY
