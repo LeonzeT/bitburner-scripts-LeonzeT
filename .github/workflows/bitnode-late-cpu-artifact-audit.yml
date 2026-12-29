@@ -1,0 +1,32 @@
+name: Read-only late native CPU scaling audit (no game execution)
+on:
+  push:
+    branches: [bitnode-runner-timer-queue-pilot]
+    paths:
+      - '.github/workflows/bitnode-late-cpu-artifact-audit.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          run-id: '52394007748'
+          pattern: native-seed-*
+          path: historic-arms
+      - name: Summarize actual native timing, worker endpoint counts and observed worker names
+        run: python3 tools/bitnode-engine-harness/audit-late-cpu-scaling.py historic-arms late-audit
+      - uses: actions/upload-artifact@v4
+        with:
+          name: late-cpu-historic-scaling
+          path: late-audit/
+          retention-days: 7
