@@ -213,7 +213,8 @@ test("Native BitNode sequence pilot: exact earned SF inventory and continuous ga
     const currentSeed=()=>boot?.snapshot().state??seed;
     const modeled=process.env.HACK_UI_CASH_MODEL==="1";
     const modelResetFixture=process.env.HACK_UI_MODEL_RESET_FIXTURE==="1";
-    if(modelResetFixture&&(!modeled||process.env.HACK_UI_MODEL_VALIDATION!=='1'||Number(process.env.HACK_DURATION_SECONDS)>900))throw Error("model reset fixture restricted to bounded test");
+    const modelStaleFixture=process.env.HACK_UI_MODEL_STALE_FIXTURE==="1";
+    if((modelResetFixture||modelStaleFixture)&&(!modeled||process.env.HACK_UI_MODEL_VALIDATION!=='1'||Number(process.env.HACK_DURATION_SECONDS)>900))throw Error("model reset fixture restricted to bounded test");
     const modelEvents:any[]=[];
     const modelModule=modeled?await import("./UiCashModel"):null;
     const uiModel=modelModule?.createUiCashModel(v=>{modelEvents.push(v);console.log("MODELED_UI_EVENT "+JSON.stringify(v));});
@@ -549,7 +550,7 @@ test("Native BitNode sequence pilot: exact earned SF inventory and continuous ga
                     expect(after).toBe(before);
                     console.log("MODELED_UI_RAM "+JSON.stringify({name,before,after}));
                 }
-                if(modelResetFixture)home.writeToScriptFile("modeled-reset-fixture.js" as ScriptFilePath,'export async function main(ns){ns.singularity.softReset("autopilot.js");}');
+                if(modelResetFixture||modelStaleFixture)home.writeToScriptFile("modeled-reset-fixture.js" as ScriptFilePath,'export async function main(ns){ns.singularity.softReset("autopilot.js");}');
             }
             console.log("HACK_INSTALLED",count);
             for(const name of ["autopilot.js","daemon/daemon.js","gangs/gangs.js","sleeve/sleeve.js","work-for-factions.js","stocks/stockmaster.js","hacking/hwgw-manager.js","hacking/hwgw-prep.js","Tasks/contractor.js","faction-manager.js"]){
@@ -607,6 +608,12 @@ test("Native BitNode sequence pilot: exact earned SF inventory and continuous ga
         }
         startupDiagnostic("launch:complete",{launch});
         for(let elapsed=0;elapsed<duration;elapsed+=sampleSec){
+            if(modelStaleFixture&&elapsed===60){
+                expect(modelEvents.filter(x=>x.kind==="casino"&&x.event==="start")).toHaveLength(1);
+                expect(modelEvents.filter(x=>x.kind==="casino"&&x.event==="finish")).toHaveLength(0);
+                console.log("MODELED_UI_INFLIGHT_RESET_FIXTURE "+JSON.stringify({at:Date.now(),epoch:Player.lastAugReset}));
+                runNative("modeled-reset-fixture.js");
+            }
             if(modelResetFixture&&elapsed===300){
                 expect(modelEvents.filter(x=>x.kind==="casino"&&x.event==="finish"&&x.payout>0)).toHaveLength(1);
                 console.log("MODELED_UI_SOFT_RESET_FIXTURE "+JSON.stringify({at:Date.now(),epoch:Player.lastAugReset}));
@@ -697,8 +704,13 @@ test("Native BitNode sequence pilot: exact earned SF inventory and continuous ga
             for(const e of payouts){expect(e.sourceAfter).toBe(1e10);expect(e.sourceAfter-e.sourceBefore).toBe(e.payout);expect(e.sourceNodeAfter-e.sourceNodeBefore).toBe(e.payout);expect(e.cashAfter-e.cashBefore).toBeCloseTo(e.payout,2);}
             expect(new Set(payouts.map(v=>v.nodeReset+":"+v.augReset)).size).toBe(payouts.length);
             expect(modelEvents.some(v=>v.kind==="infiltration"&&v.event==="finish"&&v.success&&v.payout>0)).toBe(true);
-            if(modelResetFixture)expect(resetHistory.length).toBeGreaterThanOrEqual(1);
-            console.log("MODELED_UI_GATE "+JSON.stringify({resetFixture:modelResetFixture,events:modelEvents.length,payouts:payouts.length,resets:resetHistory.length,delay:uiModel?.delay,clock:(Date.now()-started)/1000}));
+            if(modelResetFixture||modelStaleFixture)expect(resetHistory.length).toBeGreaterThanOrEqual(1);
+            if(modelStaleFixture){
+                expect(modelEvents.filter(v=>v.kind==="casino"&&v.event==="cancelled-stale")).toHaveLength(1);
+                expect(modelEvents.filter(v=>v.kind==="casino"&&v.event==="start")).toHaveLength(2);
+                expect(payouts[0].augReset).not.toBe(modelEvents.find(v=>v.kind==="casino"&&v.event==="start").augReset);
+            }
+            console.log("MODELED_UI_GATE "+JSON.stringify({resetFixture:modelResetFixture,staleFixture:modelStaleFixture,events:modelEvents.length,payouts:payouts.length,resets:resetHistory.length,delay:uiModel?.delay,clock:(Date.now()-started)/1000}));
         }
         expect(cycleCount).toBe(((Date.now()-started)/1000)*5);
         if(process.env.BN_STOP_GANG_MEMBERS){expect(Player.gang?.members.length).toBeGreaterThanOrEqual(Number(process.env.BN_STOP_GANG_MEMBERS));if(process.env.BN_REQUIRE_HOME_RAM)expect(home.maxRam).toBeGreaterThanOrEqual(Number(process.env.BN_REQUIRE_HOME_RAM));}
@@ -714,7 +726,7 @@ test("Native BitNode sequence pilot: exact earned SF inventory and continuous ga
         if(cleanupClock.valid)observe();
         else console.log("NATIVE_CLEANUP_CLOCK_REJECTED "+JSON.stringify(cleanupClock));
         startupDiagnostic("cleanup:observed",{seconds:trace.at(-1).seconds,cleanupClock});
-        const result={...(modeled?{uiCashModel:{events:modelEvents,delays:uiModel?.delay,resetFixture:modelResetFixture}}:{}),mode,node,sequenceName,sequenceExpected,sequenceTransitions,sequenceFailure,terminalPersistent,terminalNativeError,cleanupClock,workerMapRealm:process.env.HACK_WORKER_MAP_REALM==="1",
+        const result={...(modeled?{uiCashModel:{events:modelEvents,delays:uiModel?.delay,resetFixture:modelResetFixture,staleFixture:modelStaleFixture}}:{}),mode,node,sequenceName,sequenceExpected,sequenceTransitions,sequenceFailure,terminalPersistent,terminalNativeError,cleanupClock,workerMapRealm:process.env.HACK_WORKER_MAP_REALM==="1",
             commonGoal:sequenceApi.TIER1_COMMON,verifiedCommonGoal:!!nodeTransition?.verified&&!sequenceFailure,
             finalSourceFiles:Object.fromEntries(Player.sourceFiles),gameTimeAtCommonGoal:nodeTransition?.seconds??null,
             moduleAdapter:esmDir?"file-esm":"data-url",workerClock:"virtual Date/new Date/performance.now/seeded Math.random",initialSeed:(12345678+Number(process.env.HACK_SEED||0))>>>0,seed:currentSeed(),preimportRng:!!boot,sourceSha:sha,nativeHome,startingHome,startingCash,startingHack,startingProfile,fixture,milestones,firstPurchaseAt,firstPurchaseNames,firstResetAt,firstResetSnapshot,resetHistory,targetResets,ramCatalog,launch,duration,cycleCount,trace,workers:workerLog,errors,consoleErrors,nativeErrors:ErrorState.Errors.map(x=>({script:x.scriptName,message:x.message.slice(0,500)})),nodeTransition,ending:{cash:Player.money,hack:Player.skills.hacking,corporation:!!Player.corporation}};
