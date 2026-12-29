@@ -20,6 +20,7 @@ import { ErrorState } from "../../src/ErrorHandling/ErrorState";
 import { workerScripts } from "../../src/Netscript/WorkerScripts";
 import { killWorkerScript } from "../../src/Netscript/killWorkerScript";
 import { Settings } from "../../src/Settings/Settings";
+import { initStockMarket, isStockMarketInitialized, initSymbolToStockMap } from "../../src/StockMarket/StockMarket";
 import { PlayerOwnedAugmentation } from "../../src/Augmentation/PlayerOwnedAugmentation";
 import { AugmentationName } from "../../src/Augmentation/Enums";
 import { resetPidCounter } from "../../src/Netscript/Pid";
@@ -108,6 +109,7 @@ async function init(node=3,opts:any={}){
     await installWorkerClock();
     setupBasicTestingEnvironment();resetPidCounter();
     Player.sourceFiles.clear();for(const [n,l] of [[1,2],[4,3],[5,1]])if(!(opts.noSF4&&n===4))Player.sourceFiles.set(n,l);
+    if(opts.stock)Player.sourceFiles.set(8,2);
     enterBitNode(true,Player.bitNodeN,node,{...getDefaultBitNodeOptions(),...(opts.restricted?{restrictHomePCUpgrade:true}:{})});
     Settings.AutosaveInterval=0;Settings.SuppressAutosaveDisabledWarnings=true;
     installRepo();
@@ -120,7 +122,7 @@ async function init(node=3,opts:any={}){
     if(!opts.noSeed)Player.gainMoney(300000,"crime");
 }
 function noErrors(){expect(ErrorState.Errors.map(x=>({script:x.scriptName,message:x.message}))).toEqual([]);}
-function capture(){
+function capture(stageHook?:(r:any)=>void){
     const original=RunningScript.prototype.log,casino:any[]=[],stages:any[]=[],apLogs:string[]=[];
     RunningScript.prototype.log=function(t){
         original.call(this,t);const line=String(t);
@@ -128,7 +130,7 @@ function capture(){
         if(apLogs.length<300)apLogs.push(line);
         if(line.includes("FRONTLOAD_HOME ")){
             const msg=line.slice(line.indexOf("FRONTLOAD_HOME ")+15);
-            try{const row=JSON.parse(msg);stages.push(row);
+            try{const row=JSON.parse(msg);stages.push(row);stageHook?.(row);
                 if(["done","aborted"].includes(row.stage)){const ap=workerScripts.get(this.pid);if(ap)killWorkerScript(ap);}
             }catch{if(msg.includes("skip:")||msg.includes("invalid record")){const ap=workerScripts.get(this.pid);if(ap)killWorkerScript(ap);}}
         }
@@ -231,5 +233,78 @@ test.each([
         if(!(await until(()=>record()?.stage==="aborted"||obs.apLogs.some((l:string)=>l.includes("FRONTLOAD_HOME skip:")),10000)))throw Error("initial guard missing "+JSON.stringify(diagnostics(obs)));
         expect(Player.lastAugReset).toBe(epoch);expect(root().maxRam).toBe(ram);expect(root().cpuCores).toBe(cores);expect(Player.money).toBe(wallet);expect(obs.casino).toHaveLength(0);noErrors();
         console.log("FRONTLOAD_INITIAL_REJECT "+JSON.stringify({kind:c.kind,node:c.node,ram,cores,record:record(),wallet}));
+    }finally{obs?.restore();killAll();jest.useRealTimers()}
+},30000);
+
+test("default-off actual casino launch retains ordinary callback without any special record",async()=>{
+    let obs:any;
+    try{
+        await init();obs=capture();launch("autopilot.js",["--disable-auto-destroy-bn","--disable-hacknet","--no-tail-windows"]);
+        expect(await until(()=>obs.casino.length===1,15000)).toBe(true);
+        expect(obs.casino[0].args).toEqual(["--kill-all-scripts","--on-completion-script","autopilot.js"]);
+        expect(record()).toBeNull();expect(root().maxRam).toBe(32);expect(root().cpuCores).toBe(1);noErrors();
+        console.log("FRONTLOAD_OFF_NATIVE "+JSON.stringify(obs.casino[0]));
+    }finally{obs?.restore();killAll();jest.useRealTimers()}
+},30000);
+test("new actual worker after admission aborts special launch before original casino cleanup",async()=>{
+    let obs:any,otherPid=0;
+    try{
+        await init();root().writeToScriptFile("fixture-other.js" as ScriptFilePath,'export async function main(ns){while(true)await ns.sleep(1000)}');
+        obs=capture(row=>{if(row.stage==="first-armed")otherPid=launch("fixture-other.js").pid;});
+        launch("autopilot.js",pilotArgs);
+        if(!(await until(()=>record()?.stage==="aborted",15000)))throw Error("prelaunch abort missing "+JSON.stringify(diagnostics(obs)));
+        expect(record().reason).toContain("prelaunch");expect(otherPid).toBeGreaterThan(0);expect(workerScripts.has(otherPid)).toBe(true);
+        expect(obs.casino).toHaveLength(0);expect(root().maxRam).toBe(32);noErrors();
+        console.log("FRONTLOAD_PRELAUNCH_ABORT "+JSON.stringify({record:record(),workerAlive:workerScripts.has(otherPid)}));
+    }finally{obs?.restore();killAll();jest.useRealTimers()}
+},30000);
+test.each(["optout","wallet-changed"])("native reset boundary rejects %s after actual RAM without resetting",async kind=>{
+    let obs:any;
+    try{
+        await init();const epoch=Player.lastAugReset;
+        obs=capture(row=>{if(row.stage==="reset-pending"){
+            if(kind==="optout"){
+                const config=currentConfig();delete config["frontload-home-pilot"];
+                root().writeToTextFile(CONFIG,JSON.stringify(Object.entries(config)));
+            }else Player.gainMoney(1e6,"crime");
+        }});
+        launch("autopilot.js",pilotArgs);const first=await waitCasino(obs,1);payAndCallback(first);
+        if(!(await until(()=>record()?.stage==="aborted",20000)))throw Error("reset guard missing "+JSON.stringify(diagnostics(obs)));
+        const r=record();expect(r.ram.end).toBe(2048);expect(r.ram.receipts).toHaveLength(6);
+        expect(r.reason).toContain("soft reset returned");expect(Player.lastAugReset).toBe(epoch);
+        expect(root().maxRam).toBe(2048);expect(root().cpuCores).toBe(1);expect(obs.casino).toHaveLength(1);noErrors();
+        console.log("FRONTLOAD_RESET_REJECT "+JSON.stringify({kind,record:r,epoch,wallet:Player.money}));
+    }finally{obs?.restore();killAll();jest.useRealTimers()}
+},60000);
+test("second native payout insufficient cash refuses core with no further reset",async()=>{
+    let obs:any;
+    try{
+        await init();const firstEpoch=Player.lastAugReset;obs=capture();launch("autopilot.js",pilotArgs);
+        const first=await waitCasino(obs,1);payAndCallback(first);
+        expect(await until(()=>Player.lastAugReset>firstEpoch,20000)).toBe(true);
+        const secondEpoch=Player.lastAugReset;Player.gainMoney(300000,"crime");
+        const second=await waitCasino(obs,2);payAndCallback(second,5e9);
+        if(!(await until(()=>record()?.stage==="aborted",20000)))throw Error("core guard missing "+JSON.stringify(diagnostics(obs)));
+        const r=record();expect(r.core.reason).toContain("unaffordable");expect(Player.lastAugReset).toBe(secondEpoch);
+        expect(root().maxRam).toBe(2048);expect(root().cpuCores).toBe(1);expect(obs.casino).toHaveLength(2);noErrors();
+        console.log("FRONTLOAD_CORE_REJECT "+JSON.stringify({record:r,secondEpoch,wallet:Player.money}));
+    }finally{obs?.restore();killAll();jest.useRealTimers()}
+},60000);
+test("actual stock position prevents special fresh admission",async()=>{
+    let obs:any;
+    try{
+        await init(3,{stock:true});
+        if(!isStockMarketInitialized())initStockMarket();initSymbolToStockMap();
+        root().writeToScriptFile("fixture-stock.js" as ScriptFilePath,`export async function main(ns){
+            const sym=ns.stock.getSymbols()[0],price=ns.stock.buyStock(sym,1);
+            ns.write('fixture-stock.txt',JSON.stringify({sym,price}),'w')
+        }`);
+        launch("fixture-stock.js");expect(await until(()=>!!root().textFiles.get("fixture-stock.txt" as TextFilePath)?.text,5000)).toBe(true);
+        const pos=JSON.parse(root().textFiles.get("fixture-stock.txt" as TextFilePath)!.text);expect(pos.price).toBeGreaterThan(0);
+        const cash=Player.money,epoch=Player.lastAugReset;
+        obs=capture();launch("autopilot.js",pilotArgs);
+        expect(await until(()=>record()?.stage==="aborted"||obs.apLogs.some((l:string)=>l.includes("FRONTLOAD_HOME skip:")),15000)).toBe(true);
+        expect(Player.money).toBe(cash);expect(Player.lastAugReset).toBe(epoch);expect(root().maxRam).toBe(32);expect(obs.casino).toHaveLength(0);noErrors();
+        console.log("FRONTLOAD_STOCK_REJECT "+JSON.stringify({pos,record:record(),cash}));
     }finally{obs?.restore();killAll();jest.useRealTimers()}
 },30000);
