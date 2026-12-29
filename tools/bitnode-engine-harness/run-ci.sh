@@ -12,6 +12,7 @@ probe="${4:-full}"
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 out="$root/ci-benchmark-results"
 mkdir -p "$out" "$RUNNER_TEMP/bitnode-work"
+if [[ "${HACK_STOP_ON_NATIVE_ERROR:-0}" == 1 ]]; then export HACK_TERMINAL_JSONL="$out/terminal-errors.jsonl"; fi
 profile="$RUNNER_TEMP/synthetic-profile.gz"
 # The harness reads only the sourceFiles map from this minimal envelope.
 # Explicit generic progression fixture: SF1/4/10 level 3. It does not represent a user's save.
@@ -129,7 +130,7 @@ else
   fi
 fi
 printf 'mode=%s\nseed=%s\npolicy=%s\nprobe=%s\nsource_files=synthetic SF1=3 SF4=3 SF10=3\nmodule_adapter=file-esm\nrevision=%s\nengine=5b36fe243bf74d3b667a9224f3a8579e61b24f28\n' "$mode" "$seed" "$policy" "$probe" "$(git -C "$root" rev-parse HEAD)" > "$out/manifest.txt"
-printf 'seed_preimport=%s\nhost_yield_immediate=%s\n' "${HACK_SEED_PREIMPORT:-0}" "${HACK_HOST_YIELD_IMMEDIATE:-0}" >> "$out/manifest.txt"
+printf 'seed_preimport=%s\nhost_yield_immediate=%s\nworker_map_realm=%s\nstop_on_native_error=%s\n' "${HACK_SEED_PREIMPORT:-0}" "${HACK_HOST_YIELD_IMMEDIATE:-0}" "${HACK_WORKER_MAP_REALM:-0}" "${HACK_STOP_ON_NATIVE_ERROR:-0}" >> "$out/manifest.txt"
 printf 'duration_seconds=%s\nsample_seconds=%s\njest_wall_timeout_ms=%s\nshell_wall_limit=%s\nstrategy_config=%s\n' "$HACK_DURATION_SECONDS" "$HACK_SAMPLE_SECONDS" "$HACK_WALL_TIMEOUT_MS" "$host_limit" "${BN_AUTOPILOT_CONFIG_JSON:-}" >> "$out/manifest.txt"
 set +e
 timeout --kill-after=15s "$host_limit" bash "$root/tools/bitnode-engine-harness/run-bitnode.sh" "$profile" "$expected" "$root" 2 "$entry" "$args" 2>&1 | tee "$out/runner.log"
