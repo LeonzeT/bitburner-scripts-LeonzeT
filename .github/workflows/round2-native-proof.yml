@@ -2,7 +2,7 @@ name: Round2 native repair proof
 on:
   push:
     branches: [bb-round2-lexical-recovery-review]
-    paths: [.github/workflows/round2-native-proof.yml]
+    paths: [.github/workflows/round2-native-proof.yml, tools/round2-lexical-review/NativeRound2Lexical.test.ts]
 jobs:
   native:
     runs-on: ubuntu-latest
