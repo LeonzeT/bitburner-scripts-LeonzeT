@@ -1,0 +1,55 @@
+name: R3 chain read-only gate audit
+on:
+  push:
+    branches: [bb-r3-chain-readonly-audit]
+    paths: ['.github/workflows/r3-chain-readonly-audit.yml']
+permissions:
+  actions: read
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Read exact native chain artifacts only
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python - <<'PY'
+          import os,subprocess,hashlib,zipfile,io,json,re,collections
+          cases={18192443233:("7-3-control","aabcdd126e65966885d67816c07f42c6864d50b21b604541cae20cb98e6ce8af"),18190784136:("7-3-candidate","ad64b83e91e279c315677bc24171e6fdd4236fc148678188995d0c9ea6545214"),18191588082:("126-3-control","d5030f65393fc26d99977bf4864ca96680b1c78bf64cbe124f0f6e16a0c4b113"),18191804322:("126-3-candidate","5e2cd0dfc08340f842bab4622d90ecedebaf42cfffbda1a526a206639cae0732"),18191369358:("7-5-control","2943265eac46ba0eb5bdd21ceef97b17cda5b4a7bd344197862397179bce3673"),18192418048:("7-5-candidate","291de41bf8c59c11457bacbd9f6f4c764b778f83d7769e6b9b5d98047fb0f098")}
+          def fmt(x):return json.dumps(x,separators=(',',':'),ensure_ascii=False)
+          for aid,(tag,digest) in cases.items():
+              raw=subprocess.check_output(["curl","-fsSL","--retry","2","--max-time","60","-H","Authorization: Bearer "+os.environ["GH_TOKEN"],"-H","Accept: application/vnd.github+json",f"https://api.github.com/repos/LeonzeT/bitburner-scripts-LeonzeT/actions/artifacts/{aid}/zip"])
+              assert hashlib.sha256(raw).hexdigest()==digest
+              z=zipfile.ZipFile(io.BytesIO(raw))
+              print("R3_AUDIT_FILES",tag,z.namelist())
+              names=[n for n in z.namelist() if n.endswith("-fresh.json")]
+              assert len(names)==1,names
+              d=json.loads(z.read(names[0]));r=d["result"];rows=d["rows"];journal=d["logJournal"]
+              print("R3_AUDIT_KEYS",tag,list(d),list(r),len(rows),len(journal),fmt(journal[0])[:500])
+              p3=[x for x in rows if x.get("phase")=="7" or x.get("phase")==7]
+              print("R3_PHASE_RANGE",tag,len(p3),p3[0].get("seconds") if p3 else None,p3[-1].get("seconds") if p3 else None)
+              if p3:
+                  t=[p3[0],max(p3,key=lambda x:x.get("offer",{}).get("funds",0)),p3[-1]]
+                  print("R3_PHASE_ROWS",tag,fmt([{k:x.get(k) for k in ["seconds","phase","round","funds","revenue","expenses","offer","public","upgrades"]} for x in t]))
+              logs=[j for j in journal if "Round 3 debug" in j.get("line","")]
+              print("R3_DEBUG_COUNT",tag,len(logs))
+              if logs:
+                  print("R3_DEBUG_FIRST",tag,fmt(logs[:4]))
+                  print("R3_DEBUG_LAST",tag,fmt(logs[-5:]))
+                  def val(line,name):
+                      m=re.search(r'(?:^|\s)'+re.escape(name)+r'=([^\s]+)',line)
+                      return m.group(1) if m else None
+                  for key in ["missing","ready","TA2","stretch","surplusPush","stagnant","phase"]:
+                      count=collections.Counter(val(j["line"],key) for j in logs)
+                      print("R3_DEBUG_FIELD",tag,key,fmt(count.most_common(12)))
+                  for frac in [0,.25,.5,.75,1]:
+                      j=logs[min(len(logs)-1,int(frac*(len(logs)-1)))]
+                      print("R3_DEBUG_QUARTILE",tag,fmt(j))
+              related=[j for j in journal if re.search(r'Round 3 (?:wait|scaling)|private round|Phase 7|Round-3|R3|round-3',j.get("line",""),re.I)]
+              print("R3_RELATED_COUNT",tag,len(related))
+              print("R3_RELATED_FIRST",tag,fmt(related[:8]))
+              print("R3_RELATED_LAST",tag,fmt(related[-12:]))
+          print("R3_READONLY_AUDIT_OK")
+          PY
