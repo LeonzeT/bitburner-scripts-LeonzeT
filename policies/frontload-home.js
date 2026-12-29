@@ -33,7 +33,7 @@ return {ok:end>=2048,reason:end>=2048?"target":"next native RAM upgrade unafford
 const coreCommand=`(()=>{
 ${commonCheck}
 const before=ns.getServer("home").cpuCores,ram=ns.getServer("home").maxRam,cashBefore=ns.getServerMoneyAvailable("home"),cost=ns.singularity.getUpgradeHomeCoresCost();
-if(ram<2048||before!==1||!Number.isFinite(cost)||cost<=0||cashBefore<cost)
+if(JSON.stringify([...installed].sort())!==ns.args[2]||ram<2048||before!==1||!Number.isFinite(cost)||cost<=0||cashBefore<cost)
 return {ok:false,reason:"native core target/affordability guard",before,ram,cost,cashBefore,installed,queuedCount,casino,epoch:r.lastAugReset};
 const success=ns.singularity.upgradeHomeCores(),after=ns.getServer("home").cpuCores;
 return {ok:success&&after===2,reason:success?"target":"native core purchase refused",before,after,ram,cost,cashBefore,cashAfter:ns.getServerMoneyAvailable("home"),installed,queuedCount,casino,epoch:r.lastAugReset};
@@ -83,7 +83,7 @@ export async function frontloadHomeBootstrap(ns,{enabled,resetInfo,ranCasino,que
     if(previous.stage!=="reset-pending"||!(augReset>previous.firstEpoch))return abort("unrecognized or stale stage");
     if(freeRam()<helperRam(...CORE_FUNCTIONS))return abort("insufficient actual RAM for native core quote/purchase");
     save({...previous,stage:"core-pending",secondEpoch:augReset});
-    const receipt=await query(coreCommand,"/Temp/frontload-home-core-purchase.txt",args(resetInfo));
+    const receipt=await query(coreCommand,"/Temp/frontload-home-core-purchase.txt",[...args(resetInfo),JSON.stringify([...previous.ram.installed].sort())]);
     if(!receipt?.ok||receipt.queuedCount!==0||receipt.after!==FRONTLOAD_CORE_TARGET||JSON.stringify([...receipt.installed].sort())!==JSON.stringify([...previous.ram.installed].sort()))return abort("core target not affordable or refused",{core:receipt??null});
     save({...previous,stage:"done",secondEpoch:augReset,core:receipt});
     return false;
