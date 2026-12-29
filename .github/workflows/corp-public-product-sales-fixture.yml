@@ -1,0 +1,110 @@
+name: Native public Tobacco low-liquidity actual sales fixture
+on:
+  push:
+    branches: [bb-corporation-native-matrix-pilot]
+    paths: [.github/workflows/corp-public-product-sales-fixture.yml]
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        arm: [control,candidate]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Pinned actual native fixture and R3 entry point
+        env:
+          ARM: ${{ matrix.arm }}
+        run: |
+          set -euo pipefail
+          root="$PWD"
+          engine="$RUNNER_TEMP/corp-native-engine"
+          scripts="$RUNNER_TEMP/corp-native-scripts"
+          mkdir -p "$root/evidence"
+          base=66299fe4a8c1d1822f592df60e822eb18685f657
+          candidate=91410da7b28009cb0ead3739112b9eec37d194f9
+          ref="$base";if [ "$ARM" = candidate ];then ref="$candidate";fi
+          git worktree add --detach "$scripts" "$ref"
+          test "$(git -C "$scripts" rev-parse HEAD)" = "$ref"
+          test "$(git diff --name-only "$base" "$candidate")" = corp/corp-autopilot.js
+          node --check "$scripts/corp/corp-autopilot.js"
+          git clone --quiet --depth 1 --branch v3.0.2 https://github.com/bitburner-official/bitburner-src.git "$engine"
+          test "$(git -C "$engine" rev-parse HEAD)" = 5b36fe243bf74d3b667a9224f3a8579e61b24f28
+          test "$(git hash-object tools/corp-only-harness/NativeCorpPublicSalesFixture.test.ts)" = d52b50594397a3934109d707522cd24c7d6064f7
+          cp tools/corp-only-harness/NativeCorpPublicSalesFixture.test.ts "$engine/test/jest/NativeCorpPublicSalesFixture.test.ts"
+          liq=cb9c6cce989931309e2b62301eedb82e6b57d040
+          git show "$liq:tools/corp-liquidity-review/RunnerSeedBootstrap.cjs" > "$engine/test/jest/RunnerSeedBootstrap.cjs"
+          git show "$liq:tools/corp-liquidity-review/jest.runner-rng.config.cjs" > "$engine/jest.runner-rng.config.cjs"
+          cd "$engine"
+          npm ci --cache "$RUNNER_TEMP/corp-native-npm-cache" --ignore-scripts --no-audit --no-fund > "$root/evidence/npm.log" 2>&1
+          node - <<'JS'
+          const fs=require('node:fs');
+          const file='node_modules/@sinonjs/fake-timers/src/fake-timers-src.js';
+          if(JSON.parse(fs.readFileSync('node_modules/@sinonjs/fake-timers/package.json','utf8')).version!=='10.3.0')throw Error('version');
+          const source=fs.readFileSync(file,'utf8'),anchor='const originalSetTimeout = _global.setImmediate || _global.setTimeout;';
+          if(source.split(anchor).length!==2)throw Error('anchor');
+          fs.writeFileSync(file,source.replace(anchor,'const originalSetTimeout = require("node:timers").setImmediate;'));
+          JS
+          export HACK_SCRIPTS="$scripts" CORP_RESULT_DIR="$root/evidence" CORP_JOURNAL=1 CORP_GOAL=ipo CORP_HORIZON=600 CORP_R3_FIXTURE=1 HACK_SEED=0 CORP_CASE=3-fresh
+          timeout --kill-after=10s 25m ./node_modules/.bin/jest --config "$engine/jest.runner-rng.config.cjs" --runInBand test/jest/NativeCorpPublicSalesFixture.test.ts 2>&1 | tee "$root/evidence/native.log"
+          test "$(grep -c 'R3_FIXTURE_START {' "$root/evidence/native.log")" = 1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: public-product-sales-fixture-${{ matrix.arm }}
+          path: evidence/
+  compare:
+    needs: native
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: public-product-sales-fixture-*
+          path: evidence
+      - run: |
+          set -euo pipefail
+          python - <<'PY'
+          import json,pathlib
+          c,t=[json.load(open('evidence/public-product-sales-fixture-'+x+'/3-fresh.json')) for x in ('control','candidate')]
+          cr,tr=c['result'],t['result']
+          assert cr['fixtureStart']==tr['fixtureStart'], 'different actual fixture starts'
+          f=cr['fixtureStart'];assert f['state']['round']==3 and f['state']['public'] and len(f['setupCredits'])==3
+          def products(s):return {p['name']:p for v in s['divisions'] if v['name']=='Tobacco' for p in v['products']}
+          def order(p):return {city:(x['desiredSellAmount'],x['desiredSellPrice']) for city,x in p['cityData'].items()}
+          def actual(d):
+            r=d['result'];f=r['fixtureStart'];l=d['last'];rows=d['rows']+[l]
+            cs=products(f['state']);ls=products(l)
+            assert all(set(products(s))==set(cs) for s in rows),'unexpected product creation or retirement'
+            assert all(s['funds']<=20e9 for s in rows),'left low-liquidity condition'
+            assert all(order(products(s)['Fixture-native-v1'])==order(cs['Fixture-native-v1']) for s in rows),'existing valid custom orders altered'
+            q=ls['Fixture-native-v2'];assert q['finished'] and q['progress']>=100
+            sales=[sum(x['actualSellAmount'] for x in products(s)['Fixture-native-v2']['cityData'].values()) for s in rows]
+            stock=[sum(x['stored'] for x in products(s)['Fixture-native-v2']['cityData'].values()) for s in rows]
+            logs=[x for x in d['logJournal'] if 'Recovery: restored sale orders' in x['line'] and x['at']>=f['at']]
+            return {'end':l['seconds'],'elapsed':l['seconds']-f['at'],'public':l['public'],'startFunds':f['state']['funds'],'endFunds':l['funds'],'startV2Progress':cs['Fixture-native-v2']['progress'],'v1Orders':order(cs['Fixture-native-v1']),'startV2Orders':order(cs['Fixture-native-v2']),'endV2Orders':order(q),'sales':sales,'stock':stock,'maxSale':max(sales),'peakStock':max(stock),'lastStock':stock[-1],'repairLogs':logs,'revenue':l['revenue'],'expenses':l['expenses'],'errors':r['errors'],'consoleErrors':r['consoleErrors']}
+          a,b=actual(c),actual(t)
+          out={'fixtureAt':f['at'],'control':a,'candidate':b}
+          print('PUBLIC_TOBACCO_NATIVE_FIXTURE '+json.dumps(out))
+          pathlib.Path('public-product-sales-fixture-summary.json').write_text(json.dumps(out,indent=2))
+          assert not a['errors'] and not b['errors'] and not a['consoleErrors'] and not b['consoleErrors']
+          assert a['maxSale']==0 and a['lastStock']>0 and b['maxSale']>0,'actual native sale proof absent'
+          assert b['lastStock']<a['lastStock'],'candidate did not free stock relative to matched control'
+          assert len(b['repairLogs'])==1 and not a['repairLogs'],'repeated or absent repair'
+          assert all(str(rate).upper()=='MAX' and str(price).upper()=='MP' for rate,price in b['endV2Orders'].values()),'native city orders missing'
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: public-product-sales-fixture-summary
+          path: public-product-sales-fixture-summary.json
