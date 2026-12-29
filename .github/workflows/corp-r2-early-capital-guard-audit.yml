@@ -1,0 +1,55 @@
+name: R2 early factory bridge guard read-only sampled evidence
+on:
+  push:
+    branches: [bb-corporation-native-matrix-pilot]
+    paths: [.github/workflows/corp-r2-early-capital-guard-audit.yml]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api repos/${{ github.repository }}/actions/artifacts/18194410426/zip >/tmp/cash.zip
+          echo 'f59c5ce7c529bc32f1354061faa65c41c53e064d04747acb784bed241ad5c6a1  /tmp/cash.zip'|sha256sum -c
+          gh api repos/${{ github.repository }}/actions/artifacts/18193651181/zip >/tmp/natural.zip
+          echo '91bf2184f00722fd14848dfe9463fd7a4d4766f194f67c8a56e2824135604b77  /tmp/natural.zip'|sha256sum -c
+          python - <<'PY'
+          import json,zipfile,collections
+          for name in ['cash','natural']:
+            z=zipfile.ZipFile('/tmp/'+name+'.zip');d=json.loads(z.read('5-fresh.json'))
+            rows=[q for q in d['rows'] if q['phase']=='4' and q['upgrades']['Smart Factories']==0]
+            reasons=collections.Counter();passes=0;good=0
+            samples=[]
+            for q in rows:
+              ag=next(v for v in q['divisions'] if v['name']=='Agriculture')
+              chem=next(v for v in q['divisions'] if v['name']=='Chemical')
+              bad=set();ratios=[];inputRatios=[];pendingInputQuote=0;prod=0;sold=0
+              if not all(c['warehouse'] for c in chem['cities']):bad.add('missingChem')
+              for c in ag['cities']:
+                w=c['warehouse'];m={v['name']:v for v in w['materials']}
+                if w['used']/w['size']>=.85:bad.add('warehouse')
+                for k,ratio in [('Food',.98),('Plants',.85)]:
+                  p=m[k]['prod'];s=m[k]['sale'];prod+=p;sold+=s
+                  ratios.append((c['city'],k,s/max(p,1e-9)))
+                  if p<=0 or s<p*ratio or m[k]['stored']>max(10,p*10):bad.add('perCitySale')
+                for k in ('Water','Chemicals'):
+                  v=m[k];need=max(0,-v['prod'])*10
+                  if v['stored']<need*.5:bad.add('inputStock')
+                  if need>0:inputRatios.append((c['city'],k,v['stored']/need))
+                  pendingInputQuote+=max(0,v['buy'])*10*v['marketPrice']
+              if sold<prod*.92:bad.add('aggregateSale')
+              if q['funds']<=0 or q['funds']>25e9:bad.add('cashBounds')
+              if q['revenue']-q['expenses']<=0:bad.add('profit')
+              for v in bad:reasons[v]+=1
+              if not bad:passes+=1
+              if not bad-{'inputStock'}:
+                good+=1
+                if len(samples)<8:samples.append({'t':q['seconds'],'funds':q['funds'],'net':q['revenue']-q['expenses'],'inputStockMinCycleRatio':min((x[2] for x in inputRatios),default=None),'plannedInputPurchaseQuote':pendingInputQuote,'aggregateSaleRatio':sold/max(prod,1),'peak':max(c['warehouse']['used']/c['warehouse']['size'] for c in ag['cities']),'reasons':sorted(bad)})
+            print('EARLY_GUARD_SAMPLE_AUDIT',json.dumps({'scenario':name,'phase4SF0SampleCount':len(rows),'reasons':dict(reasons),'allSampleGuardsPass':passes,'allExceptInputStockPass':good,'examples':samples}))
+          PY
