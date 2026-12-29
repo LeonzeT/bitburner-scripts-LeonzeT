@@ -135,7 +135,7 @@ function installRepo(root:string,home:ReturnType<typeof GetServerOrThrow>){
             ["catch { // Formulas API unavailable?",'catch { // Formulas API unavailable?\n                __bb_ci_trace("analyzer:formulas:catch",server.hostname);'],
             ["if (!useFormulas) {",'if (!useFormulas) {\n            __bb_ci_trace("analyzer:fallback:begin",server.hostname);'],
             ["return [theoreticalGainRate, cappedGainRate, expRate];",'__bb_ci_trace("analyzer:rates:complete",server.hostname); return [theoreticalGainRate, cappedGainRate, expRate];'],
-            ["ns.write('/Temp/analyze-hack.txt',",'__bb_ci_trace("analyzer:output:begin",String(server_eval.length)); ns.write('/Temp/analyze-hack.txt',']
+            ["ns.write('/Temp/analyze-hack.txt',",'__bb_ci_trace("analyzer:output:begin",String(server_eval.length)); ns.write(\'/Temp/analyze-hack.txt\',']
         ];
         for(const [a,b] of edits){
             if(source.split(a).length!==2)throw Error("Analyzer diagnostic anchor not unique: "+a);
