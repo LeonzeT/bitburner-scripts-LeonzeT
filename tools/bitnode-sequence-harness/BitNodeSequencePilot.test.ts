@@ -135,7 +135,7 @@ function installRepo(root:string,home:ReturnType<typeof GetServerOrThrow>){
             ["catch { // Formulas API unavailable?",'catch { // Formulas API unavailable?\n                __bb_ci_trace("analyzer:formulas:catch",server.hostname);'],
             ["if (!useFormulas) {",'if (!useFormulas) {\n            __bb_ci_trace("analyzer:fallback:begin",server.hostname);'],
             ["return [theoreticalGainRate, cappedGainRate, expRate];",'__bb_ci_trace("analyzer:rates:complete",server.hostname); return [theoreticalGainRate, cappedGainRate, expRate];'],
-            ["ns.write('/Temp/analyze-hack.txt',",'__bb_ci_trace("analyzer:output:begin",String(server_eval.length)); ns.write(\'/Temp/analyze-hack.txt\',']
+            ["ns.write('/Temp/analyze-hack.txt',",'__bb_ci_trace("analyzer:output:begin",String(server_eval.length)); ns.write('/Temp/analyze-hack.txt',']
         ];
         for(const [a,b] of edits){
             if(source.split(a).length!==2)throw Error("Analyzer diagnostic anchor not unique: "+a);
@@ -212,9 +212,10 @@ test("Native BitNode sequence pilot: exact earned SF inventory and continuous ga
     else Math.random=()=>{seed=(Math.imul(seed,1664525)+1013904223)>>>0;return seed/4294967296;};
     const currentSeed=()=>boot?.snapshot().state??seed;
     const modeled=process.env.HACK_UI_CASH_MODEL==="1";
+    const modelWorkerFixture=process.env.HACK_UI_MODEL_WORKER_FIXTURE==="1";
     const modelResetFixture=process.env.HACK_UI_MODEL_RESET_FIXTURE==="1";
     const modelStaleFixture=process.env.HACK_UI_MODEL_STALE_FIXTURE==="1";
-    if((modelResetFixture||modelStaleFixture)&&(!modeled||process.env.HACK_UI_MODEL_VALIDATION!=='1'||Number(process.env.HACK_DURATION_SECONDS)>900))throw Error("model reset fixture restricted to bounded test");
+    if((modelWorkerFixture||modelResetFixture||modelStaleFixture)&&(!modeled||process.env.HACK_UI_MODEL_VALIDATION!=='1'||Number(process.env.HACK_DURATION_SECONDS)>900))throw Error("model reset fixture restricted to bounded test");
     const modelEvents:any[]=[];
     const modelModule=modeled?await import("./UiCashModel"):null;
     const uiModel=modelModule?.createUiCashModel(v=>{modelEvents.push(v);console.log("MODELED_UI_EVENT "+JSON.stringify(v));});
@@ -550,6 +551,7 @@ test("Native BitNode sequence pilot: exact earned SF inventory and continuous ga
                     expect(after).toBe(before);
                     console.log("MODELED_UI_RAM "+JSON.stringify({name,before,after}));
                 }
+                if(modelWorkerFixture)home.writeToScriptFile("autopilot.js" as ScriptFilePath,'export async function main(ns){ns.write("Temp/model-callback-sentinel.txt",String(Date.now()),"w");await ns.sleep(999999);}');
                 if(modelResetFixture||modelStaleFixture)home.writeToScriptFile("modeled-reset-fixture.js" as ScriptFilePath,'export async function main(ns){ns.singularity.softReset("autopilot.js");}');
             }
             console.log("HACK_INSTALLED",count);
@@ -608,6 +610,21 @@ test("Native BitNode sequence pilot: exact earned SF inventory and continuous ga
         }
         startupDiagnostic("launch:complete",{launch});
         for(let elapsed=0;elapsed<duration;elapsed+=sampleSec){
+            if(modelWorkerFixture){
+                const epoch=Player.lastAugReset;
+                const startedInfil=modelEvents.some(v=>v.kind==="infiltration"&&v.event==="start"&&v.augReset===epoch);
+                const startedCasino=modelEvents.some(v=>v.kind==="casino"&&v.event==="start"&&v.augReset===epoch);
+                const goal=Player.city==="Aevum"?100000:300000;
+                if(!startedInfil&&Player.money<goal){
+                    const company=Player.city==="Aevum"?"NetLink Technologies":"Joe\'s Guns";
+                    runNative("Infil/direct-infil.js",["--bootstrap","--start","--reward","money","--company",company,"--runs",1,"--min-cash",Math.ceil(goal-Player.money),"--wait",90]);
+                }
+                if(!startedCasino&&Player.money>=goal&&Player.getCasinoWinnings()<1e10)runNative("casino.js",["--kill-all-scripts","--on-completion-script","autopilot.js"]);
+                if(elapsed===240&&!modelStaleFixture){
+                    expect(Player.getCasinoWinnings()).toBe(1e10);
+                    runNative("casino.js",["--kill-all-scripts","--on-completion-script","autopilot.js"]);
+                }
+            }
             if(modelStaleFixture&&elapsed===60){
                 expect(modelEvents.filter(x=>x.kind==="casino"&&x.event==="start")).toHaveLength(1);
                 expect(modelEvents.filter(x=>x.kind==="casino"&&x.event==="finish")).toHaveLength(0);
@@ -689,7 +706,7 @@ test("Native BitNode sequence pilot: exact earned SF inventory and continuous ga
             if(process.env.HACK_REQUIRE_GANG==="1")expect(trace.some(t=>(t.gang?.members??0)>0)).toBe(true);
             expect(sequenceFailure).toBeNull();expect(terminalNativeError).toBeNull();
             expect(sequenceTransitions.every(e=>e.verified)).toBe(true);
-            expect(trace.some(s=>s.sequence?.selection?.name===sequenceName)).toBe(true);
+            if(!modelWorkerFixture)expect(trace.some(s=>s.sequence?.selection?.name===sequenceName)).toBe(true);
             if(nodeTransition){
                 expect(nodeTransition.verified).toBe(true);
                 expect(sequenceTransitions.map(e=>e.credit)).toEqual(sequenceExpected);
@@ -705,12 +722,13 @@ test("Native BitNode sequence pilot: exact earned SF inventory and continuous ga
             expect(new Set(payouts.map(v=>v.nodeReset+":"+v.augReset)).size).toBe(payouts.length);
             expect(modelEvents.some(v=>v.kind==="infiltration"&&v.event==="finish"&&v.success&&v.payout>0)).toBe(true);
             if(modelResetFixture||modelStaleFixture)expect(resetHistory.length).toBeGreaterThanOrEqual(1);
+            if(modelWorkerFixture&&!modelStaleFixture)expect(modelEvents.some(v=>v.kind==="casino"&&v.event==="denied"&&v.reason==="casino-cap")).toBe(true);
             if(modelStaleFixture){
                 expect(modelEvents.filter(v=>v.kind==="casino"&&v.event==="cancelled-stale")).toHaveLength(1);
                 expect(modelEvents.filter(v=>v.kind==="casino"&&v.event==="start")).toHaveLength(2);
                 expect(payouts[0].augReset).not.toBe(modelEvents.find(v=>v.kind==="casino"&&v.event==="start").augReset);
             }
-            console.log("MODELED_UI_GATE "+JSON.stringify({resetFixture:modelResetFixture,staleFixture:modelStaleFixture,events:modelEvents.length,payouts:payouts.length,resets:resetHistory.length,delay:uiModel?.delay,clock:(Date.now()-started)/1000}));
+            console.log("MODELED_UI_GATE "+JSON.stringify({workerFixture:modelWorkerFixture,resetFixture:modelResetFixture,staleFixture:modelStaleFixture,events:modelEvents.length,payouts:payouts.length,resets:resetHistory.length,delay:uiModel?.delay,clock:(Date.now()-started)/1000}));
         }
         expect(cycleCount).toBe(((Date.now()-started)/1000)*5);
         if(process.env.BN_STOP_GANG_MEMBERS){expect(Player.gang?.members.length).toBeGreaterThanOrEqual(Number(process.env.BN_STOP_GANG_MEMBERS));if(process.env.BN_REQUIRE_HOME_RAM)expect(home.maxRam).toBeGreaterThanOrEqual(Number(process.env.BN_REQUIRE_HOME_RAM));}
