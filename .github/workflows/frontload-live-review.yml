@@ -1,0 +1,62 @@
+name: Live fresh BN3 real casino callback frontload review
+on:
+  push:
+    branches: [bb-frontload-live-release-review]
+    paths: ['.github/workflows/frontload-live-review.yml']
+permissions:
+  contents: read
+jobs:
+  native-live-frontload:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Scope, package and native-command gates
+        run: |
+          set -euo pipefail
+          base=b6af111c7e52e2e0fe3e7a70e087166715d1cd9b
+          git merge-base --is-ancestor "$base" HEAD
+          git diff --exit-code "$base" HEAD -- . ':!autopilot.js' ':!policies/frontload-home.js' ':!policies/frontload-casino-return.js' ':!manifest.json' ':!tools/frontload-live-review/' ':!.github/workflows/frontload-live-review.yml'
+          git -c core.whitespace=cr-at-eol diff --check "$base" HEAD
+          mkdir -p review-evidence
+          for p in autopilot.js policies/frontload-home.js policies/frontload-casino-return.js; do node --check "$p"; done
+          node tools/frontload-live-review/verify.mjs | tee review-evidence/pure.log
+      - name: Native first/second casino callback and hardware/reset fixture
+        run: |
+          set -euo pipefail
+          root="$PWD"
+          engine="$RUNNER_TEMP/frontload-live-engine"
+          git clone --quiet --depth 1 --branch v3.0.2 https://github.com/bitburner-official/bitburner-src.git "$engine"
+          test "$(git -C "$engine" rev-parse HEAD)" = 5b36fe243bf74d3b667a9224f3a8579e61b24f28
+          git show cb9c6cce989931309e2b62301eedb82e6b57d040:tools/corp-liquidity-review/RunnerSeedBootstrap.cjs > "$engine/test/jest/RunnerSeedBootstrap.cjs"
+          git show cb9c6cce989931309e2b62301eedb82e6b57d040:tools/corp-liquidity-review/jest.runner-rng.config.cjs > "$engine/jest.runner-rng.config.cjs"
+          cp tools/frontload-live-review/NativeFrontloadLive.test.ts "$engine/test/jest/"
+          cd "$engine"
+          npm ci --cache "$RUNNER_TEMP/frontload-live-npm-cache" --ignore-scripts --no-audit --no-fund > "$root/review-evidence/npm.log" 2>&1
+          node - <<'JS'
+          const fs=require('node:fs');
+          const pkg='node_modules/@sinonjs/fake-timers/package.json';
+          if(JSON.parse(fs.readFileSync(pkg,'utf8')).version!=='10.3.0')throw Error('Unexpected fake-timers version');
+          const file='node_modules/@sinonjs/fake-timers/src/fake-timers-src.js';
+          const source=fs.readFileSync(file,'utf8');
+          const anchor='const originalSetTimeout = _global.setImmediate || _global.setTimeout;';
+          if(source.split(anchor).length!==2)throw Error('Unexpected timer-source anchor');
+          fs.writeFileSync(file,source.replace(anchor,'const originalSetTimeout = require("node:timers").setImmediate;'));
+          JS
+          export HACK_SCRIPTS="$root"
+          timeout --kill-after=10s 10m ./node_modules/.bin/jest --config "$engine/jest.runner-rng.config.cjs" --runInBand test/jest/NativeFrontloadLive.test.ts 2>&1 | tee "$root/review-evidence/native.log"
+          test "$(grep -c 'FRONTLOAD_NATIVE_SUCCESS {' "$root/review-evidence/native.log")" = 1
+          test "$(grep -c 'FRONTLOAD_NEGATIVE_NATIVE {' "$root/review-evidence/native.log")" = 3
+          test "$(grep -c 'FRONTLOAD_INITIAL_REJECT {' "$root/review-evidence/native.log")" = 8
+          echo 'FRONTLOAD_LIVE_NATIVE_GATE' | tee "$root/review-evidence/gate.txt"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: frontload-live-review
+          path: review-evidence/
+          retention-days: 7
