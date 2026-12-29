@@ -1,0 +1,127 @@
+name: R1 low-valuation cash-backed growth
+on:
+  push:
+    branches: [bb-r1-budgeted-refill-matrix]
+    paths: [.github/workflows/corp-r1-low-cash-growth-matrix.yml]
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    strategy:
+      fail-fast: false
+      max-parallel: 5
+      matrix:
+        arm: [candidate]
+        trial: [0-3-fresh, 0-6-fresh, 42-6-fresh, 0-11-fresh, 42-11-fresh]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Pinned source and native preflight
+        env:
+          ARM: ${{ matrix.arm }}
+          TRIAL: ${{ matrix.trial }}
+        run: |
+          set -euo pipefail
+          root="$PWD"
+          engine="$RUNNER_TEMP/corp-native-engine"
+          scripts="$RUNNER_TEMP/corp-native-scripts"
+          mkdir -p "$root/evidence"
+          base=e72a044cdbe3c2b5ccb3e4d6ac16f0dfe4ee0b04
+          candidate=056222514686172a263e312a3cffd507aab22eb6
+          ref="$base"; if [ "$ARM" = candidate ]; then ref="$candidate"; fi
+          git worktree add --detach "$scripts" "$ref"
+          test "$(git -C "$scripts" rev-parse HEAD)" = "$ref"
+          test "$(git diff --name-only "$base" "$candidate")" = corp/corp-round1.js
+          git clone --quiet --depth 1 --branch v3.0.2 https://github.com/bitburner-official/bitburner-src.git "$engine"
+          test "$(git -C "$engine" rev-parse HEAD)" = 5b36fe243bf74d3b667a9224f3a8579e61b24f28
+          test "$(git hash-object "$root/tools/corp-only-harness/NativeCorpRound1.test.ts")" = fb268f47d865531db237a1e3a75cbc21fd313430
+          cp "$root/tools/corp-only-harness/NativeCorpRound1.test.ts" "$engine/test/jest/NativeCorpRound1.test.ts"
+          liq=cb9c6cce989931309e2b62301eedb82e6b57d040
+          git show "$liq:tools/corp-liquidity-review/RunnerSeedBootstrap.cjs" > "$engine/test/jest/RunnerSeedBootstrap.cjs"
+          git show "$liq:tools/corp-liquidity-review/jest.runner-rng.config.cjs" > "$engine/jest.runner-rng.config.cjs"
+          cd "$engine"
+          npm ci --cache "$RUNNER_TEMP/corp-native-npm-cache" --ignore-scripts --no-audit --no-fund > "$root/evidence/npm.log" 2>&1
+          node - <<'JS'
+          const fs=require('node:fs');
+          const pkg='node_modules/@sinonjs/fake-timers/package.json';
+          if(JSON.parse(fs.readFileSync(pkg,'utf8')).version!=='10.3.0')throw Error('Unexpected fake-timers version');
+          const file='node_modules/@sinonjs/fake-timers/src/fake-timers-src.js';
+          const source=fs.readFileSync(file,'utf8');
+          const anchor='const originalSetTimeout = _global.setImmediate || _global.setTimeout;';
+          if(source.split(anchor).length!==2)throw Error('Unexpected timer-source anchor');
+          fs.writeFileSync(file,source.replace(anchor,'const originalSetTimeout = require("node:timers").setImmediate;'));
+          JS
+          export HACK_SCRIPTS="$scripts" CORP_HORIZON=7200 CORP_JOURNAL=1 CORP_REFILL_TRACE=1
+          export HACK_SEED=${TRIAL%%-*} CORP_CASE=${TRIAL#*-} CORP_RESULT_DIR="$root/evidence"
+          timeout --kill-after=10s 12m ./node_modules/.bin/jest --config "$engine/jest.runner-rng.config.cjs" --runInBand test/jest/NativeCorpRound1.test.ts 2>&1 | tee "$root/evidence/native.log"
+          test "$(grep -c 'CORP_R1_RESULT {' "$root/evidence/native.log")" = 1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: r1-low-cash-growth-${{ matrix.arm }}-${{ matrix.trial }}
+          path: evidence/
+  compare:
+    needs: native
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: r1-low-cash-growth-*
+          path: evidence
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api repos/${{ github.repository }}/actions/artifacts/18188815962/zip > /tmp/42-11-fresh.zip
+          echo '9a95543a947f72dcbb807b50c5451c1da2d1a8d241a7729eec52240d64a9f232  /tmp/42-11-fresh.zip' | sha256sum -c
+          gh api repos/${{ github.repository }}/actions/artifacts/18188226871/zip > /tmp/0-3-fresh.zip
+          echo '342cf83f2a84dae3d124b9f4109bc2492d24b9f5b896eb7cb896cbe1a7123a44  /tmp/0-3-fresh.zip' | sha256sum -c
+          gh api repos/${{ github.repository }}/actions/artifacts/18188118477/zip > /tmp/0-11-fresh.zip
+          echo '2bd23644e8cff384823bb7d998069634110edac2f43e4dac645398de7b6e4db6  /tmp/0-11-fresh.zip' | sha256sum -c
+          gh api repos/${{ github.repository }}/actions/artifacts/18187258203/zip > /tmp/42-6-fresh.zip
+          echo '59bcc9cdbe034aa9a94ebd4c4bab744de75a71d6eb0c19a480bc1230129ae03b  /tmp/42-6-fresh.zip' | sha256sum -c
+          gh api repos/${{ github.repository }}/actions/artifacts/18186319763/zip > /tmp/0-6-fresh.zip
+          echo '2a1631a43e89016fe9a7c6d05db93b61144b65b18e0d6a3fb6da3ff6a1046bb6  /tmp/0-6-fresh.zip' | sha256sum -c
+          python - <<'PY'
+          import json,zipfile,pathlib
+          summary=[]
+          def boost(x):
+            a=[q for q in x.get('agri',[]) if q]
+            return {'seconds':x['seconds'],'phase':x['phase'],'funds':x['funds'],'offer':x['offer'],'warehouseSizes':[q['size'] for q in a],'boost':{n:sum(q['boost'][n]['stored'] for q in a) for n in ('Real Estate','AI Cores','Hardware')},'prod':sum(q['foodProd']+q['plantsProd'] for q in a),'sales':sum(q['foodSell']+q['plantsSell'] for q in a)}
+          def stats(d):
+            r=d['result']; first2=next((x for x in d['rows'] if x['phase']=='2'),None);last=r['last']; log=d['logJournal'];trace=d['refillTrace']
+            passes=[x for x in trace if x['kind']=='actual_boost_purchase_pass']
+            neg=[x for x in passes if x['before']['valuationBackedDebtCapacity']==0 and x['before']['funds']<=0]
+            guards=[x for x in log if 'Guarded Round-1' in x['line'] and 'actual' in x['line']]
+            return {'terminal':r['terminal'],'acceptedAt':r['accepted']['observed']['seconds'] if r['accepted'] else None,'acceptedFunds':r['accepted']['observed']['funds'] if r['accepted'] else None,'handoffAt':r['handoffAt'],'best':r['best'],'t10':boost(d['rows'][1]),'firstPhase2':boost(first2) if first2 else None,'last':boost(last)|{'revenue':last['revenue'],'expenses':last['expenses'],'rng':last['rng']},'guardCount':len(guards),'firstGuard':guards[0] if guards else None,'actualBoostPurchasePasses':len(passes),'zeroBackingNegativeFundsPasses':len(neg),'errors':r['errors'],'consoleErrors':r['consoleErrors']}
+          for trial in ['0-3-fresh','0-6-fresh','42-6-fresh','0-11-fresh','42-11-fresh']:
+            case=trial.split('-',1)[1]
+            c=json.loads(zipfile.ZipFile('/tmp/'+trial+'.zip').read(case+'.json'));t=json.load(open('evidence/r1-low-cash-growth-candidate-'+trial+'/'+case+'.json'))
+            cr,tr=c['result'],t['result'];initial=c['rows'][0]==t['rows'][0]
+            same=c['rows']==t['rows'] and cr['last']==tr['last'] and cr['accepted']==tr['accepted'] and cr['workers']==tr['workers'] and c['refillTrace']==t['refillTrace']
+            firstDiff=next((x['seconds'] for x,y in zip(c['rows'],t['rows']) if x!=y),None)
+            reinvest=[x for x in t['logJournal'] if 'reinvest' in x['line'].lower() and x['at']<= (firstDiff or 7200)]
+            summary.append({'firstRawDifferentAt':firstDiff,'reinvestLogsBeforeFirstDifference':reinvest[-4:],'trial':trial,'initialExact':initial,'allNativeStateExact':same,'marginalBaseline':stats(c),'cashGrowth':stats(t)})
+          print('R1_LOW_CASH_GROWTH_MATRIX '+json.dumps(summary))
+          pathlib.Path('low-cash-growth-summary.json').write_text(json.dumps(summary,indent=2))
+          assert len(summary)==5 and all(x['initialExact'] for x in summary)
+          assert summary[0]['allNativeStateExact'], 'high control differs'
+          assert not any(x[k]['errors'] or x[k]['consoleErrors'] for x in summary for k in ['marginalBaseline','cashGrowth'])
+          assert not any(x['cashGrowth']['zeroBackingNegativeFundsPasses'] for x in summary)
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: r1-low-cash-growth-summary
+          path: low-cash-growth-summary.json
