@@ -45,207 +45,8 @@ export async function main(ns) {
     const CORP_PRODUCT_WORKER_INTERVAL_MS = 30000;
     const c = ns.corporation;
     const policy = readProfile(ns);
-    const { maintainChemTobPlantRelief, maintainChemicalsRelief } = makeWarehouseReliefFunctions({
-        c, hasDiv, CITIES: C.CITIES, DIV_CHEM: C.DIV_CHEM, DIV_AGRI: C.DIV_AGRI, DIV_TOBACCO: C.DIV_TOBACCO,
-        getAgriPressure: () => getBn3AgriPressureSnapshot(),
-    });
-    let bn3HighBudgetRound2Locked = false;
-    let bn3HighBudgetRound2StartFunds = 0;
-    let lastCorpPriceWorkerKick = 0;
-    let lastCorpResearchWorkerKick = 0;
-    let lastCorpMoraleWorkerKick = 0;
-    let lastCorpDebugWorkerKick = 0;
-    let lastCorpProductWorkerKick = 0;
-    let lastCorpProductSnapshotTime = 0;
-    let lastCorpResearchSnapshotTime = 0;
-    let phase = 0;
-    let latestTeaSpend = 0;
-    let latestPartySpend = 0;
-    let lastTobaccoProductError = '';
-    let lastResearchWorkerError = '';
-    let lastTobaccoProductNoop = '';
     function log(ns, message, _terminal = false, _level = 'info') {
         ns.print(String(message));
-    }
-    function kickCorpPriceWorker(force = false) {
-        const now = Date.now();
-        if (!force && now - lastCorpPriceWorkerKick < CORP_PRICE_WORKER_INTERVAL_MS)
-            return;
-        lastCorpPriceWorkerKick = now;
-        try {
-            if (!ns.isRunning(CORP_PRICE_WORKER, 'home'))
-                ns.run(CORP_PRICE_WORKER, 1);
-        }
-        catch { }
-    }
-    function readJsonFile(path, fallback = null) {
-        try {
-            const raw = String(ns.read(path) ?? '').trim();
-            return raw ? JSON.parse(raw) : fallback;
-        }
-        catch {
-            return fallback;
-        }
-    }
-    function syncMoraleWorkerSnapshot() {
-        const snapshot = readJsonFile(CORP_MORALE_SNAPSHOT_FILE, null);
-        const age = Date.now() - Number(snapshot?.time ?? 0);
-        if (!snapshot || age > CORP_MORALE_WORKER_INTERVAL_MS * 3) {
-            latestTeaSpend = 0;
-            latestPartySpend = 0;
-            return;
-        }
-        latestTeaSpend = Math.max(0, Number(snapshot.tea ?? 0));
-        latestPartySpend = Math.max(0, Number(snapshot.party ?? 0));
-    }
-    function kickCorpResearchWorker(force = false) {
-        const now = Date.now();
-        if (!force && now - lastCorpResearchWorkerKick < CORP_RESEARCH_WORKER_INTERVAL_MS) {
-            syncResearchWorkerSnapshot();
-            return;
-        }
-        lastCorpResearchWorkerKick = now;
-        try {
-            if (!ns.isRunning(CORP_RESEARCH_WORKER, 'home')) {
-                ns.run(CORP_RESEARCH_WORKER, 1, '--phase', String(phase), '--source', WORKER_SOURCE);
-            }
-        }
-        catch { }
-        syncResearchWorkerSnapshot();
-    }
-    function syncResearchWorkerSnapshot() {
-        const snapshot = readJsonFile(CORP_RESEARCH_SNAPSHOT_FILE, null);
-        const time = Number(snapshot?.time ?? 0);
-        if (!snapshot || !time || time <= lastCorpResearchSnapshotTime)
-            return;
-        if (String(snapshot.source ?? '') !== WORKER_SOURCE)
-            return;
-        lastCorpResearchSnapshotTime = time;
-        if (snapshot.error) {
-            const msg = String(snapshot.error ?? 'unknown research worker error');
-            if (msg !== lastResearchWorkerError) {
-                lastResearchWorkerError = msg;
-                log(ns, `WARN: Research worker error: ${msg}`, true, 'warning');
-            }
-            return;
-        }
-        lastResearchWorkerError = '';
-        const purchases = Array.isArray(snapshot.purchases) ? snapshot.purchases : [];
-        if (purchases.length <= 0)
-            return;
-        const summary = purchases
-            .slice(0, 3)
-            .map((item) => `${item.div}:${item.name}`)
-            .join(', ');
-        const extra = purchases.length > 3 ? ` (+${purchases.length - 3} more)` : '';
-        log(ns, `INFO: Research purchased ${summary}${extra}.`, true, 'info');
-    }
-    function kickCorpMoraleWorker(divs, spike = false, force = false) {
-        const now = Date.now();
-        if (!force && now - lastCorpMoraleWorkerKick < CORP_MORALE_WORKER_INTERVAL_MS) {
-            syncMoraleWorkerSnapshot();
-            return;
-        }
-        lastCorpMoraleWorkerKick = now;
-        try {
-            if (!ns.isRunning(CORP_MORALE_WORKER, 'home')) {
-                const args = ['--phase', String(phase), '--source', WORKER_SOURCE];
-                if (spike)
-                    args.push('--spike');
-                for (const div of divs)
-                    args.push('--div', div);
-                ns.run(CORP_MORALE_WORKER, 1, ...args);
-            }
-        }
-        catch { }
-        syncMoraleWorkerSnapshot();
-    }
-    function kickCorpDebugWorker(force = false) {
-        const now = Date.now();
-        if (!force && now - lastCorpDebugWorkerKick < CORP_DEBUG_WORKER_INTERVAL_MS)
-            return;
-        lastCorpDebugWorkerKick = now;
-        try {
-            if (!ns.isRunning(CORP_DEBUG_WORKER, 'home')) {
-                ns.run(CORP_DEBUG_WORKER, 1, '--phase', String(phase), '--source', WORKER_SOURCE);
-            }
-        }
-        catch { }
-    }
-    function syncProductWorkerSnapshot() {
-        const snapshot = readJsonFile(CORP_PRODUCT_SNAPSHOT_FILE, null);
-        const time = Number(snapshot?.time ?? 0);
-        if (!snapshot || !time || time <= lastCorpProductSnapshotTime)
-            return;
-        if (String(snapshot.source ?? '') !== WORKER_SOURCE)
-            return;
-        lastCorpProductSnapshotTime = time;
-        if (snapshot.action === 'error') {
-            const msg = String(snapshot.error ?? 'unknown product worker error');
-            if (msg !== lastTobaccoProductError) {
-                lastTobaccoProductError = msg;
-                log(ns, `WARN: Could not start Tobacco product: ${msg}`, true, 'warning');
-            }
-            return;
-        }
-        if (snapshot.action === 'noop') {
-            lastTobaccoProductError = '';
-            const reason = String(snapshot.reason ?? 'noop');
-            const detail = [
-                snapshot.route ? `route ${snapshot.route}` : '',
-                Number.isFinite(Number(snapshot.invest)) ? `invest ${formatMoney(Number(snapshot.invest))}` : '',
-                Number.isFinite(Number(snapshot.reserve)) ? `reserve ${formatMoney(Number(snapshot.reserve))}` : '',
-            ].filter(Boolean).join(', ');
-            const msg = detail ? `${reason} (${detail})` : reason;
-            if (msg !== lastTobaccoProductNoop) {
-                lastTobaccoProductNoop = msg;
-                log(ns, `INFO: Tobacco product worker waiting - ${msg}.`, true, 'info');
-            }
-            return;
-        }
-        if (snapshot.action === 'started') {
-            lastTobaccoProductError = '';
-            lastTobaccoProductNoop = '';
-            const retiredStr = snapshot.retired ? ` after retiring ${snapshot.retired}` : '';
-            const routeStr = snapshot.route ? ` [route ${snapshot.route}]` : '';
-            log(ns, `INFO: Started product ${snapshot.product} with ${formatMoney(Number(snapshot.invest ?? 0))} investment${retiredStr}${routeStr}.`, true, 'info');
-        }
-    }
-    function kickCorpProductWorker(reserve = 0, bestOffer = 0, stagnantChecks = 0, force = false) {
-        const now = Date.now();
-        if (!force && now - lastCorpProductWorkerKick < CORP_PRODUCT_WORKER_INTERVAL_MS) {
-            syncProductWorkerSnapshot();
-            return;
-        }
-        lastCorpProductWorkerKick = now;
-        try {
-            if (!ns.isRunning(CORP_PRODUCT_WORKER, 'home')) {
-                const route = useBn3HighBudgetRound2()
-                    ? 'high'
-                    : useBn3LeanTobRound2()
-                        ? 'lean'
-                        : 'classic';
-                const args = [
-                    '--phase', String(phase),
-                    '--source', WORKER_SOURCE,
-                    '--reserve', String(Math.max(0, Number(reserve ?? 0))),
-                    '--best-offer', String(Math.max(0, Number(bestOffer ?? 0))),
-                    '--stagnant', String(Math.max(0, Number(stagnantChecks ?? 0))),
-                    '--route', route,
-                ];
-                if (opts['aggressive-round2'])
-                    args.push('--aggressive');
-                if (isBn3HighBudgetPostfillUnlocked())
-                    args.push('--postfill-unlocked');
-                if (isBn3HighBudgetLateSpikeReady())
-                    args.push('--late-spike-ready');
-                if (isBn3Round2MaterialFilled())
-                    args.push('--material-filled');
-                ns.run(CORP_PRODUCT_WORKER, 1, ...args);
-            }
-        }
-        catch { }
-        syncProductWorkerSnapshot();
     }
     //  Debug mode 
     // Usage: run corp/corp-setup.js --debug
@@ -311,6 +112,205 @@ export async function main(ns) {
     }
     traceStartup(`INFO: Startup - ${getStartupSnapshot('entry')}`, true);
     const runMainBody = async () => {
+        const { maintainChemTobPlantRelief, maintainChemicalsRelief } = makeWarehouseReliefFunctions({
+            c, hasDiv, CITIES: C.CITIES, DIV_CHEM: C.DIV_CHEM, DIV_AGRI: C.DIV_AGRI, DIV_TOBACCO: C.DIV_TOBACCO,
+            getAgriPressure: () => getBn3AgriPressureSnapshot(),
+        });
+        let bn3HighBudgetRound2Locked = false;
+        let bn3HighBudgetRound2StartFunds = 0;
+        let lastCorpPriceWorkerKick = 0;
+        let lastCorpResearchWorkerKick = 0;
+        let lastCorpMoraleWorkerKick = 0;
+        let lastCorpDebugWorkerKick = 0;
+        let lastCorpProductWorkerKick = 0;
+        let lastCorpProductSnapshotTime = 0;
+        let lastCorpResearchSnapshotTime = 0;
+        let phase = 0;
+        let latestTeaSpend = 0;
+        let latestPartySpend = 0;
+        let lastTobaccoProductError = '';
+        let lastResearchWorkerError = '';
+        let lastTobaccoProductNoop = '';
+        function kickCorpPriceWorker(force = false) {
+            const now = Date.now();
+            if (!force && now - lastCorpPriceWorkerKick < CORP_PRICE_WORKER_INTERVAL_MS)
+                return;
+            lastCorpPriceWorkerKick = now;
+            try {
+                if (!ns.isRunning(CORP_PRICE_WORKER, 'home'))
+                    ns.run(CORP_PRICE_WORKER, 1);
+            }
+            catch { }
+        }
+        function readJsonFile(path, fallback = null) {
+            try {
+                const raw = String(ns.read(path) ?? '').trim();
+                return raw ? JSON.parse(raw) : fallback;
+            }
+            catch {
+                return fallback;
+            }
+        }
+        function syncMoraleWorkerSnapshot() {
+            const snapshot = readJsonFile(CORP_MORALE_SNAPSHOT_FILE, null);
+            const age = Date.now() - Number(snapshot?.time ?? 0);
+            if (!snapshot || age > CORP_MORALE_WORKER_INTERVAL_MS * 3) {
+                latestTeaSpend = 0;
+                latestPartySpend = 0;
+                return;
+            }
+            latestTeaSpend = Math.max(0, Number(snapshot.tea ?? 0));
+            latestPartySpend = Math.max(0, Number(snapshot.party ?? 0));
+        }
+        function kickCorpResearchWorker(force = false) {
+            const now = Date.now();
+            if (!force && now - lastCorpResearchWorkerKick < CORP_RESEARCH_WORKER_INTERVAL_MS) {
+                syncResearchWorkerSnapshot();
+                return;
+            }
+            lastCorpResearchWorkerKick = now;
+            try {
+                if (!ns.isRunning(CORP_RESEARCH_WORKER, 'home')) {
+                    ns.run(CORP_RESEARCH_WORKER, 1, '--phase', String(phase), '--source', WORKER_SOURCE);
+                }
+            }
+            catch { }
+            syncResearchWorkerSnapshot();
+        }
+        function syncResearchWorkerSnapshot() {
+            const snapshot = readJsonFile(CORP_RESEARCH_SNAPSHOT_FILE, null);
+            const time = Number(snapshot?.time ?? 0);
+            if (!snapshot || !time || time <= lastCorpResearchSnapshotTime)
+                return;
+            if (String(snapshot.source ?? '') !== WORKER_SOURCE)
+                return;
+            lastCorpResearchSnapshotTime = time;
+            if (snapshot.error) {
+                const msg = String(snapshot.error ?? 'unknown research worker error');
+                if (msg !== lastResearchWorkerError) {
+                    lastResearchWorkerError = msg;
+                    log(ns, `WARN: Research worker error: ${msg}`, true, 'warning');
+                }
+                return;
+            }
+            lastResearchWorkerError = '';
+            const purchases = Array.isArray(snapshot.purchases) ? snapshot.purchases : [];
+            if (purchases.length <= 0)
+                return;
+            const summary = purchases
+                .slice(0, 3)
+                .map((item) => `${item.div}:${item.name}`)
+                .join(', ');
+            const extra = purchases.length > 3 ? ` (+${purchases.length - 3} more)` : '';
+            log(ns, `INFO: Research purchased ${summary}${extra}.`, true, 'info');
+        }
+        function kickCorpMoraleWorker(divs, spike = false, force = false) {
+            const now = Date.now();
+            if (!force && now - lastCorpMoraleWorkerKick < CORP_MORALE_WORKER_INTERVAL_MS) {
+                syncMoraleWorkerSnapshot();
+                return;
+            }
+            lastCorpMoraleWorkerKick = now;
+            try {
+                if (!ns.isRunning(CORP_MORALE_WORKER, 'home')) {
+                    const args = ['--phase', String(phase), '--source', WORKER_SOURCE];
+                    if (spike)
+                        args.push('--spike');
+                    for (const div of divs)
+                        args.push('--div', div);
+                    ns.run(CORP_MORALE_WORKER, 1, ...args);
+                }
+            }
+            catch { }
+            syncMoraleWorkerSnapshot();
+        }
+        function kickCorpDebugWorker(force = false) {
+            const now = Date.now();
+            if (!force && now - lastCorpDebugWorkerKick < CORP_DEBUG_WORKER_INTERVAL_MS)
+                return;
+            lastCorpDebugWorkerKick = now;
+            try {
+                if (!ns.isRunning(CORP_DEBUG_WORKER, 'home')) {
+                    ns.run(CORP_DEBUG_WORKER, 1, '--phase', String(phase), '--source', WORKER_SOURCE);
+                }
+            }
+            catch { }
+        }
+        function syncProductWorkerSnapshot() {
+            const snapshot = readJsonFile(CORP_PRODUCT_SNAPSHOT_FILE, null);
+            const time = Number(snapshot?.time ?? 0);
+            if (!snapshot || !time || time <= lastCorpProductSnapshotTime)
+                return;
+            if (String(snapshot.source ?? '') !== WORKER_SOURCE)
+                return;
+            lastCorpProductSnapshotTime = time;
+            if (snapshot.action === 'error') {
+                const msg = String(snapshot.error ?? 'unknown product worker error');
+                if (msg !== lastTobaccoProductError) {
+                    lastTobaccoProductError = msg;
+                    log(ns, `WARN: Could not start Tobacco product: ${msg}`, true, 'warning');
+                }
+                return;
+            }
+            if (snapshot.action === 'noop') {
+                lastTobaccoProductError = '';
+                const reason = String(snapshot.reason ?? 'noop');
+                const detail = [
+                    snapshot.route ? `route ${snapshot.route}` : '',
+                    Number.isFinite(Number(snapshot.invest)) ? `invest ${formatMoney(Number(snapshot.invest))}` : '',
+                    Number.isFinite(Number(snapshot.reserve)) ? `reserve ${formatMoney(Number(snapshot.reserve))}` : '',
+                ].filter(Boolean).join(', ');
+                const msg = detail ? `${reason} (${detail})` : reason;
+                if (msg !== lastTobaccoProductNoop) {
+                    lastTobaccoProductNoop = msg;
+                    log(ns, `INFO: Tobacco product worker waiting - ${msg}.`, true, 'info');
+                }
+                return;
+            }
+            if (snapshot.action === 'started') {
+                lastTobaccoProductError = '';
+                lastTobaccoProductNoop = '';
+                const retiredStr = snapshot.retired ? ` after retiring ${snapshot.retired}` : '';
+                const routeStr = snapshot.route ? ` [route ${snapshot.route}]` : '';
+                log(ns, `INFO: Started product ${snapshot.product} with ${formatMoney(Number(snapshot.invest ?? 0))} investment${retiredStr}${routeStr}.`, true, 'info');
+            }
+        }
+        function kickCorpProductWorker(reserve = 0, bestOffer = 0, stagnantChecks = 0, force = false) {
+            const now = Date.now();
+            if (!force && now - lastCorpProductWorkerKick < CORP_PRODUCT_WORKER_INTERVAL_MS) {
+                syncProductWorkerSnapshot();
+                return;
+            }
+            lastCorpProductWorkerKick = now;
+            try {
+                if (!ns.isRunning(CORP_PRODUCT_WORKER, 'home')) {
+                    const route = useBn3HighBudgetRound2()
+                        ? 'high'
+                        : useBn3LeanTobRound2()
+                            ? 'lean'
+                            : 'classic';
+                    const args = [
+                        '--phase', String(phase),
+                        '--source', WORKER_SOURCE,
+                        '--reserve', String(Math.max(0, Number(reserve ?? 0))),
+                        '--best-offer', String(Math.max(0, Number(bestOffer ?? 0))),
+                        '--stagnant', String(Math.max(0, Number(stagnantChecks ?? 0))),
+                        '--route', route,
+                    ];
+                    if (opts['aggressive-round2'])
+                        args.push('--aggressive');
+                    if (isBn3HighBudgetPostfillUnlocked())
+                        args.push('--postfill-unlocked');
+                    if (isBn3HighBudgetLateSpikeReady())
+                        args.push('--late-spike-ready');
+                    if (isBn3Round2MaterialFilled())
+                        args.push('--material-filled');
+                    ns.run(CORP_PRODUCT_WORKER, 1, ...args);
+                }
+            }
+            catch { }
+            syncProductWorkerSnapshot();
+        }
         let _dbgCycle = 0;
         function printCorpDebugDump() {
             if (!CORP_DEBUG)
@@ -1638,6 +1638,147 @@ export async function main(ns) {
         //  Boost materials 
         // Uses 70% of warehouse capacity for boosts (30% reserved for production stock).
         // Warehouse size = level 100 SmartStorageMult DivResearchMult.
+        function getExperimentalRound1AgriBoostTargets(city, profile = 'dynamic') {
+            try {
+                if (!useRound1Route() || !hasDiv(C.DIV_AGRI) || !c.hasWarehouse(C.DIV_AGRI, city)) {
+                    return getBoostTargets(C.DIV_AGRI, city, AGRI_BOOST.factors, AGRI_BOOST.sizes, AGRI_BOOST.mats);
+                }
+                if (profile === 'initial') {
+                    const wh = c.getWarehouse(C.DIV_AGRI, city);
+                    return optimalBoosts(wh.size * C.ROUND1_ROUTE_FIXED_INITIAL_BOOST_USAGE_PCT, [...AGRI_BOOST.factors], [...AGRI_BOOST.sizes], [...AGRI_BOOST.mats]);
+                }
+                const metrics = getExperimentalRound1AgriPressureMetrics(city, profile);
+                return optimalBoosts(metrics.boostSpace, [...AGRI_BOOST.factors], [...AGRI_BOOST.sizes], [...AGRI_BOOST.mats]);
+            }
+            catch {
+                return getBoostTargets(C.DIV_AGRI, city, AGRI_BOOST.factors, AGRI_BOOST.sizes, AGRI_BOOST.mats);
+            }
+        }
+        function getExperimentalRound1AgriPressureMetrics(city, profile = 'dynamic') {
+            try {
+                const wh = c.getWarehouse(C.DIV_AGRI, city);
+                const flow = getAgriCityFlowNumbers(city);
+                const size = Math.max(0, Number(wh.size ?? 0));
+                const used = Math.max(0, Number(wh.sizeUsed ?? 0));
+                const productStoredSpace = (flow.foodStored * ROUND1_AGRI_PRODUCT_MAT_SIZES.Food) +
+                    (flow.plantsStored * ROUND1_AGRI_PRODUCT_MAT_SIZES.Plants);
+                const currentInputSpace = (flow.waterStored * getMaterialSize('Water')) +
+                    (flow.chemicalsStored * getMaterialSize('Chemicals'));
+                const usage = size > 0 ? used / size : 0;
+                const baseExpected = getExperimentalRound1AgriExpectedFlow(city);
+                const computeMetrics = (expected) => {
+                    const inputLeeway = profile === 'initial'
+                        ? C.ROUND1_ROUTE_INITIAL_BOOST_INPUT_LEEWAY
+                        : C.ROUND1_ROUTE_DYNAMIC_BOOST_INPUT_LEEWAY;
+                    const pressureBufferCycles = useRound1Route()
+                        ? C.ROUND1_ROUTE_BOOST_PRESSURE_SUPPLY_BUFFER_CYCLES
+                        : C.ROUND1_SUPPLY_BUFFER_CYCLES;
+                    const baseTargetInputSpace = Object.entries(ROUND1_AGRI_REQUIRED).reduce((total, [mat, coeff]) => {
+                        const sizePerUnit = getMaterialSize(mat);
+                        const targetUnits = expected.perProduct *
+                            coeff *
+                            C.CYCLE_SECS *
+                            pressureBufferCycles *
+                            inputLeeway;
+                        return total + Math.max(0, targetUnits) * sizePerUnit;
+                    }, 0);
+                    const targetInputSpace = profile === 'initial'
+                        ? Math.max(C.ROUND1_ROUTE_INITIAL_BOOST_MIN_INPUT_SPACE, baseTargetInputSpace)
+                        : baseTargetInputSpace;
+                    const prodCycles = profile === 'initial'
+                        ? C.ROUND1_ROUTE_INITIAL_BOOST_PROD_CYCLES
+                        : C.ROUND1_ROUTE_DYNAMIC_BOOST_PROD_CYCLES;
+                    const productSpikeSpace = ((expected.food * ROUND1_AGRI_PRODUCT_MAT_SIZES.Food) +
+                        (expected.plants * ROUND1_AGRI_PRODUCT_MAT_SIZES.Plants)) *
+                        C.CYCLE_SECS *
+                        prodCycles *
+                        C.ROUND1_ROUTE_DYNAMIC_BOOST_PROD_LEEWAY;
+                    const safetyPct = profile === 'initial'
+                        ? C.ROUND1_ROUTE_INITIAL_BOOST_SAFETY_PCT
+                        : C.ROUND1_ROUTE_DYNAMIC_BOOST_SAFETY_PCT;
+                    const safetySpace = Math.max(1, size * safetyPct);
+                    const maxTotalUsagePct = profile === 'initial'
+                        ? C.ROUND1_ROUTE_INITIAL_BOOST_MAX_TOTAL_USAGE_PCT
+                        : C.ROUND1_ROUTE_DYNAMIC_BOOST_MAX_TOTAL_USAGE_PCT;
+                    const nonBoostSpace = productStoredSpace + Math.max(currentInputSpace, targetInputSpace);
+                    const safeTotalUsageSpace = Math.min(size * maxTotalUsagePct, Math.max(0, size - productSpikeSpace - safetySpace));
+                    const boostSpace = Math.max(0, safeTotalUsageSpace - nonBoostSpace);
+                    const inputCatchupSpace = Math.max(0, targetInputSpace - currentInputSpace);
+                    const predictedUsage = size > 0
+                        ? Math.min(1, (used + productSpikeSpace + inputCatchupSpace + safetySpace) / size)
+                        : 0;
+                    return {
+                        size,
+                        used,
+                        usage,
+                        predictedUsage,
+                        boostSpace,
+                        productSpikeSpace,
+                        inputCatchupSpace,
+                        safetySpace,
+                    };
+                };
+                let projectedBoostRatio = 1;
+                let metrics = computeMetrics(baseExpected);
+                if (profile === 'initial') {
+                    for (let i = 0; i < 2; i++) {
+                        const nextRatio = Math.min(C.ROUND1_ROUTE_INITIAL_BOOST_EXPECTED_RATIO_CAP, estimateExperimentalRound1AgriProjectedBoostRatio(city, metrics.boostSpace));
+                        if (nextRatio <= projectedBoostRatio + 0.01)
+                            break;
+                        projectedBoostRatio = nextRatio;
+                        metrics = computeMetrics({
+                            perProduct: baseExpected.perProduct * projectedBoostRatio,
+                            food: baseExpected.food * projectedBoostRatio,
+                            plants: baseExpected.plants * projectedBoostRatio,
+                        });
+                    }
+                }
+                return { ...metrics, projectedBoostRatio };
+            }
+            catch {
+                return {
+                    size: 0,
+                    used: 0,
+                    usage: 0,
+                    predictedUsage: 0,
+                    boostSpace: 0,
+                    productSpikeSpace: 0,
+                    inputCatchupSpace: 0,
+                    safetySpace: 0,
+                    projectedBoostRatio: 1,
+                };
+            }
+        }
+        function getExperimentalRound1AgriExpectedFlow(city) {
+            try {
+                const flow = getAgriCityFlowNumbers(city);
+                const officeSize = Math.max(1, Number(c.getOffice(C.DIV_AGRI, city).size ?? 0));
+                const bootstrapProd = Math.max(8, officeSize * (useBn3Round2() ? 3 : 2));
+                const hintedProd = Math.max(Number(agriSupplyProdHints[city] ?? 0) * 0.9, bootstrapProd);
+                const perProduct = Math.max(Number(flow.foodProduction ?? 0), Number(flow.plantsProduction ?? 0), hintedProd);
+                return {
+                    perProduct,
+                    food: Math.max(Number(flow.foodProduction ?? 0), perProduct),
+                    plants: Math.max(Number(flow.plantsProduction ?? 0), perProduct),
+                };
+            }
+            catch {
+                return { perProduct: 0, food: 0, plants: 0 };
+            }
+        }
+        function estimateExperimentalRound1AgriProjectedBoostRatio(city, boostSpace) {
+            try {
+                const currentContribution = getDivisionCityBoostContribution(C.DIV_AGRI, city);
+                const projectedTargets = optimalBoosts(Math.max(0, Number(boostSpace ?? 0)), [...AGRI_BOOST.factors], [...AGRI_BOOST.sizes], [...AGRI_BOOST.mats]);
+                const projectedContribution = getDivisionCityBoostContribution(C.DIV_AGRI, city, projectedTargets);
+                if (!Number.isFinite(currentContribution) || currentContribution <= 0)
+                    return 1;
+                return Math.max(1, projectedContribution / currentContribution);
+            }
+            catch {
+                return 1;
+            }
+        }
         function getBoostTargets(div, city, factors, sizes, mats, usagePct = 0.70) {
             try {
                 const wh = c.getWarehouse(div, city);
@@ -7630,6 +7771,16 @@ export async function main(ns) {
             kickCorpMoraleWorker(divs, true);
         }
         //  Research (with RP threshold enforcement) 
+        function getResearchSpendThreshold(div, name) {
+            if (C.PRODUCTION_RESEARCH.has(name))
+                return 10;
+            // After round-3 setup, TA2 is no longer a product-quality tradeoff.
+            // Research it as soon as its RP cost is available instead of waiting for
+            // a full 2x-cost buffer.
+            if (phase >= 7 && div === C.DIV_TOBACCO && name === 'Market-TA.II')
+                return 1;
+            return 2;
+        }
         function tryResearch(div, queue) {
             try {
                 let availableRp = c.getDivision(div).researchPoints;
