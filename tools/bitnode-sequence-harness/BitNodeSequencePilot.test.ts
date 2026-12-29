@@ -213,7 +213,7 @@ test("Native BitNode sequence pilot: exact earned SF inventory and continuous ga
     const currentSeed=()=>boot?.snapshot().state??seed;
     const modeled=process.env.HACK_UI_CASH_MODEL==="1";
     const modelResetFixture=process.env.HACK_UI_MODEL_RESET_FIXTURE==="1";
-    if(modelResetFixture&&(!modeled||Number(process.env.HACK_DURATION_SECONDS)>900))throw Error("model reset fixture restricted to bounded test");
+    if(modelResetFixture&&(!modeled||process.env.HACK_UI_MODEL_VALIDATION!=='1'||Number(process.env.HACK_DURATION_SECONDS)>900))throw Error("model reset fixture restricted to bounded test");
     const modelEvents:any[]=[];
     const modelModule=modeled?await import("./UiCashModel"):null;
     const uiModel=modelModule?.createUiCashModel(v=>{modelEvents.push(v);console.log("MODELED_UI_EVENT "+JSON.stringify(v));});
@@ -690,7 +690,7 @@ test("Native BitNode sequence pilot: exact earned SF inventory and continuous ga
             }
             if(process.env.BN_REQUIRE_AUTOPILOT==="1")expect(trace.some(t=>t.running?.some((w:any)=>w.name==="autopilot.js"))).toBe(true);
         }
-        if(modeled){
+        if(modeled&&process.env.HACK_UI_MODEL_VALIDATION==='1'){
             expect(modelEvents.filter(v=>v.kind==="casino"&&v.event==="finish"&&v.payout>0)).toHaveLength(modelResetFixture?2:1);
             expect(modelEvents.filter(v=>v.kind==="casino"&&v.event==="restart")).toHaveLength(modelResetFixture?2:1);
             const payouts=modelEvents.filter(v=>v.kind==="casino"&&v.event==="finish");
