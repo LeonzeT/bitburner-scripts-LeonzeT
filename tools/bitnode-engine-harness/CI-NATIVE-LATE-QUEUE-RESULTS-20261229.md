@@ -49,3 +49,31 @@ Workflow [e7143d7](https://github.com/LeonzeT/bitburner-scripts-LeonzeT/commit/e
 - Canonical full sample SHA-256 `f490a1d2249b287457fbe31a29b0ffcbdaeb8c568c187e02d8f49c3465984170`, full raw reset sequence SHA-256 `29ac54fb8b1af732687d98bcb17bbc325df8193925754fb69904c089e2ef207a` (Python JSON sorted keys, compact separators, UTF-8). The comparison workflow will require exact recorded sample arrays, full augmentation reset event arrays, final RNG and native transition fields, not just these digests.
 
 The candidate's actual native victory meets the completion gate; the baseline arm now uses the same immutable strategy, seed, native engine and runner safeguards except duplicate timer scan removal. The sequence benchmark remains separate and unchanged. No production deployment or user save used.
+
+## Matched full-node victory and performance: terminal exact pass
+
+Both native arms and the comparison job of [52426830242](https://github.com/LeonzeT/bitburner-scripts-LeonzeT/actions/runs/52426830242) passed. Control 162185099372, candidate 162176320459, and [comparison 162200979748](https://github.com/LeonzeT/bitburner-scripts-LeonzeT/actions/runs/52426830242/job/162200979748). The comparison code independently loaded both raw artifacts, verified native victory and zero errors, and compared the full raw JSON sample arrays, full augmentation-reset arrays, native transition records, and final seeded RNG exactly (not a tolerance or subset).
+
+| Measure | Duplicate scan retained (control) | Single scan (candidate) |
+|---|---:|---:|
+| Actual native victory, game seconds | 81,531.2 | 81,531.2 |
+| Native transition | BN2→BN1 | BN2→BN1 |
+| SF2 level | 0→1 | 0→1 |
+| Last native node reset epoch ms | 1,767,307,131,176 | 1,767,307,131,176 |
+| Full checkpoint rows | 453 | 453 |
+| Actual augmentation resets | 15 | 15 |
+| Final LCG state | 2,761,249,103 | 2,761,249,103 |
+| Runtime / console / native errors | 0 / 0 / 0 | 0 / 0 / 0 |
+| Measured processing seconds | 2,060.263864966 | 1,131.790641044 |
+| Measured processing minutes | 34m20.26s | 18m51.79s |
+| Actual game / processing ratio | 39.57x | 72.04x |
+
+Exact recorded state equality throughout all 453 samples, including terminal transition row; last regular checkpoint81,360s; valid final clock81,540s and all15 resets identical. **1.82035775x measured end-to-end simulation-processing speedup**, saving 928.473223922s (15m28.47s, 45.07% decrease). This is same actual game duration/strategy and one isolated runner flag change, not a gameplay efficiency improvement; includes completed native advance, observation, journal chunks and excludes checkout/setup/teardown. Sequential hosted jobs can experience host variance, so the precise ratio is a measured realization, not a guaranteed universal factor. Independent full-size uninstrumented fixture ~1.93x and profile dominated by firstTimerInRange; earlier 3.5h replay smaller 1.05–1.10x. The fixed Map realm is present in both matched arms, so the earlier Map-failed benchmark is not used as a control.
+
+The exact replay preflight at the completion commit passed Git diff against the prior replay workflow; the branch comparison against historical c600e59 returned zero changed files outside workflow/harness paths (32 commits before this report update). No gameplay scripts or default opt-in behavior were changed. Evidence supports this isolated single-scan runner on the specified seed0 native full-node route; other node/sequence behavior still needs actual validation. No production merge or user save.
+
+## Practical next experiment: sequence benchmark and contractor recovery, staged
+
+Keep the existing reordered sequence arm in progress unchanged to avoid contamination. After terminal result, preserve it and the exact legacy stop at native BN3 7,839s separately. Neither may be called a cumulative inventory win without the required actual SF milestones. New isolated sequence candidate branch should adopt only the validated runner single-scan patch/default-off flag, preserve existing mature pre-import RNG, Map bridge and actual continuous native transition guards. Pin exact existing sequence scripts/config and same milestone inventory. Freeze branch diff, compare actual no-gift BN3 native startup/checkpoint gates with duplicate scan retained vs candidate before any long sequence retry. Fixture victory remains explicitly noncompetitive.
+
+Contractor diagnostic: first reproduce exact native 32GB BN3 temp-scan admission signature under bounded fixture-only occupancy with actual daemon and actual contractor. Record native times, PID/parent/attempts, free RAM, exact error; do not make all errors recoverable. Observe >=3 periodic 27-second retry intervals. One deterministic occupancy-release lane proves actual retry and completed native scan/contract enumeration; unreleased lane reveals whether recurring failures persist when RAM cannot accommodate helper. Observation window is not proof of permanent failure. Test this narrow event classification/continued native runner behavior without changing production scripts, verify unrelated errors still terminate, inspect any strategy starvation. Then either (a) classify proven transient error with a bounded journal and actual recovery verification, or (b) report genuine early BN3 RAM/admission weakness; never simply waive it. Only then consider matched sequence restart, preferably one active progression job per independent free runner, exact common source inventory and censoring rules still enforced. No expensive job initiated by this report.
