@@ -3,7 +3,7 @@ import { readCorpRamGap } from "../corp/ram-policy.js";
 import { readLease, sensitiveScript } from '../Infil/ui-lease.js';
 import { position } from '../hacking/hwgw-plan.js';
 import {
-    fitsHome, factionRam, stockRam,
+    fitsHome, factionRam, stockRam, helperRam,
     formatMoney, formatRam, formatDuration, formatDateTime, formatNumber, formatNumberShort,
     hashCode, disableLogs, log, getFilePath, getConfiguration,
     getNsDataThroughFile_Custom, runCommand_Custom, waitForProcessToComplete_Custom,
@@ -67,6 +67,7 @@ const argsSchema = [
 
     ['x', false], // Focus on a strategy that produces the most hack EXP rather than money
     ['xp-only', false], // Same as above
+    ['contractor-admission-pilot', false], // opt-in strict live contractor resident+helper headroom
     ['infiltration-ui-lease', false], // Respect an active experimental infiltration UI reservation
     ['initial-study-time', 10], // Seconds. Set to 0 to not do any studying at startup. By default, if early in an augmentation, will start with a little study to boost hack XP
     ['initial-hack-xp-time', 10], // Seconds. Set to 0 to not do any hack-xp grinding at startup. By default, if early in an augmentation, will start with a little study to boost hack XP
@@ -446,7 +447,7 @@ export async function main(ns) {
                     !["BruteSSH.exe","FTPCrack.exe","relaySMTP.exe","HTTPWorm.exe","SQLInject.exe",
                       "ServerProfiler.exe","DeepscanV1.exe","DeepscanV2.exe","AutoLink.exe",
                       "Formulas.exe","DarkscapeNavigator.exe"].every(p => ns.fileExists(p, "home")) },
-            { interval: 27000, name: "/Tasks/contractor.js", minRamReq: 14.2 }, // Periodically look for coding contracts that need solving
+            { interval: 27000, name: "/Tasks/contractor.js", minRamReq: 14.2, args: options['contractor-admission-pilot'] ? ['--resource-admission'] : [] }, // Periodically look for coding contracts that need solving
             // Buy every hacknet upgrade with up to 4h payoff if it is less than 10% of our current money or 8h if it is less than 1% of our current money.
             { interval: 28000, name: "hacknet-upgrade-manager.js", shouldRun: shouldUpgradeHacknet, args: () => ["-c", "--max-payoff-time", "4h", "--max-spend", getPlayerMoney(ns) * 0.1] },
             { interval: 28500, name: "hacknet-upgrade-manager.js", shouldRun: shouldUpgradeHacknet, args: () => ["-c", "--max-payoff-time", "8h", "--max-spend", getPlayerMoney(ns) * 0.01] },
@@ -690,6 +691,15 @@ export async function main(ns) {
         // The bounded upgrader itself must be allowed to use transient scratch;
         // otherwise a protected small home could never increase its capacity.
         if(!tool.name.endsWith('Tasks/ram-manager.js'))scratch=Math.max(scratch,readHandoffScratch(ns));
+        if (options['contractor-admission-pilot'] && tool.name.endsWith('Tasks/contractor.js') && homeServer.totalRam(true) >= 32) {
+            // Home route only; low-home arbitrary execution keeps its existing separate-host fit.
+            const resident=ns.getScriptRam(tool.name,'home');
+            const helper=Math.max(helperRam(ns,'scan'),helperRam(ns,'codingcontract.getContractType'),helperRam(ns,'codingcontract.getData'));
+            const need=Math.max(tool.cost,resident+helper);
+            const free=ns.getServerMaxRam('home')-ns.getServerUsedRam('home');
+            if (!fitsHome(free,need,scratch)) { ns.print(`CONTRACTOR_ADMISSION defer home free=${free} need=${need} scratch=${scratch}`); return false; }
+            ns.print(`CONTRACTOR_ADMISSION admit home free=${free} need=${need} scratch=${scratch}`);
+        }
         if (scratch && !fitsHome(homeServer.ramAvailable(true), tool.cost, scratch)) return false;
         // If all criteria pass, launch the script on home, or wherever we have space for it.
         const args = funcResultOrValue(tool.args) || []; // Support either a static args array, or a function returning the args.
