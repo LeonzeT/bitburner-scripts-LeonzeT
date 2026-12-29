@@ -6,7 +6,7 @@ mode=contractor-diagnostic
 order=legacy
 seed=0
 lane="${1:?natural|release|hold}"
-[[ "$lane" == natural || "$lane" == release || "$lane" == hold ]]
+[[ "$lane" == bootstrap ]]
 export HACK_CONTRACTOR_DIAG_LANE="$lane"
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 root="$(cd "$here/../.." && pwd)"
@@ -32,7 +32,7 @@ if [[ "$order" == legacy ]]; then export HACK_NODE=3; else export HACK_NODE=2; f
 # Sleeves/grafting/Bladeburner locked by actual SF prefix; no artificial unlock.
 export BN_AUTOPILOT_CONFIG_JSON="$(python3 - "$order" <<'PY'
 import json,sys
-p={"bn-sequence-pilot":sys.argv[1],"next-bn":0,
+p={"bn-sequence-pilot":sys.argv[1],"bn3-bootstrap-pilot":True,"next-bn":0,
    "gang-handoff-pilot":True,"idle-crime-pilot":True,"headless-pilot":True,
    "benchmark-skip-go":True,"disable-casino":True,"disable-casino-crimes":True,
    "disable-auto-destroy-bn":False,"no-tail-windows":True,"corp-mode":"auto",
