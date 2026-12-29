@@ -97,27 +97,46 @@ function launch(name:string,args:(number|string|boolean)[]=[]){
 }
 function killAll(){for(const w of [...workerScripts.values()])killWorkerScript(w);}
 function currentConfig(){const raw=Player.getHomeComputer().textFiles.get(CONFIG)?.text;return raw?Object.fromEntries(JSON.parse(raw)):{};}
+// This is intentionally a startup boundary test. Polling 100ms steps can run unrelated
+// browser UI-based gameplay workers before the poll observes the threshold. Observe the
+// actual native RunningScript log synchronously and stop that same real worker, via the
+// native kill API, immediately after the production startup threshold line is written.
+// No log is fabricated; no gameplay-runtime error is filtered or waived.
+const observed:any[]=[];
+const originalNativeLog=RunningScript.prototype.log;
+function installBoundaryObserver(){
+    RunningScript.prototype.log=function(txt){
+        originalNativeLog.call(this,txt);
+        if(this.filename!=="autopilot.js"||!String(txt).includes("NF-inclusive install base threshold:"))return;
+        const auto=workerScripts.get(this.pid);
+        if(!auto||auto.scriptRef!==this)throw Error("Actual startup worker missing");
+        observed.push({lines:this.logs.map(String),args:[...this.args],node:Player.bitNodeN,config:currentConfig(),nativeHome:Player.getHomeComputer().maxRam,nodeReset:Player.lastNodeReset,augReset:Player.lastAugReset});
+        killWorkerScript(auto);
+    };
+}
 async function waitThreshold(expected:number,explicit:boolean,node:number,phase:string,expectedArgs?:any[]){
     const match=`NF-inclusive install base threshold: ${expected} (BN${node}, ${explicit?"explicit override":"automatic default"}).`;
-    let lines:string[]=[];
     for(let i=0;i<600;i++){
-        const auto=[...workerScripts.values()].find(w=>w.name==="autopilot.js");
-        lines=(auto?.scriptRef.logs??[]).map(String);
-        if(lines.some(s=>s.includes(match))){
+        if(observed.length){
+            expect(observed).toHaveLength(1);
+            const row=observed.shift();
+            expect(row.lines.some((s:string)=>s.includes(match))).toBe(true);
+            expect(row.node).toBe(node);
             expect(Player.bitNodeN).toBe(node);
-            if(expectedArgs)expect(auto!.scriptRef.args).toEqual(expectedArgs);
-            const conf=currentConfig();
+            if(expectedArgs)expect(row.args).toEqual(expectedArgs);
+            const conf=row.config;
             expect(conf).toEqual({...retained,...(explicit?{[KEY]:expected}:{})});
-            expect(lines.join("\n")).toContain("--install-at-aug-count = 9");
-            expect(lines.join("\n")).toContain("--reduced-aug-requirement-per-hour = 0.25");
-            console.log("AUG_DEFAULT_NATIVE_CASE "+JSON.stringify({phase,node,expected,explicit,match,config:conf,args:auto!.scriptRef.args,nativeHome:Player.getHomeComputer().maxRam,nodeReset:Player.lastNodeReset,augReset:Player.lastAugReset}));
+            expect(row.lines.join("\n")).toContain("--install-at-aug-count = 9");
+            expect(row.lines.join("\n")).toContain("--reduced-aug-requirement-per-hour = 0.25");
+            expect([...workerScripts.values()].some(w=>w.name==="autopilot.js")).toBe(false);
+            console.log("AUG_DEFAULT_NATIVE_CASE "+JSON.stringify({phase,node,expected,explicit,match,config:conf,args:row.args,nativeHome:row.nativeHome,nodeReset:row.nodeReset,augReset:row.augReset}));
             return;
         }
-        if(lines.some(s=>s.includes("NF-inclusive install base threshold:")))throw Error("Unexpected threshold: "+JSON.stringify(lines));
         await jest.advanceTimersByTimeAsync(100);
     }
-    throw Error("Autopilot did not reach actual startup threshold observation: "+JSON.stringify({expected,explicit,node,phase,lines,workers:[...workerScripts.values()].map(w=>w.name),errors:ErrorState.Errors.map(x=>({script:x.scriptName,message:x.message}))}));
+    throw Error("Autopilot did not reach actual startup threshold observation: "+JSON.stringify({expected,explicit,node,phase,workers:[...workerScripts.values()].map(w=>({name:w.name,log:w.scriptRef.logs})),errors:ErrorState.Errors.map(x=>({script:x.scriptName,message:x.message}))}));
 }
+
 const cases=[
     {name:"automatic BN2 → aug reset → BN1 → BN2",node:2,config:undefined,args:[],wanted:16,explicit:false,transitions:true},
     {name:"CLI explicit 12 → aug reset → BN1 → BN2",node:2,config:undefined,args:["--"+KEY,12],wanted:12,explicit:true,transitions:true},
@@ -142,6 +161,8 @@ test.each(cases)("actual autopilot configuration and native callback: $name",asy
         enterBitNode(true,Player.bitNodeN,c.node,getDefaultBitNodeOptions());
         Settings.AutosaveInterval=0;Settings.SuppressAutosaveDisabledWarnings=true;
         installRepo();
+        expect(observed).toHaveLength(0);
+        installBoundaryObserver();
         const initial=Array.isArray(c.config)?[...Object.entries(retained),...c.config]:{...retained,...c.config};
         Player.getHomeComputer().writeToTextFile(CONFIG,JSON.stringify(initial));
         const initialRam=Player.getHomeComputer().maxRam;
@@ -180,5 +201,5 @@ test.each(cases)("actual autopilot configuration and native callback: $name",asy
             }
         }
         expect(ErrorState.Errors.map(x=>({script:x.scriptName,message:x.message}))).toEqual([]);
-    }finally{killAll();jest.useRealTimers();}
+    }finally{RunningScript.prototype.log=originalNativeLog;killAll();jest.useRealTimers();}
 },180000);
