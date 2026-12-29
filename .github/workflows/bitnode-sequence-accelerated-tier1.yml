@@ -1,0 +1,93 @@
+name: Accelerated fair continuous five-credit sequence seed0 pair
+on:
+  push:
+    branches: [bitnode-sequence-accelerated-pilot]
+    paths: ['.github/workflows/bitnode-sequence-accelerated-tier1.yml']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: bitnode-sequence-accelerated-tier1
+  cancel-in-progress: false
+jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Immutable native runner and gameplay provenance
+        run: |
+          git diff --exit-code abb2a1c17e1c2c71772b68b4f7432dcc19d0b6e2 HEAD -- . ':!tools/bitnode-sequence-harness/run-sequence-accelerated-tier1.sh' ':!tools/bitnode-sequence-harness/summarize-sequence-accelerated-tier1.py' ':!tools/bitnode-sequence-harness/SEQUENCE-ACCEL-PLAN-20261229.md' ':!.github/workflows/bitnode-sequence-accelerated-tier1.yml'
+          test "$(git hash-object tools/bitnode-sequence-harness/patch-timer-single-scan.cjs)" = 0db5f6118553c5d42b7c1917024b2f57905971ae
+          bash -n tools/bitnode-sequence-harness/run-sequence-accelerated-tier1.sh
+          python3 -m py_compile tools/bitnode-sequence-harness/summarize-sequence-accelerated-tier1.py
+      - uses: actions/download-artifact@v4
+        with:
+          name: sequence-accel-transition-fixture
+          run-id: 52449288861
+          github-token: ${{ github.token }}
+          path: proof-fixture
+      - uses: actions/download-artifact@v4
+        with:
+          name: sequence-accel-startup
+          run-id: 52449288861
+          github-token: ${{ github.token }}
+          path: proof-startup
+      - uses: actions/download-artifact@v4
+        with:
+          name: sequence-accel-parity
+          run-id: 52449288861
+          github-token: ${{ github.token }}
+          path: proof-parity
+      - name: Verify exact staged prior native gates
+        run: |
+          grep -q 'NATIVE_SEQUENCE_FIXTURE_GATE legacy' proof-fixture/native-transition.log
+          grep -q 'NATIVE_SEQUENCE_FIXTURE_GATE reordered' proof-fixture/native-transition.log
+          grep -F 'SEQUENCE_ACCEL_GATE {"mode":"gate","pairs":2,"exact":true,"fixtureOrBoundedOnly":true}' proof-startup/gate.log
+          grep -F 'SEQUENCE_ACCEL_GATE {"mode":"parity","pairs":2,"exact":true,"fixtureOrBoundedOnly":true}' proof-parity/gate.log
+          echo "SEQUENCE_TIER1_PREFLIGHT immutable native runner and exact prior gates verified"
+  pair:
+    needs: preflight
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        order: [legacy, reordered]
+    name: sequence-seed-0-${{ matrix.order }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 320
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Actual continuous native route to five earned Source-File credits or censor
+        env:
+          ORDER: ${{ matrix.order }}
+        run: bash tools/bitnode-sequence-harness/run-sequence-accelerated-tier1.sh "$ORDER"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: sequence-seed-0-${{ matrix.order }}
+          path: sequence-results/
+          retention-days: 7
+  summary:
+    needs: [preflight,pair]
+    if: always() && needs.preflight.result == 'success' && !cancelled()
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: sequence-seed-0-*
+          path: sequence-arms
+      - run: python3 tools/bitnode-sequence-harness/summarize-sequence-accelerated-tier1.py sequence-arms sequence-summary
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: sequence-accelerated-tier1-summary
+          path: sequence-summary/
+          retention-days: 7
