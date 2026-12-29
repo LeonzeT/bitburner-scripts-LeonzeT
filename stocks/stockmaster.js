@@ -1,4 +1,4 @@
-import { corporateRequestPath, parseCashRequest, liquidationCommand, guardedBuyCommand, guardedAccessCommand, guardedAccessSaleCommand } from '../corp/liquidity.js';
+import { corporateRequestPath, parseCashRequest, liquidationCommand, guardedBuyCommand, guardedAccessCommand, guardedAccessSaleCommand, noLeaseCommand } from '../corp/liquidity.js';
 import {
     freeHomeRam, stockRam, helperRam,
     instanceCount, getConfiguration, getNsDataThroughFile, runCommand, getActiveSourceFiles, tryGetBitNodeMultipliers,
@@ -514,6 +514,7 @@ function effectiveStockReserve(ns) {
 }
 let transactStock = async (ns, sym, numShares, action) => {
     if (options?.['corp-liquidity-pilot'] && !mock && ['buyStock','buyShort'].includes(action)) {
+        if(!readCorporateRequest(ns)) return await getNsDataThroughFile(ns,noLeaseCommand(action),'/Temp/corp-no-lease-'+action+'.txt',[sym,numShares,JSON.stringify(resetInfo)]);
         const need=helperRam(ns,'getResetInfo','isRunning','getServerMoneyAvailable','stock.getPurchaseCost','stock.'+action);
         if(freeHomeRam(ns)+1e-9<need) return -1;
         return await getNsDataThroughFile(ns,guardedBuyCommand(action),'/Temp/corp-guard-'+action+'.txt',[sym,numShares]);
@@ -536,7 +537,7 @@ async function doBuy(ns, stk, sharesToBuy) {
         `ER:${formatBP(stk.expectedReturn()).padStart(8)}) Ticks to Profit: ${stk.timeToCoverTheSpread().toFixed(2)}`, noisy, 'info');
     let price = mock ? expectedPrice : Number(await transactStock(ns, stk.sym, sharesToBuy, long ? 'buyStock' : 'buyShort'));
     // The rest of this work is for troubleshooting / mock-mode purposes
-    if (price === -1) return 0; // Native protected floor / helper admission rejected this buy.
+    if (price === -1) { if(stk.owned())totalProfit+=commission; return 0; } // Native protected floor / helper admission rejected this buy.
     if (price == 0) {
         const playerMoney = (await getPlayerInfo(ns)).money;
         if (playerMoney < sharesToBuy * expectedPrice)
@@ -613,6 +614,7 @@ async function liquidate(ns, forAccess=false) {
     const dictPositions = mock ? null : await getStockInfoDict(ns, 'getPosition');
     const sell=async (sym,shares,action)=>{
         if(forAccess && options?.['corp-liquidity-pilot']){
+            if(!readCorporateRequest(ns))return await getNsDataThroughFile(ns,noLeaseCommand(action),'/Temp/corp-no-lease-'+action+'.txt',[sym,shares,JSON.stringify(resetInfo)]);
             const need=helperRam(ns,'getResetInfo','isRunning','stock.'+action);
             if(freeHomeRam(ns)+1e-9<need) return -1;
             return await getNsDataThroughFile(ns,guardedAccessSaleCommand(action),'/Temp/corp-access-'+action+'.txt',[sym,shares]);
@@ -684,6 +686,7 @@ async function checkAccess(ns, stockFn) {
  * Helper to try and buy a stock access. Yes, the code is the same as above, but I wanted to be explicit. */
 async function tryBuy(ns, stockFn, cost) {
     if (options?.['corp-liquidity-pilot'] && !mock) {
+        if(!readCorporateRequest(ns))return await getNsDataThroughFile(ns,noLeaseCommand(stockFn,true),'/Temp/corp-no-lease-'+stockFn+'.txt',[cost,JSON.stringify(resetInfo)]);
         const need=helperRam(ns,'getResetInfo','isRunning','getServerMoneyAvailable','stock.'+stockFn);
         if(freeHomeRam(ns)+1e-9<need) return false;
         return await getNsDataThroughFile(ns,guardedAccessCommand(stockFn),'/Temp/corp-guard-'+stockFn+'.txt',[cost]);
