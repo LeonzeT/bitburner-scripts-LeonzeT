@@ -119,7 +119,7 @@ def inspect(lane):
     print('FRONTLOAD_ARM '+json.dumps(out,separators=(',',':')))
     return out
 arms={lane:inspect(lane) for lane in ('control','frontload')}
-a,b=arms.values();diff={k for k in a['config'] if a['config'][k]!=b['config'][k]}
+a,b=arms.values();diff={k for k in set(a['config'])|set(b['config']) if a['config'].get(k)!=b['config'].get(k)}
 cfg_ok=bool(a['config'] and b['config'] and diff=={'frontload-home-pilot'})
 ok=cfg_ok and all(x['terminal']==('clean_startup' if mode=='gate' else 'verified_first_credit') for x in arms.values())
 pair={'mode':mode,'bothVerified':ok,'configDiff':sorted(diff),'controlTerminal':a['terminal'],'frontloadTerminal':b['terminal'],'controlLastValid':a['lastValidSeconds'],'frontloadLastValid':b['lastValidSeconds']}
