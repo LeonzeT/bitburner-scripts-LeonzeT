@@ -354,10 +354,12 @@ test("BitNode progression pilot: native autopilot, worker scheduling, and game e
     // settings and available policy reasons; logs can roll over, so this is
     // not a complete decision trace. No new game callbacks or RNG draws.
     const augTimingPath=process.env.HACK_AUG_TIMING_TRACE_JSONL;
-    const augTimingLast=new Map<number,string>(),augTimingSeen=new Map<number,Set<string>>();
+    // Native augmentation prestige resets PID counter; dedup must scope each
+    // actual callback lifetime to the native augmentation epoch, not PID alone.
+    const augTimingLast=new Map<string,string>(),augTimingSeen=new Map<string,Set<string>>();
     let lastPersistentLength=0;
     const timingJournal=(x:any)=>{
-        if(augTimingPath)appendFileSync(augTimingPath,JSON.stringify({seconds:(Date.now()-started)/1000,cycle:cycleCount,...x})+"\n");
+        if(augTimingPath)appendFileSync(augTimingPath,JSON.stringify({seconds:(Date.now()-started)/1000,cycle:cycleCount,augmentationEpoch:Player.lastAugReset,...x})+"\n");
     };
     const captureAugTiming=()=>{
         if(!augTimingPath||cycleCount%5!==0)return;
@@ -366,12 +368,13 @@ test("BitNode progression pilot: native autopilot, worker scheduling, and game e
         // bare args []; native map keyed by path*JSON(args), not a global worker scan.
         const procs=currentHome.runningScriptMap.get("autopilot.js*[]" as any);
         for(const [pid,script] of procs??[]){
+            const key=String(Player.lastAugReset)+":"+pid;
             const logs=script.logs??[];
             const last=String(logs.at(-1)??"");
-            if(augTimingLast.get(pid)===last)continue;
-            augTimingLast.set(pid,last);
-            let seen=augTimingSeen.get(pid);
-            if(!seen){seen=new Set<string>();augTimingSeen.set(pid,seen);}
+            if(augTimingLast.get(key)===last)continue;
+            augTimingLast.set(key,last);
+            let seen=augTimingSeen.get(key);
+            if(!seen){seen=new Set<string>();augTimingSeen.set(key,seen);}
             const combined=logs.map(String).join("\n");
             const parsedTotal=combined.match(/--install-at-aug-plus-nf-count\s*=\s*(\d+)/),parsedUnique=combined.match(/--install-at-aug-count\s*=\s*(\d+)/),parsedCountdown=combined.match(/--install-countdown\s*=\s*(\d+)/);
             if(parsedTotal&&parsedUnique&&!seen.has("parsed-config")){seen.add("parsed-config");timingJournal({kind:"parsed-config",pid,ageMs:Date.now()-Player.lastAugReset,parsedTotal:Number(parsedTotal[1]),parsedUnique:Number(parsedUnique[1]),parsedCountdown:parsedCountdown?Number(parsedCountdown[1]):null,message:combined.split("\n").filter(x=>/--install-at-aug|--install-countdown|--reduced-aug-requirement|--early-aug-budget/.test(x)).join("\n").slice(0,1800)});}
