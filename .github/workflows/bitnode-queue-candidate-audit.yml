@@ -1,0 +1,49 @@
+name: Read-only audit of native queue candidate victory artifact
+on:
+  push:
+    branches: [bitnode-runner-timer-queue-pilot]
+    paths: ['.github/workflows/bitnode-queue-candidate-audit.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: queue-completion-candidate
+          run-id: 52426830242
+          github-token: ${{ github.token }}
+          path: candidate
+      - run: |
+          python3 - <<'PY'
+          import json,hashlib,pathlib
+          p=pathlib.Path('candidate')
+          r=json.loads((p/'workload.json').read_text())
+          samples=[json.loads(line) for line in (p/'samples.jsonl').read_text().splitlines() if line.strip()]
+          log=(p/'runner.log').read_text()
+          def rows(tag):return [json.loads(x.split(tag+' ',1)[1]) for x in log.splitlines() if tag+' {' in x]
+          def sha(x):return hashlib.sha256(json.dumps(x,sort_keys=True,separators=(',',':'),ensure_ascii=False).encode()).hexdigest()
+          tr=rows('NATIVE_NODE_TRANSITION')
+          perf=rows('PERF_TIMING')
+          resets=rows('NATIVE_AUG_RESET')
+          assert tr==[r['nodeTransition']] and tr[0]['verified'] and tr[0]['from']==2 and tr[0]['to']==1 and tr[0]['sourceLevel']==1 and tr[0]['startingNodeSourceLevel']==0
+          assert tr[0]['actualNodeReset']>tr[0]['startingNodeReset']
+          assert samples==rows('HACK_SAMPLE')
+          assert resets==r['resetHistory']
+          assert not any(r[k] for k in ('errors','consoleErrors','nativeErrors')) and r['terminalNativeError'] is None
+          valid=[x for x in samples if x.get('nodeProgress') and x['seconds']<=172800]
+          assert all(x['seconds']==(i+1)*180 and x['cycles']==5*x['seconds'] for i,x in enumerate(valid))
+          def milestone(pred):return next((x['seconds'] for x in valid if pred(x.get('nodeProgress',{}))),None)
+          result={'transition':tr[0],'duration':r['duration'],'cycleCount':r['cycleCount'],'cleanupClock':r['cleanupClock'],'finalRng':r['seed'],'errorsCounts':{k:len(r[k]) for k in ('errors','consoleErrors','nativeErrors')},'checkpoints':len(samples),'validCheckpoints':len(valid),'lastValidCheckpoint':{k:valid[-1][k] for k in ('seconds','hack','cash','workers','homeRam','nodeProgress')},
+            'checkpointSha256':sha(samples),'resetSha256':sha(resets),'resetCount':len(resets),'resetSeconds':[x['gameResetAt'] for x in resets],
+            'perfChunks':len(perf),'perfGameSeconds':sum(x['gameSeconds'] for x in perf),'firstPerf':perf[0],'lastPerf':perf[-1],
+            'measuredHostSeconds':sum(x['advanceMs']+x['observeMs']+x['journalMs'] for x in perf)/1000,
+            'advanceHostSeconds':sum(x['advanceMs'] for x in perf)/1000,
+            'cpuSeconds':sum(x['cpuMs'] for x in perf)/1000,
+            'firstDaemonReady':milestone(lambda x:x.get('daemonHackReady')),'firstRedPill':milestone(lambda x:x.get('redPill')),
+            'manifest':(p/'manifest.txt').read_text()}
+          print('QUEUE_CANDIDATE_AUDIT '+json.dumps(result,separators=(',',':')))
+          PY
