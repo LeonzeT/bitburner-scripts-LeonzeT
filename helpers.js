@@ -864,19 +864,24 @@ export function getConfiguration(ns, argsSchema, explicitNumericOptions = undefi
         try {
             let parsedOverrides = JSON.parse(overrides, jsonReviver); // Expect a parsable dict or array of 2-element arrays like args schema
             if (Array.isArray(parsedOverrides)) parsedOverrides = Object.fromEntries(parsedOverrides);
-            log(ns, `INFO: Applying ${Object.keys(parsedOverrides).length} overriding default arguments from "${confName}"...`);
-            for (const key in parsedOverrides) {
+            const overrideKeys = Object.keys(parsedOverrides);
+            const supportedKeys = new Set(argsSchema.map(a => a[0]));
+            const unknownKeys = overrideKeys.filter(key => !supportedKeys.has(key));
+            if (unknownKeys.length)
+                throw new Error(`Unrecognized configuration ${unknownKeys.length === 1 ? "key" : "keys"}: ${unknownKeys.map(key => JSON.stringify(key)).join(", ")}. Supported options: ${JSON.stringify([...supportedKeys])}`);
+            log(ns, `INFO: Applying ${overrideKeys.length} overriding default arguments from "${confName}"...`);
+            for (const key of overrideKeys) {
                 if (explicitConfigKeys && Object.hasOwn(parsedOverrides, key)) explicitConfigKeys.add(key);
                 const override = parsedOverrides[key];
                 const matchIndex = overriddenSchema.findIndex(o => o[0] == key);
-                const match = matchIndex === -1 ? null : overriddenSchema[matchIndex];
+                const match = overriddenSchema[matchIndex];
+                if (!match)
+                    throw new Error(`Unrecognized configuration key: ${JSON.stringify(key)}`);
                 const strDefaultValue = match[1] === undefined ? "undefined" : JSON.stringify(match[1], jsonReplacer);
                 const strFinalValue = override === undefined ? "undefined" : JSON.stringify(override, jsonReplacer);
-                if (!match)
-                    throw new Error(`Unrecognized key "${key}" does not match any of this script's options: ` + JSON.stringify(argsSchema.map(a => a[0])));
-                else if (override === undefined)
+                if (override === undefined)
                     throw new Error(`The key "${key}" appeared in the config with no value. Some value must be provided. Try null?`);
-                else if (match && strDefaultValue != strFinalValue) {
+                else if (strDefaultValue != strFinalValue) {
                     log(ns, `INFO: Overriding "${key}" value: ${strDefaultValue}  ->  ${strFinalValue}`);
                     overriddenSchema[matchIndex] = { ...match }; // Clone the (previously shallow-copied) object at this position of the new argsSchema
                     overriddenSchema[matchIndex][1] = override; // Update the value of the clone.
