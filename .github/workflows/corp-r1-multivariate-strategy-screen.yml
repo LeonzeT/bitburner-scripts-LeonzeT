@@ -1,0 +1,123 @@
+name: Native R1 three-profile multivariate strategy screen
+on:
+  push:
+    branches: [bb-r1-budgeted-refill-matrix]
+    paths: [.github/workflows/corp-r1-multivariate-strategy-screen.yml]
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      max-parallel: 10
+      matrix:
+        strategy: [baseline, lean, infrastructure, balanced]
+        trial: [0-3-fresh, 0-5-fresh, 0-6-fresh]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Pinned source and native preflight
+        env:
+          CORP_STRATEGY: ${{ matrix.strategy }}
+          TRIAL: ${{ matrix.trial }}
+          HORIZON: 7200
+        run: |
+          set -euo pipefail
+          root="$PWD"
+          engine="$RUNNER_TEMP/corp-native-engine"
+          scripts="$RUNNER_TEMP/corp-native-scripts"
+          mkdir -p "$root/evidence"
+          base=7a2658cc99dd77aa514e761c3c1fc0306357ad73
+          candidate=a23b2b7a78289b688bcda4881a9b7b006571c6ed
+          ref="$candidate"
+          git worktree add --detach "$scripts" "$ref"
+          test "$(git -C "$scripts" rev-parse HEAD)" = "$ref"
+          test "$(git diff --name-only "$base" "$candidate" | sort | tr '\n' ' ')" = "corp/corp-round1.js corp/r1-strategy-screen.js "
+          test -f "$scripts/corp/r1-strategy-screen.js"
+          git clone --quiet --depth 1 --branch v3.0.2 https://github.com/bitburner-official/bitburner-src.git "$engine"
+          test "$(git -C "$engine" rev-parse HEAD)" = 5b36fe243bf74d3b667a9224f3a8579e61b24f28
+          test "$(git hash-object "$root/tools/corp-only-harness/NativeCorpRound1StrategyScreen.test.ts")" = 22f713a215fb271dab1d946187ae9d471b72a425
+          cp "$root/tools/corp-only-harness/NativeCorpRound1StrategyScreen.test.ts" "$engine/test/jest/NativeCorpRound1.test.ts"
+          liq=cb9c6cce989931309e2b62301eedb82e6b57d040
+          git show "$liq:tools/corp-liquidity-review/RunnerSeedBootstrap.cjs" > "$engine/test/jest/RunnerSeedBootstrap.cjs"
+          git show "$liq:tools/corp-liquidity-review/jest.runner-rng.config.cjs" > "$engine/jest.runner-rng.config.cjs"
+          cd "$engine"
+          npm ci --cache "$RUNNER_TEMP/corp-native-npm-cache" --ignore-scripts --no-audit --no-fund > "$root/evidence/npm.log" 2>&1
+          node - <<'JS'
+          const fs=require('node:fs');
+          const pkg='node_modules/@sinonjs/fake-timers/package.json';
+          if(JSON.parse(fs.readFileSync(pkg,'utf8')).version!=='10.3.0')throw Error('Unexpected fake-timers version');
+          const file='node_modules/@sinonjs/fake-timers/src/fake-timers-src.js';
+          const source=fs.readFileSync(file,'utf8');
+          const anchor='const originalSetTimeout = _global.setImmediate || _global.setTimeout;';
+          if(source.split(anchor).length!==2)throw Error('Unexpected timer-source anchor');
+          fs.writeFileSync(file,source.replace(anchor,'const originalSetTimeout = require("node:timers").setImmediate;'));
+          JS
+          export HACK_SCRIPTS="$scripts" CORP_HORIZON="$HORIZON" CORP_JOURNAL=1 CORP_REFILL_TRACE=1 CORP_INPUT_FLOW=1
+          export HACK_SEED=${TRIAL%%-*} CORP_CASE=${TRIAL#*-} CORP_RESULT_DIR="$root/evidence"
+          timeout --kill-after=10s 25m ./node_modules/.bin/jest --config "$engine/jest.runner-rng.config.cjs" --runInBand test/jest/NativeCorpRound1.test.ts 2>&1 | tee "$root/evidence/native.log"
+          test "$(grep -c 'CORP_R1_RESULT {' "$root/evidence/native.log")" = 1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: r1-strategy-screen-${{ matrix.strategy }}-${{ matrix.trial }}
+          path: evidence/
+  compare:
+    needs: native
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: r1-strategy-screen-*
+          path: evidence
+      - run: |
+          set -euo pipefail
+          python - <<'PY'
+          import json,pathlib
+          summary=[]
+          def boost(x):
+            a=[q for q in x.get('agri',[]) if q]
+            return {'seconds':x['seconds'],'phase':x['phase'],'funds':x['funds'],'offer':x['offer'],'warehouseSizes':[q['size'] for q in a],'peak':max((q['used']/q['size'] for q in a),default=0),'outputStock':sum(q['food']+q['plants'] for q in a),'prodHint':sum(q['foodProd']+q['plantsProd'] for q in a),'sales':sum(q['foodSell']+q['plantsSell'] for q in a),'revenue':x['revenue'],'expenses':x['expenses']}
+          def mats(city):return {x[0]:x[1] for x in city['materials']}
+          def delta(e,names,sign):
+            a={x['city']:mats(x) for x in e['before']['cities']};b={x['city']:mats(x) for x in e['after']['cities']}
+            return sum(max(0,(b[k][n]-a[k][n])*sign) for k in a.keys()&b.keys() for n in names)
+          for trial in ['0-3-fresh','0-5-fresh','0-6-fresh']:
+            case=trial.split('-',1)[1]
+            initial=None
+            for strategy in ['baseline','lean','infrastructure','balanced']:
+              d=json.load(open('evidence/r1-strategy-screen-'+strategy+'-'+trial+'/'+case+'.json'));r=d['result'];a=r['accepted']
+              if initial is None:initial=d['rows'][0]
+              assert initial==d['rows'][0] and r['strategy']==strategy
+              assert not r['errors'] and not r['consoleErrors']
+              w=next(w for w in r['workers'] if w['name']=='corp/corp-round1.js')
+              assert w['args']==['--no-tail','--round1-strategy',strategy]
+              receipts=[json.loads(e['line'].split('R1_JOINT_BOOST ',1)[1]) for e in d['logJournal'] if 'R1_JOINT_BOOST ' in e['line']]
+              if strategy=='baseline':assert not receipts
+              else:
+                assert receipts,'actual native joint allocation receipt absent'
+                assert all(x['strategy']==strategy and x['quoted']<=x['budget']+1 and x['actualQuoted']<=x['budget']+1 and x['actualUnits']>=0 for x in receipts)
+              prod=[delta(e,['Food','Plants'],1) for e in d['flowTrace'] if e['kind']=='PRODUCTION']
+              sold=[delta(e,['Food','Plants'],-1) for e in d['flowTrace'] if e['kind']=='SALE']
+              inputSold=sum(delta(e,['Water','Chemicals'],-1) for e in d['flowTrace'] if e['kind']=='SALE')
+              assert r['terminal'] in ('accepted-and-handoff','censored')
+              if a:assert a['observed']['funds']>=100e9-1 and r['handoffAt']>=a['observed']['seconds']
+              else:assert r['last']['seconds']==7200
+              summary.append({'trial':trial,'strategy':strategy,'workerArgs':w['args'],'terminal':r['terminal'],'acceptedAt':a['observed']['seconds'] if a else None,'acceptedFunds':a['observed']['funds'] if a else None,'handoffAt':r['handoffAt'],'best':r['best'],'minFunds':r['minFunds'],'minFundsAt':r['minFundsAt'],'t10':boost(d['rows'][1]),'last':boost(r['last']),'actualOutputCreated':sum(prod),'actualOutputSold':sum(sold),'zeroProductionPasses':sum(v<=1e-6 for v in prod),'actualInputSold':inputSold,'jointReceiptCount':len(receipts),'firstJointReceipt':receipts[0] if receipts else None,'lastJointReceipt':receipts[-1] if receipts else None})
+          print('R1_MULTIVARIATE_SCREEN '+json.dumps(summary))
+          pathlib.Path('r1-multivariate-summary.json').write_text(json.dumps(summary,indent=2))
+          assert len(summary)==12
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: r1-multivariate-summary
+          path: r1-multivariate-summary.json
