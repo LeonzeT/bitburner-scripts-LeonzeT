@@ -13,7 +13,7 @@ root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 out="$root/ci-benchmark-results"
 mkdir -p "$out" "$RUNNER_TEMP/bitnode-work"
 if [[ "${HACK_AUG_TIMING_EXPERIMENT:-0}" == 1 ]]; then
-  [[ "$mode" == completion-comparison && "$policy" == on ]]
+  [[ ( "$mode" == completion-comparison || "$mode" == completion-check ) && "$policy" == on ]]
   [[ "${HACK_INSTALL_TOTAL_THRESHOLD:-}" == 12 || "${HACK_INSTALL_TOTAL_THRESHOLD:-}" == 16 ]]
   export HACK_AUG_TIMING_TRACE_JSONL="$out/aug-timing-events.jsonl"
 fi
