@@ -40,3 +40,16 @@ Actual clock and credit journal evidence in NATIVE_SEQUENCE_TRANSITION, NATIVE_T
 - Canonical sample SHA256893e0cad09aaab322ba82229726b6a2bdc2b87fe86dd49a3bdd046c46dbabee0, transition SHA256582fd5fd917549d2d7a3c060a8bd249452a1d4c456788800e27d19320c9628e5, reset sequence SHA25663cc1decb0f2ef8677ac488cf887dae2218b77591d71d23ee12635035ede19ed.
 
 This supersedes only the old legacy error as evidence of improved bootstrap/runner viability, not a direct benchmark of eventual order superiority. Legacy now progresses to an actual SF acquisition and retains native same-node carryover, but the shared 120h horizon did not suffice. Preserve the reordered arm unchanged and await its terminal evidence before comparing.
+
+## Terminal pair result — both independently verified, neither goal completed
+
+[52453115931](https://github.com/LeonzeT/bitburner-scripts-LeonzeT/actions/runs/52453115931), summary162408701848 complete, setup verified both. Legacy outcome above confirmed. Reordered arm right-censored at 300-minute native test wall cap, no errors:
+
+| Route | Clean verified credits | First exact native credit | Terminal valid game observation | Measured completed processing | Outcome |
+|---|---:|---|---:|---:|---|
+| Legacy | 1 (SF3.1) |272,654.633s BN3→BN3|432,000s =120h|4,143.787s|game-horizon censor|
+| Reordered | 1 (SF2.1) |86,506.12s BN2→BN1|121,500s =33h45m|17,960.321s|wall-cap censor|
+
+Actual reordered SF2 level0→1, native reset epoch1767312106120 vs1767225600000, observed at86,506.2s, exact retained inventory SF1.2/2.1/4.3/5.1. Pre-transition hack16,600, RAM524,288GB, gang12, rooted daemon and actual Red Pill; persistent intelligence66, exp3630.67017. At last valid checkpoint121,500s: current BN1 age34,993.88s (9h43m13.88s), hack993, cash408,559,702,886,564.6, home1,048,576GB, 18 unique installed, no Red Pill/NMI, 17 actual augmentation reset records, intelligence73/exp4598.99405. Both arms errors0/console0/native0. Reordered completed675 timing chunks, game/host6.7649x, host17,960.320627538s=4h59m20.32s, excludes setup and partial final chunk. Cleanup raw31,312,964.216s invalid (real clock restoration), cycle-equivalent121,529.8s diagnostic-only, last valid121,500s. Never count invalid clock or unfinished partial chunk as actual progression.
+
+Final SEQUENCE_MATCH bothComplete=false, one credit both, last common valid game time121,500s. No order winner or speed claim toward the **same common five-credit inventory**. Earlier first-credit difference concerns different nodes and is not a fair endpoint. New evidence establishes BN3 bootstrap real viability and exposes late BN1 simulation CPU bottleneck; indexed queue development is a separate runner-only investigation. Preserve both raw artifacts for future immutable historical prefix comparison. A fresh indexed candidate may cover exact previous reordered high-worker prefix with same gameplay config, but wall-censored baseline cannot establish exact final RNG at a matched valid horizon. Do not treat future beyond-prefix progress as parity proof or launch another sequence before staged native runner verification and approved scope.
