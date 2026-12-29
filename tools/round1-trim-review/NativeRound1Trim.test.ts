@@ -227,7 +227,7 @@ test("actual Round1 native recovery from a full synthetic boost warehouse and ne
         expect((Date.now()-start)/1000).toBeGreaterThanOrEqual(firstRecoveryStopAt!+20);
         // Observe two further native SALE cycles after the first stop. Every
         // actual boost sale must have a live bounded formula and retain its floor.
-        for(const x of sales){const match=String(x.order).match(/INV-([^)]*)\\)/);expect(match).not.toBeNull();expect(x.after).toBeGreaterThanOrEqual(Number(match![1])-1e-6);}
+        for(const x of sales){const order=String(x.order);expect(order.startsWith("MAX*(INV-")).toBe(true);const floor=Number(order.split("INV-")[1].split(")")[0]);expect(x.after).toBeGreaterThanOrEqual(floor-1e-6);}
         expect(corp.fundingRound).toBe(0);expect(corp.funds).toBeLessThan(0);
         noErrors();expect(consoleErrors).toEqual([]);
     }finally{console.error=oldConsole;if(timer)clearInterval(timer);killAll();jest.useRealTimers()}
