@@ -15,3 +15,33 @@ Each newly executed arm journals actual native state/transition/error and carrie
 ## Result limitations
 
 Two seeds cannot establish universal policy superiority; exact runner fidelity previously validated seed0 full route and seeds0/42 early progression; seed126 policy arms are independent native runs and no guarantee of exact old nondeterministic trajectories. Early policy-off/on is the only intentional gameplay variable. Cash, NF levels or augmentation counts at different native victory times are not equal-horizon comparisons: inspect common sampled intervals and report native completion as primary. The benchmark cannot verify the user's current Steam save or live UI; it runs actual autopilot entry and pinned native engine in a disposable synthetic environment.
+
+## Terminal results — all four actual victories
+
+[Run 52435113414](https://github.com/LeonzeT/bitburner-scripts-LeonzeT/actions/runs/52435113414), [summary162238020490](https://github.com/LeonzeT/bitburner-scripts-LeonzeT/actions/runs/52435113414/job/162238020490) emitted allFourVerified=true, pairedVictories=2. All arms provenance verified, native BN2→BN1 with SF2 credit0→1, no native/console/runtime errors. Three fresh arms plus previously audited seed0 budget-on result; no missing or censored outcome.
+
+| Seed | Early budget | Native victory seconds | First actual augmentation reset seconds | Actual reset count | Ordinary unique augs at last reset | NFG at last reset | Sampled cumulative augmentation spending (T) / game seconds |
+|---|---|---:|---:|---:|---:|---:|---|
+| 0 | off | 83,780 | 11,802.803 | 14 | 98 | 46 | 8.999 / 83,700 |
+| 0 | on | 81,531.2 | 10,745.804 | 15 | 98 | 64 | 23.802 / 81,360 |
+| 126 | off | 84,979 | 10,587.203 | 14 | 98 | 48 | 38.510 / 84,960 |
+| 126 | on | 84,957 | 11,723.204 | 14 | 98 | 47 | 3.956 / 84,780 |
+
+Seed0 budget-on saved 2,248.8 native seconds =37m28.8s, 2.684% shorter vs off, first actual reset1,056.999s earlier. Seed126 budget-on saved only22 native seconds =0.0259%, while its first reset was **1,136.001s later**. Both observed victories are slightly faster with the pilot, but practically the second seed is a tie. Two seeds, no default promotion, no inference of one causal mechanism.
+
+Sample-observed milestones (180s resolution):
+
+| Seed | Budget | home64GB | 4S | Red Pill | NMI | liquid100B |
+|---|---|---:|---:|---:|---:|---:|
+| 0 | off | 8460 | 39240 | 68040 | 46440 | 71640 |
+| 0 | on | 4860 | 36000 | 65160 | 49500 | 56160 |
+| 126 | off | 8100 | 50040 | 69120 | 51120 | 74700 |
+| 126 | on | 5760 | 52920 | 66600 | 53820 | 70920 |
+
+First reset actual times are from the native augmentation event, not rounded milestone rows. Red Pill and 4S here are first **sampled** observations, not exact installation/purchase seconds. Last observed cumulative aug spending is not exact terminal or same-time spending; the row horizons differ and may straddle a reset. E.g. seed126 off row84,960 is post-final actual reset84,958.811, whereas on row84,780 precedes final reset84,938.946. Their final installed NFG levels are from full actual reset events (48 vs47), not sample NFG48 vs35. Seed0 on final NFG64 vs pre-final sample50, off46 vs34. Raw cash/spending compared across these different phase windows is misleading. The summary artifact preserves aligned common checkpoints, resets and per-arm milestones; even matched sampled time does not automatically equal matched progression phase. Do not equate all augmentation spending with NeuroFlux spending; no itemized purchase cost record establishes that. Distinct NFG counts/early reset times suggest hypotheses, not proof of cause.
+
+## Recommended next small isolated experiment (not launched)
+
+Hold the early budget ON on both sides as the exact existing native baseline; change **one existing config value** `install-at-aug-plus-nf-count` 12→16 (or matched default12 control) for two fresh candidate seeds0/126. This tests whether waiting for a larger NF-inclusive total before initiating ordinary resets is better than current policy, rather than forbidding NFG or changing ordinary augmentation selection/prices. No game/script modification required. Actual autopilot args default ordinary unique threshold8, total12; `Infil/install-eta-policy.js::installThresholds` reduces both thresholds over elapsed game hours (0.5/hour default), adds SF11 and floors at1. `autopilot.js` may still reset at unique threshold8 (adjusted), Red Pill, Daedalus donation/favor event, or separate quick-install condition (first20m, gang6/non-gang4), and its countdown extension formula also uses the inclusive threshold. Thus 12→16 affects the initial NF-inclusive reset threshold and the countdown response, not just NF cost or guaranteed reset interval; preserve other mechanics exactly.
+
+Preflight: freeze exact tested game/runner revision, assert treatment config diff is one field (baseline manifest lacks it, source default12 verified), verify native code-unit threshold/quick/Red Pill controls, and verify candidate config survives actual native reset callback. Reuse provenance-verified existing budget-on seed0/126 arm artifacts if frozen runtime/config/seed/horizon match exactly, identical 48h/caps and true victory gates. Use one separate runner sequentially. Primary falsifiable result: actual native BN2→BN1 victory seconds per same seed, not amount of cash or NFG at arbitrary stopping point. Secondary: exact native reset timestamps/count, ordinary/NFG additions per reset, matched sampled affordability/spending/readiness, preserve special milestone exceptions and classify censoring. If both matched victories don't materially improve or result mixed, retain baseline pending more evidence. Require user decision before launch. This tests timing first; a subsequent purchase-allocation experiment should separately change NF purchase selection or budget, not combine both changes.
