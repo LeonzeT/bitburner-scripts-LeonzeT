@@ -1,0 +1,38 @@
+name: R2 native early low-working-capital read-only diagnosis
+on:
+  push:
+    branches: [bb-corporation-native-matrix-pilot]
+    paths: [.github/workflows/corp-r2-early-capital-audit.yml]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api repos/${{ github.repository }}/actions/artifacts/18188371265/zip > /tmp/early.zip
+          echo '1ea0b6a983541fc1ac9e3dbe176a6b1443a5b625ced216b28185a8aad0d3ec9f  /tmp/early.zip' | sha256sum -c
+          python - <<'PY'
+          import json,zipfile
+          z=zipfile.ZipFile('/tmp/early.zip');d=json.loads(z.read('5-fresh.json'))
+          r=d['result'];rows=[q for q in d['rows'] if q['phase']=='4']
+          print('EARLY_FIRST_STAGE4',rows[0]['seconds'],rows[0]['funds'],rows[0]['upgrades'])
+          prior=None
+          for q in rows:
+            if q['seconds']>15000:break
+            key=q['upgrades'].get('Smart Factories',0),q['upgrades'].get('Smart Storage',0),len(q['divisions']),sum(p['finished'] for v in q['divisions'] for p in v['products'])
+            if key!=prior or q['seconds']<4000 and q['seconds']%900<180:
+              ag=next(v for v in q['divisions'] if v['name']=='Agriculture')
+              prod=sum(m['prod'] for c in ag['cities'] if c['warehouse'] for m in c['warehouse']['materials'] if m['name'] in ('Food','Plants'))
+              sold=sum(m['sale'] for c in ag['cities'] if c['warehouse'] for m in c['warehouse']['materials'] if m['name'] in ('Food','Plants'))
+              print('EARLY_ROW',json.dumps({'t':q['seconds'],'funds':q['funds'],'offer':q['offer']['funds'],'sf':key[0],'ss':key[1],'divisions':key[2],'finishedProducts':key[3],'rev':q['revenue'],'exp':q['expenses'],'agriProd':prod,'agriSold':sold,'peak':max(c['warehouse']['used']/c['warehouse']['size'] for c in ag['cities'] if c['warehouse']),'divisionsState':[{'name':v['name'],'cityCount':sum(c['warehouse'] is not None for c in v['cities']),'revenue':v['revenue'],'expenses':v['expenses'],'rp':v['rp']} for v in q['divisions']],'spend':q['spend']}))
+              prior=key
+          logs=[e for e in d['logJournal'] if e['at']<9000 and any(x in e['line'].lower() for x in ('generic upgrades','chem buildout','dynamic late waiting','smart factories','cashflow','sustainability hold'))]
+          for e in logs[:24]+logs[-8:]:print('EARLY_POLICY_LOG',json.dumps(e))
+          first=next((e for e in d['logJournal'] if 'Smart Factories ->' in e['line']),None);print('EARLY_FIRST_FACTORY_LOG',first)
+          PY
