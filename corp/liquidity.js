@@ -44,7 +44,7 @@ export function liquidationCommand() {
         const positions=[];
         for(const sym of ns.stock.getSymbols()){
             const [long,,short]=ns.stock.getPosition(sym);
-            for(const [side,shares] of [['Long',long],['Short',short]]) if(shares>0)
+            for(const [side,shares] of [['L',long],['S',short]]) if(shares>0)
                 positions.push({sym,side,shares,rank:order.indexOf(sym)});
         }
         positions.sort((a,b)=>(a.rank<0?1e9:a.rank)-(b.rank<0?1e9:b.rank)||a.sym.localeCompare(b.sym)||a.side.localeCompare(b.side));
@@ -52,7 +52,7 @@ export function liquidationCommand() {
         const p=choose(positions,r.floor-before,(p,n)=>ns.stock.getSaleGain(p.sym,n,p.side));
         if(!p) return {status:'insufficient',before,floor:r.floor};
         const expected=ns.stock.getSaleGain(p.sym,p.count,p.side);
-        const price=p.side==='Long'?ns.stock.sellStock(p.sym,p.count):ns.stock.sellShort(p.sym,p.count);
+        const price=p.side==='L'?ns.stock.sellStock(p.sym,p.count):ns.stock.sellShort(p.sym,p.count);
         const after=ns.getServerMoneyAvailable('home');
         return {status:price>0?'sold':'failed',sym:p.sym,side:p.side,shares:p.count,owned:p.shares,expected,before,after,floor:r.floor,price};
     })()`;
@@ -61,7 +61,7 @@ export function guardedBuyCommand(action) {
     if (!['buyStock','buyShort'].includes(action)) throw Error('Unsupported stock purchase');
     return `(()=>{ ${readNative};
         const r=request();
-        if(r && ns.getServerMoneyAvailable('home')-ns.stock.getPurchaseCost(ns.args[0],ns.args[1],'${action==='buyStock'?'Long':'Short'}')<r.floor) return -1;
+        if(r && ns.getServerMoneyAvailable('home')-ns.stock.getPurchaseCost(ns.args[0],ns.args[1],'${action==='buyStock'?'L':'S'}')<r.floor) return -1;
         return ns.stock.${action}(ns.args[0],ns.args[1]);
     })()`;
 }
@@ -81,5 +81,17 @@ export function guardedAccessSaleCommand(action) {
     return `(()=>{ ${readNative};
         if(request()) return -1;
         return ns.stock.${action}(ns.args[0],ns.args[1]);
+    })()`;
+}
+
+// Cheap path when the trader saw no lease. Recheck the file in the same native
+// call before spending: if a lease appeared since the snapshot, defer the
+// transaction. Invalid/expired epochs cannot permanently block early trading.
+export function noLeaseCommand(action, access=false) {
+    if(!['buyStock','buyShort','sellStock','sellShort','purchaseWseAccount','purchaseTixApi','purchase4SMarketData','purchase4SMarketDataTixApi'].includes(action))throw Error('Unsupported transaction');
+    const parse=parseCashRequest.toString();
+    return `(()=>{const parse=(${parse});
+        if(parse(ns.read('/Temp/corp-liquidity.txt'),JSON.parse(ns.args[${access?1:2}]),Date.now(),()=>true)) return ${access?'false':'-1'};
+        return ns.stock.${action}(${access?'':'ns.args[0],ns.args[1]'});
     })()`;
 }
