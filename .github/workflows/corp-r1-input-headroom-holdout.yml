@@ -1,0 +1,151 @@
+name: Native R1 independent input-headroom release holdout
+on:
+  push:
+    branches: [bb-r1-budgeted-refill-matrix]
+    paths: [.github/workflows/corp-r1-input-holdout-holdout.yml]
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      max-parallel: 6
+      matrix:
+        include:
+          - {arm: candidate, trial: 126-6-fresh, horizon: 43200}
+          - {arm: control, trial: 126-6-fresh, horizon: 43200}
+          - {arm: candidate, trial: 126-11-fresh, horizon: 43200}
+          - {arm: control, trial: 126-11-fresh, horizon: 43200}
+          - {arm: candidate, trial: 126-9-fresh, horizon: 7200}
+          - {arm: control, trial: 126-9-fresh, horizon: 7200}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Pinned source and native preflight
+        env:
+          ARM: ${{ matrix.arm }}
+          TRIAL: ${{ matrix.trial }}
+          HORIZON: ${{ matrix.horizon }}
+        run: |
+          set -euo pipefail
+          root="$PWD"
+          engine="$RUNNER_TEMP/corp-native-engine"
+          scripts="$RUNNER_TEMP/corp-native-scripts"
+          mkdir -p "$root/evidence"
+          base=c9780c0c1faff4e438a08d261095dc8f45cc9e85
+          candidate=7a2658cc99dd77aa514e761c3c1fc0306357ad73
+          ref="$base"; if [ "$ARM" = candidate ]; then ref="$candidate"; fi
+          git worktree add --detach "$scripts" "$ref"
+          test "$(git -C "$scripts" rev-parse HEAD)" = "$ref"
+          test "$(git diff --name-only "$base" "$candidate")" = corp/corp-round1.js
+          git clone --quiet --depth 1 --branch v3.0.2 https://github.com/bitburner-official/bitburner-src.git "$engine"
+          test "$(git -C "$engine" rev-parse HEAD)" = 5b36fe243bf74d3b667a9224f3a8579e61b24f28
+          test "$(git hash-object "$root/tools/corp-only-harness/NativeCorpRound1InputFlow.test.ts")" = d8c30813f2ffe64b51e380c31168d7012ed7467f
+          cp "$root/tools/corp-only-harness/NativeCorpRound1InputFlow.test.ts" "$engine/test/jest/NativeCorpRound1.test.ts"
+          liq=cb9c6cce989931309e2b62301eedb82e6b57d040
+          git show "$liq:tools/corp-liquidity-review/RunnerSeedBootstrap.cjs" > "$engine/test/jest/RunnerSeedBootstrap.cjs"
+          git show "$liq:tools/corp-liquidity-review/jest.runner-rng.config.cjs" > "$engine/jest.runner-rng.config.cjs"
+          cd "$engine"
+          npm ci --cache "$RUNNER_TEMP/corp-native-npm-cache" --ignore-scripts --no-audit --no-fund > "$root/evidence/npm.log" 2>&1
+          node - <<'JS'
+          const fs=require('node:fs');
+          const pkg='node_modules/@sinonjs/fake-timers/package.json';
+          if(JSON.parse(fs.readFileSync(pkg,'utf8')).version!=='10.3.0')throw Error('Unexpected fake-timers version');
+          const file='node_modules/@sinonjs/fake-timers/src/fake-timers-src.js';
+          const source=fs.readFileSync(file,'utf8');
+          const anchor='const originalSetTimeout = _global.setImmediate || _global.setTimeout;';
+          if(source.split(anchor).length!==2)throw Error('Unexpected timer-source anchor');
+          fs.writeFileSync(file,source.replace(anchor,'const originalSetTimeout = require("node:timers").setImmediate;'));
+          JS
+          export HACK_SCRIPTS="$scripts" CORP_HORIZON="$HORIZON" CORP_JOURNAL=1 CORP_REFILL_TRACE=1 CORP_INPUT_FLOW=1
+          export HACK_SEED=${TRIAL%%-*} CORP_CASE=${TRIAL#*-} CORP_RESULT_DIR="$root/evidence"
+          timeout --kill-after=10s 25m ./node_modules/.bin/jest --config "$engine/jest.runner-rng.config.cjs" --runInBand test/jest/NativeCorpRound1.test.ts 2>&1 | tee "$root/evidence/native.log"
+          test "$(grep -c 'CORP_R1_RESULT {' "$root/evidence/native.log")" = 1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: r1-input-holdout-${{ matrix.arm }}-${{ matrix.trial }}
+          path: evidence/
+  compare:
+    needs: native
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: r1-input-holdout-*
+          path: evidence
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import json,pathlib,zipfile
+          summary=[]
+          def boost(x):
+            a=[q for q in x.get('agri',[]) if q]
+            return {'seconds':x['seconds'],'phase':x['phase'],'funds':x['funds'],'offer':x['offer'],'peak':max((q['used']/q['size'] for q in a),default=0),'outputStock':sum(q['food']+q['plants'] for q in a),'prodHint':sum(q['foodProd']+q['plantsProd'] for q in a),'sales':sum(q['foodSell']+q['plantsSell'] for q in a)}
+          def materialMap(city):return {x[0]:x[1:] for x in city['materials']}
+          def flows(d):
+            out={'purchasePasses':0,'inputPurchasePassesWithActualInputGrowth':0,'productionPasses':0,'salePasses':0,'inputSoldUnits':0,'inputActualPurchasedUnits':0,'actualOutputCreatedUnits':0,'actualOutputSoldUnits':0,'zeroActualOutputPasses':0,'firstInputSale':None,'firstOutputCreatedAfterInputSale':None,'firstOutputSaleAfterInputSale':None,'last1800OutputSoldUnits':0,'maxPostPurchaseUsage':0,'nearFullPurchasePasses':0}
+            end=d['result']['last']['seconds']
+            for e in d.get('flowTrace',[]):
+              kind=e['kind'];before=e['before'];after=e['after'];t=after['seconds'];a={x['city']:x for x in before['cities']};b={x['city']:x for x in after['cities']}
+              if kind=='PURCHASE':
+                out['purchasePasses']+=1
+                purchased=sum(max(0,materialMap(b[k])[m][0]-materialMap(a[k])[m][0]) for k in a.keys()&b.keys() for m in ['Water','Chemicals'])
+                out['inputActualPurchasedUnits']+=purchased
+                if purchased>0:out['inputPurchasePassesWithActualInputGrowth']+=1
+                use=max((x['used']/x['size'] for x in b.values()),default=0);out['maxPostPurchaseUsage']=max(out['maxPostPurchaseUsage'],use)
+                if use>.985:out['nearFullPurchasePasses']+=1
+              elif kind=='PRODUCTION':
+                out['productionPasses']+=1
+                produced=sum(max(0,materialMap(b[k])[m][0]-materialMap(a[k])[m][0]) for k in a.keys()&b.keys() for m in ['Food','Plants'])
+                out['actualOutputCreatedUnits']+=produced
+                if produced<=1e-6:out['zeroActualOutputPasses']+=1
+                if produced>0 and out['firstInputSale'] and out['firstOutputCreatedAfterInputSale'] is None:out['firstOutputCreatedAfterInputSale']={'at':t,'units':produced}
+              elif kind=='SALE':
+                out['salePasses']+=1
+                removed=sum(max(0,materialMap(a[k])[m][0]-materialMap(b[k])[m][0]) for k in a.keys()&b.keys() for m in ['Water','Chemicals'])
+                sold=sum(max(0,materialMap(a[k])[m][0]-materialMap(b[k])[m][0]) for k in a.keys()&b.keys() for m in ['Food','Plants'])
+                out['inputSoldUnits']+=removed;out['actualOutputSoldUnits']+=sold
+                if t>=end-1800:out['last1800OutputSoldUnits']+=sold
+                if removed>0 and out['firstInputSale'] is None:out['firstInputSale']={'at':t,'units':removed,'beforeUsage':[q['used']/q['size'] for q in a.values()],'afterUsage':[q['used']/q['size'] for q in b.values()]}
+                if sold>0 and out['firstInputSale'] and out['firstOutputSaleAfterInputSale'] is None:out['firstOutputSaleAfterInputSale']={'at':t,'units':sold}
+            return out
+          def stats(d):
+            r=d['result'];a=r['accepted'];passes=[x for x in d['refillTrace'] if x['kind']=='actual_boost_purchase_pass']
+            neg=[x for x in passes if x['before']['valuationBackedDebtCapacity']==0 and x['before']['funds']<=0]
+            return {'terminal':r['terminal'],'acceptedAt':a['observed']['seconds'] if a else None,'acceptedFunds':a['observed']['funds'] if a else None,'handoffAt':r['handoffAt'],'best':r['best'],'minimumObservedFunds':r.get('minFunds'),'last':boost(r['last']),'negativeBackedBoostPasses':len(neg),'actualNativeFlow':flows(d) if 'flowTrace' in d else None,'errors':r['errors'],'consoleErrors':r['consoleErrors']}
+          for trial in ['126-6-fresh','126-11-fresh','126-9-fresh']:
+            case=trial.split('-',1)[1]
+            fixture=False
+            c=json.load(open('evidence/r1-input-holdout-control-'+trial+'/'+case+'.json'))
+            t=json.load(open('evidence/r1-input-holdout-candidate-'+trial+'/'+case+'.json'))
+            cr,tr=c['result'],t['result'];a,b=stats(c),stats(t)
+            assert c['rows'][0]==t['rows'][0] and not any(z['errors'] or z['consoleErrors'] for z in [a,b])
+            same=c['rows']==t['rows'] and cr['last']==tr['last'] and cr['accepted']==tr['accepted'] and cr['workers']==tr['workers']
+            if trial=='126-9-fresh':assert same and c['flowTrace']==t['flowTrace'],'medium profile changed'
+            if fixture:
+              f=b['actualNativeFlow'];assert f['firstInputSale'] and f['firstOutputCreatedAfterInputSale'] and f['firstOutputSaleAfterInputSale'],'native fixture actual recovery absent'
+            first=next((x['seconds'] for x,y in zip(c['rows'],t['rows']) if x!=y),None)
+            summary.append({'trial':trial,'fixture':fixture,'allNativeStateExact':same,'firstRawDifferentAt':first,'currentSafety':a,'inputHeadroom':b})
+          print('R1_INPUT_HEADROOM_HOLDOUT '+json.dumps(summary))
+          pathlib.Path('r1-input-holdout-summary.json').write_text(json.dumps(summary,indent=2))
+          assert len(summary)==3
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: r1-input-holdout-summary
+          path: r1-input-holdout-summary.json
