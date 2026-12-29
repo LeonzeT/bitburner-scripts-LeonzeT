@@ -37,8 +37,10 @@ def historical():
     for m in (hm,sm):
         assert m['timer_indexed_queue']==m['timer_single_scan']==m['seed_preimport']==m['host_yield_immediate']==m['worker_map_realm']==m['ui_cash_model']=='1'
         assert m['exit_code']=='0'
-    hist_samples=find(bp,'samples.jsonl');assert hashlib.sha256(hist_samples.read_bytes()).hexdigest()==BASE_RAW
+    hist_samples=find(bp,'samples.jsonl')
     actual=[x for x in rows(hist_samples) if valid(x)]
+    # Historical audit rawSha was canonical valid-row JSON, not the whole raw file.
+    assert hashlib.sha256(json.dumps(actual,sort_keys=True,separators=(',',':'),ensure_ascii=False).encode()).hexdigest()==BASE_RAW
     assert len(actual)==800 and actual==[x for x in extract_logs(find(bp,'runner.log'),'HACK_SAMPLE') if valid(x)]
     assert [x['seconds'] for x in actual]==list(range(180,144001,180))
     pre=[x for x in actual if x['seconds']<=PRE_R3]
@@ -57,7 +59,7 @@ def historical():
     assert summary['pair']['bothVerified'] and summary['arms']['frontload']['terminal']=='verified_first_credit' and summary['arms']['frontload']['firstCredit']['seconds']==BASE_SECONDS
     sg=read(find('startup-summary','frontload-summary.json'))
     assert sg['pair']['bothVerified'] and sg['arms']['frontload']['terminal']=='clean_startup' and sg['arms']['frontload']['nativeRows']==45
-    print('R3_HISTORICAL_PROVENANCE '+json.dumps({'baselineRevision':BASE_REV,'actualNativeSeconds':BASE_SECONDS,'rawSha256':BASE_RAW,'validRows':len(actual),'exactPreR3Rows':len(pre),'preR3Last':PRE_R3,'firstHistoricalR3Sample':106200,'startupPrefixRng':start['seed']},separators=(',',':')))
+    print('R3_HISTORICAL_PROVENANCE '+json.dumps({'baselineRevision':BASE_REV,'actualNativeSeconds':BASE_SECONDS,'canonicalValidRowsSha256':BASE_RAW,'rawFileSha256':hashlib.sha256(hist_samples.read_bytes()).hexdigest(),'validRows':len(actual),'exactPreR3Rows':len(pre),'preR3Last':PRE_R3,'firstHistoricalR3Sample':106200,'startupPrefixRng':start['seed']},separators=(',',':')))
     return bp,sp,hm,cfg,actual,old,start
 def main():
     mode=sys.argv[1]
