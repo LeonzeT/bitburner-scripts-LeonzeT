@@ -56,13 +56,17 @@ for seed in (0,42):
             "no-tail-windows":True,"corp-mode":"auto","corp-growth-pilot":False,"corp-q-focused":False,"corp-low-valuation-pilot":False,
             "disable-bladeburner":False,"infiltration-mode":"off","early-aug-budget-pilot":False}
         valid_setup=(manifest.get("mode")=="tier1" and manifest.get("seed")==str(seed) and manifest.get("order")==order
-                     and manifest.get("seed_preimport")==manifest.get("host_yield_immediate")=="1"
+                     and manifest.get("seed_preimport")==manifest.get("host_yield_immediate")==manifest.get("worker_map_realm")==manifest.get("stop_on_native_error")=="1"
                      and manifest.get("duration_seconds")=="432000" and manifest.get("sample_seconds")=="180"
                      and manifest.get("jest_wall_timeout_ms")=="9000000" and manifest.get("shell_wall_limit")=="155m"
                      and config==expected_cfg)
         result=load(d/"workload.json")
         raw=rows(d/"samples.jsonl")
-        native=[s for s in raw if s.get("sequence") and not s.get("postTransition")]
+        def valid_clock(s):
+            t=s.get("seconds");c=s.get("cycles")
+            return isinstance(t,(int,float)) and isinstance(c,(int,float)) and 0<=t<=432000 and abs(t-c/5)<1e-6
+        invalid_clock=[s for s in raw if not valid_clock(s)]
+        native=[s for s in raw if valid_clock(s) and s.get("sequence") and not s.get("postTransition") and not s.get("postError")]
         last=native[-1] if native else {}
         events=rows(d/"transitions.jsonl")
         log=(d/"runner.log").read_text(errors="replace") if (d/"runner.log").exists() else ""
@@ -91,14 +95,14 @@ for seed in (0,42):
         rc=manifest.get("exit_code")
         errors=sum("NATIVE_ERROR " in l for l in log.splitlines())
         mismatch=bool(result and result.get("sequenceTransitions")!=events)
-        clean=bool(rc=="0" and result and result.get("preimportRng") is True and not result.get("sequenceFailure") and all(v==0 for v in e.values()) and not errors and not mismatch)
+        clean=bool(rc=="0" and result and result.get("preimportRng") is True and result.get("workerMapRealm") is True and not result.get("sequenceFailure") and not result.get("terminalNativeError") and all(v==0 for v in e.values()) and not errors and not mismatch and not invalid_clock)
         timeout=("Exceeded timeout of 9000000 ms" in log or rc in ("124","137"))
         if not valid_setup:terminal="setup_unverified"
         elif len(verified)!=len(events) or result.get("sequenceFailure") or mismatch:terminal="invalid_transition_or_evidence"
         elif goal_event and clean and result.get("verifiedCommonGoal") is True and norm((result.get("terminalPersistent") or {}).get("sourceFiles"))==GOAL and result.get("gameTimeAtCommonGoal")==goal_event["seconds"]:
             terminal="verified_common_inventory"
         elif goal_event:terminal="common_inventory_event_in_incomplete_or_error_run"
-        elif errors or any(v for v in e.values() if v is not None):terminal="runtime_error"
+        elif errors or result.get("terminalNativeError") or any(v for v in e.values() if v is not None):terminal="runtime_error"
         elif timeout:terminal="right_censored_wall_cap"
         elif clean and last.get("seconds",0)>=432000:terminal="right_censored_game_horizon"
         else:terminal="incomplete_unknown_or_runner_failure"
@@ -120,7 +124,10 @@ for seed in (0,42):
              "lastVerifiedClock":censored,"last":compact(last),"verifiedCredits":len(verified),
              "transitions":verified,"observedTransitions":len(events),"corpObservedByStep":corp,
              "timing":{"chunks":len(timing),"gameSeconds":timed,"hostMs":wall,"gamePerWallSecond":timed/(wall/1000) if wall else None},
-             "errorCounts":e,"nativeErrorMarkers":errors,"resultPresent":bool(result),"exitCode":rc,
+             "errorCounts":e,"nativeErrorMarkers":errors,"terminalNativeError":result.get("terminalNativeError") or next(iter(rows(d/"terminal-errors.jsonl")),None),
+             "cleanupClock":result.get("cleanupClock"),"invalidJournalClockRows":len(invalid_clock),
+             "cycleEquivalentSeconds":result["cycleCount"]/5 if isinstance(result.get("cycleCount"),(int,float)) else None,
+             "timeoutAlsoObserved":timeout,"resultPresent":bool(result),"exitCode":rc,
              "goalPersistent":result.get("terminalPersistent")}
         arms[name]=arm;samples_by[name]={s["seconds"]:compact(s) for s in native}
         emit("SEQUENCE_ARM",arm)
