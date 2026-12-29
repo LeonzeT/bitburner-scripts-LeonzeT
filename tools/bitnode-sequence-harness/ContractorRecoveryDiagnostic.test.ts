@@ -181,7 +181,7 @@ function runNative(name:string,args:(number|string|boolean)[]=[]){
 }
 test("Bounded native BN3 contractor recovery diagnostic (not progression evidence)",async()=>{
     const diagnosticLane=process.env.HACK_CONTRACTOR_DIAG_LANE;
-    expect(["natural","release","hold"]).toContain(diagnosticLane);
+    expect(["natural","release","hold","bootstrap"]).toContain(diagnosticLane);
     expect(process.env.HACK_NODE).toBe("3");
     // This real progression lane must never enable unrelated gifted fixtures,
     // serialized player restores, or diagnostic changes to native game APIs.
@@ -365,7 +365,7 @@ test("Bounded native BN3 contractor recovery diagnostic (not progression evidenc
     (workerScripts as any).set=function(pid:number,w:any){
         const result=origSet.call(this,pid,w);
         if(w.name==="Tasks/contractor.js"){contractors.set(pid,{started:Date.now(),logs:new Set()});diag("contractor-start",{pid});}
-        if(w.name==="Temp/scanAllServers.txt.js")diag("scan-helper-start",{pid,args:w.scriptRef.args});
+        if(w.name==="Temp/scanAllServers.txt.js")diag("scan-helper-start",{pid,args:w.scriptRef.args,ram:w.scriptRef.ramUsage});
         return result;
     };
     (workerScripts as any).delete=function(pid:number){
@@ -376,7 +376,7 @@ test("Bounded native BN3 contractor recovery diagnostic (not progression evidenc
     };
     const exactAdmission=(e:any)=>e.scriptName==="Tasks/contractor.js"&&String(e.message).includes("The temp script was not run (likely due to insufficient RAM).")&&String(e.message).includes("/Temp/scanAllServers.txt.js")&&String(e.message).includes("scanAllServers(ns)")&&String(e.message).includes("Args:    []")&&String(e.message).includes("Unexpected type of error thrown.");
     const beginOccupancy=()=>{
-        if(diagnosticLane==="natural")return;
+        if(diagnosticLane==="natural"||diagnosticLane==="bootstrap")return;
         const name="contractor-diagnostic-blocker.js" as ScriptFilePath;
         home.writeToScriptFile(name,'export async function main(ns){await ns.sleep(300000);}');
         const f=home.scripts.get(name)!;const ram=f.getRamUsage(home.scripts)!;
@@ -400,7 +400,7 @@ test("Bounded native BN3 contractor recovery diagnostic (not progression evidenc
         observeContractors();
         if(nodeTransition||sequenceFailure||terminalNativeError||!ErrorState.Errors.length)return false;
         for(const e of ErrorState.Errors){if(exactAdmission(e)&&!diagnosed.has(e)){diagnosed.add(e);diag("exact-ram-admission",{message:String(e.message),contractorPids:[...contractors.keys()].slice(-3)});if(firstFailureAt===null){firstFailureAt=(Date.now()-started)/1000;beginOccupancy();}}}
-        const unexpected=ErrorState.Errors.filter(e=>!exactAdmission(e));
+        const unexpected=ErrorState.Errors.filter(e=>diagnosticLane==="bootstrap"||!exactAdmission(e));
         if(!unexpected.length)return false;
         const seconds=(Date.now()-started)/1000,cycleEquivalentSeconds=cycleCount/5;
         const clockValid=Number.isFinite(seconds)&&seconds>=0&&seconds<=duration&&Math.abs(seconds-cycleEquivalentSeconds)<=0.201;
@@ -709,17 +709,29 @@ test("Bounded native BN3 contractor recovery diagnostic (not progression evidenc
                 expect(consoleErrors).toEqual([]);
                 startupDiagnostic("contract:allSolved",{mode,count:contractFixtures.length,reward:Player.money-startingCash,allFirstTry:true});
             }else expect(trace.some(t=>t.workers>0)).toBe(true);
-            expect(ErrorState.Errors.filter(x=>!exactAdmission(x)).map(x=>({script:x.scriptName,message:x.message.slice(0,300)}))).toEqual([]);
+            expect(ErrorState.Errors.filter(x=>diagnosticLane==="bootstrap"||!exactAdmission(x)).map(x=>({script:x.scriptName,message:x.message.slice(0,300)}))).toEqual([]);
             if(process.env.HACK_IMPORT_PROBE&&["native-noimport-probe.js","native-import-probe.js"].includes(mode)){
                 expect(home.textFiles.get("Temp/ci-entry.txt" as TextFilePath)?.text).toBe("slept");
             }
             if(process.env.HACK_REQUIRE_HACKING_INCOME==="1")expect(Player.moneySourceA.hacking).toBeGreaterThan(0);
             if(process.env.HACK_REQUIRE_GANG==="1")expect(trace.some(t=>(t.gang?.members??0)>0)).toBe(true);
             expect(sequenceFailure).toBeNull();expect(terminalNativeError).toBeNull();
-            expect(firstFailureAt).not.toBeNull();
-            expect((Date.now()-started)/1000-firstFailureAt!).toBeGreaterThanOrEqual(81);
-            if(diagnosticLane!=="natural")expect(blockers.length).toBeGreaterThan(0);
-            if(diagnosticLane==="release")expect(released).toBe(true);
+            if(diagnosticLane==="bootstrap"){
+                expect(firstFailureAt).toBeNull();
+                expect(consoleErrors).toEqual([]);
+                const logs=diagEvents.filter(x=>x.kind==="contractor-log");
+                expect(logs.some(x=>/Got \d+ servers\. Searching for contracts/.test(x.line))).toBe(true);
+                expect(logs.some(x=>/Found no contracts to solve|Found \d+ contracts to solve/.test(x.line))).toBe(true);
+                const earned=Player.moneySourceB;
+                const income=["hacking","codingcontract","crime","work","corporation","hacknet"].some(k=>Number((earned as any)[k])>0);
+                expect(income).toBe(true);
+                expect(trace.some(t=>t.seconds<=duration&&(t.cash>1262||t.homeRam>32||(t.nodeIncome?.codingcontract??0)>0))).toBe(true);
+            }else{
+                expect(firstFailureAt).not.toBeNull();
+                expect((Date.now()-started)/1000-firstFailureAt!).toBeGreaterThanOrEqual(81);
+                if(diagnosticLane!=="natural")expect(blockers.length).toBeGreaterThan(0);
+                if(diagnosticLane==="release")expect(released).toBe(true);
+            }
             expect(sequenceTransitions.every(e=>e.verified)).toBe(true);
             expect(trace.some(s=>s.sequence?.selection?.name===sequenceName)).toBe(true);
             if(nodeTransition){
@@ -743,7 +755,8 @@ test("Bounded native BN3 contractor recovery diagnostic (not progression evidenc
         if(cleanupClock.valid)observe();
         else console.log("NATIVE_CLEANUP_CLOCK_REJECTED "+JSON.stringify(cleanupClock));
         startupDiagnostic("cleanup:observed",{seconds:trace.at(-1).seconds,cleanupClock});
-        const result={diagnosticLane,firstFailureAt,diagEvents,mode,node,sequenceName,sequenceExpected,sequenceTransitions,sequenceFailure,terminalPersistent,terminalNativeError,cleanupClock,workerMapRealm:process.env.HACK_WORKER_MAP_REALM==="1",
+        const generatedHelperRam=Object.fromEntries(["Temp/scanAllServers.txt.js","Temp/contract-types-safe.txt.js","Temp/contract-data-safe.txt.js"].map(n=>[n,home.scripts.get(n as ScriptFilePath)?.getRamUsage(home.scripts)??null]));
+        const result={diagnosticLane,firstFailureAt,diagEvents,generatedHelperRam,mode,node,sequenceName,sequenceExpected,sequenceTransitions,sequenceFailure,terminalPersistent,terminalNativeError,cleanupClock,workerMapRealm:process.env.HACK_WORKER_MAP_REALM==="1",
             commonGoal:sequenceApi.TIER1_COMMON,verifiedCommonGoal:!!nodeTransition?.verified&&!sequenceFailure,
             finalSourceFiles:Object.fromEntries(Player.sourceFiles),gameTimeAtCommonGoal:nodeTransition?.seconds??null,
             moduleAdapter:esmDir?"file-esm":"data-url",workerClock:"virtual Date/new Date/performance.now/seeded Math.random",initialSeed:(12345678+Number(process.env.HACK_SEED||0))>>>0,seed:currentSeed(),preimportRng:!!boot,sourceSha:sha,nativeHome,startingHome,startingCash,startingHack,startingProfile,fixture,milestones,firstPurchaseAt,firstPurchaseNames,firstResetAt,firstResetSnapshot,resetHistory,targetResets,ramCatalog,launch,duration,cycleCount,trace,workers:workerLog,errors,consoleErrors,nativeErrors:ErrorState.Errors.map(x=>({script:x.scriptName,message:x.message.slice(0,500)})),nodeTransition,ending:{cash:Player.money,hack:Player.skills.hacking,corporation:!!Player.corporation}};
