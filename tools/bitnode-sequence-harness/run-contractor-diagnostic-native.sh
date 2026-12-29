@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# Disposable pinned native engine only. No user save or production changes.
+set -euo pipefail
+umask 077
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+root="$(cd "$here/../.." && pwd)"
+file=ContractorRecoveryDiagnostic.test.ts
+work="$(mktemp -d "${RUNNER_TEMP:-/tmp}/sequence-native.XXXXXXXX")"
+engine="$work/engine"
+git clone --quiet --depth 1 --branch v3.0.2 https://github.com/bitburner-official/bitburner-src.git "$engine"
+test "$(git -C "$engine" rev-parse HEAD)" = 5b36fe243bf74d3b667a9224f3a8579e61b24f28
+cd "$engine"
+npm ci --cache "${RUNNER_TEMP:-/tmp}/sequence-npm-cache" --ignore-scripts --no-audit --no-fund > "$work/npm.log" 2>&1
+test "${HACK_SEED_PREIMPORT:-0}" = 1
+test "${HACK_HOST_YIELD_IMMEDIATE:-0}" = 1
+test "${HACK_WORKER_MAP_REALM:-0}" = 1
+node - <<'JS'
+const fs=require('node:fs');
+const pkg='node_modules/@sinonjs/fake-timers/package.json';
+if(JSON.parse(fs.readFileSync(pkg,'utf8')).version!=='10.3.0')throw Error('Unexpected fake-timers version');
+const file='node_modules/@sinonjs/fake-timers/src/fake-timers-src.js';
+const source=fs.readFileSync(file,'utf8');
+const anchor='const originalSetTimeout = _global.setImmediate || _global.setTimeout;';
+if(source.split(anchor).length!==2)throw Error('Unexpected timer-source anchor');
+fs.writeFileSync(file,source.replace(anchor,'const originalSetTimeout = require("node:timers").setImmediate;'));
+console.log('HOST_YIELD_PATCH applied to disposable Sinon 10.3.0; virtual game timer logic unchanged');
+JS
+cp "$here/$file" "$here/RunnerSeedBootstrap.cjs" test/jest/
+cp "$root/bitnode-sequence-pilot.js" test/jest/SequencePlanUnderTest.js
+cp "$here/sequence-observer.js" test/jest/SequenceObserverUnderTest.js
+cp "$here/jest.runner-rng.config.cjs" .
+# Native progression path uses the same validated file-ESM + seed bootstrap.
+./node_modules/.bin/jest --config "$engine/jest.runner-rng.config.cjs" --runInBand "test/jest/$file"
