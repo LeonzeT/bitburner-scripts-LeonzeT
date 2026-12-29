@@ -35,3 +35,20 @@ Run52635456968 summary162886400027 PASS all12 fresh native arms; actual earlier 
 | 123-10-fresh | balanced | censored→128840 | —→2.509 | 11.74→15.41 |
 
 Balanced all four actual handoffs, production three (BN10 censored129600). Production faster BN3 seed7 and higher actual credit, balanced faster BN5/BN9, only actual BN10 acceptance. Lower actual R2 credit in high BN3 candidates could affect subsequent stages, no chained speed claim. Predeclared batch B52636360646 active with BN3/5 seed123, BN9 seed7, BN10 seed126. Chained R3 defect and candidate independent readiness fix not included in these stage2 cases. No rollout yet.
+
+## Independent 36h finalist batch B — terminal
+
+Run52636360646 summary162888871934 PASS all12 native fresh arms, exact actual earlier R1 credit, direct native stage transitions; all zero errors. Same exact immutable baseline/production/balanced source. No seeds selected after results.
+
+| Profile | Arm | Actual R2 handoff baseline→candidate | R2 actual credit baseline→candidate T | Rolling net baseline→candidate M/s |
+|---|---|---:|---:|---:|
+| 123-3-fresh | production | 42030→26080 | 3.962→4.392 | 10.42→14.87 |
+| 123-3-fresh | balanced | 42030→27080 | 3.962→4.432 | 10.42→14.83 |
+| 123-5-fresh | production | 113870→41520 | 3.618→3.766 | 16.38→16.52 |
+| 123-5-fresh | balanced | 113870→36900 | 3.618→3.380 | 16.38→16.43 |
+| 7-9-fresh | production | censored→120620 | —→2.516 | 12.17→15.50 |
+| 7-9-fresh | balanced | censored→46610 | —→2.505 | 12.17→16.07 |
+| 126-10-fresh | production | censored→censored | —→— | 11.10→13.36 |
+| 126-10-fresh | balanced | censored→censored | —→— | 11.10→12.13 |
+
+Across eight independent finalist pairs spanning seeds7/126/123 and BN3/5/9/10, balanced7/8 real handoffs vs production6/8 and baseline3/8. Actual elapsed wins all paired completed cases vs baseline, but actual credit sometimes lower (BN3 seed7, BN5 seed123 balanced); no downstream speed claim or universal release. BN10 s126 all censored: production best2.374T > balanced2.231T > baseline1.808T, balanced not universally strongest. Native source mechanisms: production uses guarded real output factory expansion to16 + actual Agriculture revenue dominance to allow productive office/employee choices and actual cash-backed classic route upgrade payback; product uses actual creator readiness and empty slots, staged cash investment no retirement on relaxed path, per-city existing native actual sales/inventory feedback price MP×1.00–32 only phase4, TA unchanged; balanced merges both. No valuation target or native acceptance bypass. Root-approved parameterized sweep on balanced source to test numerical bounds/priorities rather than single lucky policy; separate downstream natural chained validation after R3 fix proven. Earlier standalone actual factory chain stalled R3 moving-readiness defect; R3 candidate separate. No main/stable changes.
