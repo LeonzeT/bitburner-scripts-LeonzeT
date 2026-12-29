@@ -1,0 +1,125 @@
+name: R1 low-valuation marginal boost allocation
+on:
+  push:
+    branches: [bb-r1-budgeted-refill-matrix]
+    paths: [.github/workflows/corp-r1-low-marginal-boost-matrix.yml]
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    strategy:
+      fail-fast: false
+      max-parallel: 5
+      matrix:
+        arm: [candidate]
+        trial: [0-3-fresh, 0-6-fresh, 42-6-fresh, 0-11-fresh, 42-11-fresh]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Pinned source and native preflight
+        env:
+          ARM: ${{ matrix.arm }}
+          TRIAL: ${{ matrix.trial }}
+        run: |
+          set -euo pipefail
+          root="$PWD"
+          engine="$RUNNER_TEMP/corp-native-engine"
+          scripts="$RUNNER_TEMP/corp-native-scripts"
+          mkdir -p "$root/evidence"
+          base=57eb2f0c56d9e5060e67f1b58472b4cad9f72bde
+          candidate=e72a044cdbe3c2b5ccb3e4d6ac16f0dfe4ee0b04
+          ref="$base"; if [ "$ARM" = candidate ]; then ref="$candidate"; fi
+          git worktree add --detach "$scripts" "$ref"
+          test "$(git -C "$scripts" rev-parse HEAD)" = "$ref"
+          test "$(git diff --name-only "$base" "$candidate")" = corp/corp-round1.js
+          git clone --quiet --depth 1 --branch v3.0.2 https://github.com/bitburner-official/bitburner-src.git "$engine"
+          test "$(git -C "$engine" rev-parse HEAD)" = 5b36fe243bf74d3b667a9224f3a8579e61b24f28
+          test "$(git hash-object "$root/tools/corp-only-harness/NativeCorpRound1.test.ts")" = fb268f47d865531db237a1e3a75cbc21fd313430
+          cp "$root/tools/corp-only-harness/NativeCorpRound1.test.ts" "$engine/test/jest/NativeCorpRound1.test.ts"
+          liq=cb9c6cce989931309e2b62301eedb82e6b57d040
+          git show "$liq:tools/corp-liquidity-review/RunnerSeedBootstrap.cjs" > "$engine/test/jest/RunnerSeedBootstrap.cjs"
+          git show "$liq:tools/corp-liquidity-review/jest.runner-rng.config.cjs" > "$engine/jest.runner-rng.config.cjs"
+          cd "$engine"
+          npm ci --cache "$RUNNER_TEMP/corp-native-npm-cache" --ignore-scripts --no-audit --no-fund > "$root/evidence/npm.log" 2>&1
+          node - <<'JS'
+          const fs=require('node:fs');
+          const pkg='node_modules/@sinonjs/fake-timers/package.json';
+          if(JSON.parse(fs.readFileSync(pkg,'utf8')).version!=='10.3.0')throw Error('Unexpected fake-timers version');
+          const file='node_modules/@sinonjs/fake-timers/src/fake-timers-src.js';
+          const source=fs.readFileSync(file,'utf8');
+          const anchor='const originalSetTimeout = _global.setImmediate || _global.setTimeout;';
+          if(source.split(anchor).length!==2)throw Error('Unexpected timer-source anchor');
+          fs.writeFileSync(file,source.replace(anchor,'const originalSetTimeout = require("node:timers").setImmediate;'));
+          JS
+          export HACK_SCRIPTS="$scripts" CORP_HORIZON=7200 CORP_JOURNAL=1 CORP_REFILL_TRACE=1
+          export HACK_SEED=${TRIAL%%-*} CORP_CASE=${TRIAL#*-} CORP_RESULT_DIR="$root/evidence"
+          timeout --kill-after=10s 12m ./node_modules/.bin/jest --config "$engine/jest.runner-rng.config.cjs" --runInBand test/jest/NativeCorpRound1.test.ts 2>&1 | tee "$root/evidence/native.log"
+          test "$(grep -c 'CORP_R1_RESULT {' "$root/evidence/native.log")" = 1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: r1-low-marginal-${{ matrix.arm }}-${{ matrix.trial }}
+          path: evidence/
+  compare:
+    needs: native
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: r1-low-marginal-*
+          path: evidence
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api repos/${{ github.repository }}/actions/artifacts/18188995026/zip > /tmp/42-11-fresh.zip
+          echo '55f6e17dede7db69acff4801c52d3f74aad22c4b0ba104e839f426c3a5919745  /tmp/42-11-fresh.zip' | sha256sum -c
+          gh api repos/${{ github.repository }}/actions/artifacts/18188171013/zip > /tmp/0-11-fresh.zip
+          echo 'e3ed9bc5528686e538f0ba35774c0172c2030399588e80b4f0415d90d129c174  /tmp/0-11-fresh.zip' | sha256sum -c
+          gh api repos/${{ github.repository }}/actions/artifacts/18188091217/zip > /tmp/0-6-fresh.zip
+          echo '4e09c6294e1e1149eff8db9c563f8e129075c878e1c9451d2e55684bb0e5c036  /tmp/0-6-fresh.zip' | sha256sum -c
+          gh api repos/${{ github.repository }}/actions/artifacts/18187737038/zip > /tmp/42-6-fresh.zip
+          echo '091e2ffc17925a5380b5951c4483cc2d41a4e47c5295efb476b910b750cbf958  /tmp/42-6-fresh.zip' | sha256sum -c
+          gh api repos/${{ github.repository }}/actions/artifacts/18186009731/zip > /tmp/0-3-fresh.zip
+          echo 'aab389ccec042dcd6f23cf92f16557b969a95355e05b651147cab390087856ad  /tmp/0-3-fresh.zip' | sha256sum -c
+          python - <<'PY'
+          import json,zipfile,pathlib
+          summary=[]
+          def boost(x):
+            a=[q for q in x.get('agri',[]) if q]
+            return {'seconds':x['seconds'],'phase':x['phase'],'funds':x['funds'],'offer':x['offer'],'warehouseSizes':[q['size'] for q in a],'boost':{n:sum(q['boost'][n]['stored'] for q in a) for n in ('Real Estate','AI Cores','Hardware')},'prod':sum(q['foodProd']+q['plantsProd'] for q in a),'sales':sum(q['foodSell']+q['plantsSell'] for q in a)}
+          def stats(d):
+            r=d['result']; first2=next((x for x in d['rows'] if x['phase']=='2'),None);last=r['last']; log=d['logJournal'];trace=d['refillTrace']
+            passes=[x for x in trace if x['kind']=='actual_boost_purchase_pass']
+            neg=[x for x in passes if x['before']['valuationBackedDebtCapacity']==0 and x['before']['funds']<=0]
+            guards=[x for x in log if 'Guarded Round-1' in x['line'] and 'actual' in x['line']]
+            return {'terminal':r['terminal'],'acceptedAt':r['accepted']['observed']['seconds'] if r['accepted'] else None,'acceptedFunds':r['accepted']['observed']['funds'] if r['accepted'] else None,'handoffAt':r['handoffAt'],'best':r['best'],'t10':boost(d['rows'][1]),'firstPhase2':boost(first2) if first2 else None,'last':boost(last)|{'revenue':last['revenue'],'expenses':last['expenses'],'rng':last['rng']},'guardCount':len(guards),'firstGuard':guards[0] if guards else None,'actualBoostPurchasePasses':len(passes),'zeroBackingNegativeFundsPasses':len(neg),'errors':r['errors'],'consoleErrors':r['consoleErrors']}
+          for trial in ['0-3-fresh','0-6-fresh','42-6-fresh','0-11-fresh','42-11-fresh']:
+            case=trial.split('-',1)[1]
+            c=json.loads(zipfile.ZipFile('/tmp/'+trial+'.zip').read(case+'.json'));t=json.load(open('evidence/r1-low-marginal-candidate-'+trial+'/'+case+'.json'))
+            cr,tr=c['result'],t['result'];initial=c['rows'][0]==t['rows'][0]
+            same=c['rows']==t['rows'] and cr['last']==tr['last'] and cr['accepted']==tr['accepted'] and cr['workers']==tr['workers'] and c['refillTrace']==t['refillTrace']
+            summary.append({'trial':trial,'initialExact':initial,'allNativeStateExact':same,'capacityBaseline':stats(c),'marginalAllocation':stats(t)})
+          print('R1_LOW_MARGINAL_BOOST_MATRIX '+json.dumps(summary))
+          pathlib.Path('low-marginal-summary.json').write_text(json.dumps(summary,indent=2))
+          assert len(summary)==5 and all(x['initialExact'] for x in summary)
+          assert summary[0]['allNativeStateExact'], 'high control differs'
+          assert not any(x[k]['errors'] or x[k]['consoleErrors'] for x in summary for k in ['capacityBaseline','marginalAllocation'])
+          assert not any(x['marginalAllocation']['zeroBackingNegativeFundsPasses'] for x in summary)
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: r1-low-marginal-summary
+          path: low-marginal-summary.json
