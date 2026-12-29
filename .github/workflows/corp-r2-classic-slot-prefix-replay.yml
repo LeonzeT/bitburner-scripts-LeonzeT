@@ -1,0 +1,146 @@
+name: Native R2 classic slot corrected prefix replay
+on:
+  push:
+    branches: [bb-corporation-native-matrix-pilot]
+    paths: [.github/workflows/corp-r2-classic-slot-prefix-replay.yml]
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      max-parallel: 6
+      matrix:
+        arm: [control, candidate]
+        trial: [0-9-fresh-18740, 42-9-fresh-28640, 0-10-fresh-20540]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Pinned actual native stage observation
+        env:
+          TRIAL: ${{ matrix.trial }}
+          CORP_GOAL: round2
+          ARM: ${{ matrix.arm }}
+        run: |
+          set -euo pipefail
+          root="$PWD"
+          engine="$RUNNER_TEMP/corp-native-engine"
+          scripts="$RUNNER_TEMP/corp-native-scripts"
+          mkdir -p "$root/evidence"
+          ref=c9780c0c1faff4e438a08d261095dc8f45cc9e85
+          if [ "$ARM" = candidate ]; then ref=eadcb0b71b0857961cfd1ac07bad8853f1865e7d; fi
+          git worktree add --detach "$scripts" "$ref"
+          test "$(git -C "$scripts" rev-parse HEAD)" = "$ref"
+          git clone --quiet --depth 1 --branch v3.0.2 https://github.com/bitburner-official/bitburner-src.git "$engine"
+          test "$(git -C "$engine" rev-parse HEAD)" = 5b36fe243bf74d3b667a9224f3a8579e61b24f28
+          cp tools/corp-only-harness/NativeCorpStages.test.ts "$engine/test/jest/NativeCorpStages.test.ts"
+          liq=cb9c6cce989931309e2b62301eedb82e6b57d040
+          git show "$liq:tools/corp-liquidity-review/RunnerSeedBootstrap.cjs" > "$engine/test/jest/RunnerSeedBootstrap.cjs"
+          git show "$liq:tools/corp-liquidity-review/jest.runner-rng.config.cjs" > "$engine/jest.runner-rng.config.cjs"
+          cd "$engine"
+          npm ci --cache "$RUNNER_TEMP/corp-native-npm-cache" --ignore-scripts --no-audit --no-fund > "$root/evidence/npm.log" 2>&1
+          node - <<'JS'
+          const fs=require('node:fs');
+          const file='node_modules/@sinonjs/fake-timers/src/fake-timers-src.js';
+          if(JSON.parse(fs.readFileSync('node_modules/@sinonjs/fake-timers/package.json','utf8')).version!=='10.3.0')throw Error('version');
+          const source=fs.readFileSync(file,'utf8'),anchor='const originalSetTimeout = _global.setImmediate || _global.setTimeout;';
+          if(source.split(anchor).length!==2)throw Error('anchor');
+          fs.writeFileSync(file,source.replace(anchor,'const originalSetTimeout = require("node:timers").setImmediate;'));
+          JS
+          export HACK_SCRIPTS="$scripts" CORP_RESULT_DIR="$root/evidence" CORP_JOURNAL=1
+          export HACK_SEED=${TRIAL%%-*} CORP_HORIZON=${TRIAL##*-}
+          mid=${TRIAL#*-}; export CORP_CASE=${mid%-*}
+          timeout --kill-after=10s 20m ./node_modules/.bin/jest --config "$engine/jest.runner-rng.config.cjs" --runInBand test/jest/NativeCorpStages.test.ts 2>&1 | tee "$root/evidence/native.log"
+          python - <<'PY'
+          import json,os
+          d=json.load(open(os.path.join(os.environ['CORP_RESULT_DIR'],os.environ['CORP_CASE']+'.json')))
+          r=d['result']; equities=[x for x in r['cashEvents'] if x['source']=='private equity']
+          assert not r['errors'] and not r['consoleErrors']
+          assert r['hostSeconds']>0 and r['hostSeconds']<r['last']['seconds'], 'host clock fake or invalid'
+          expected={'3-fresh':(1038.2,390984868771.5179),'5-fresh':(913.2,285342171680.3103),'9-fresh':(1122.2,175512113793.78534)}
+          if os.environ['HACK_SEED']=='0' and os.environ['CORP_CASE'] in expected:
+            e=next(x for x in r['events'] if x['current']['round']==1)
+            assert (e['current']['seconds'],e['current']['funds'])==expected[os.environ['CORP_CASE']], 'R1 exact native acceptance baseline drift'
+          if r['terminal']=='accepted-and-handoff': assert len(equities)>=2 and any(w['name']=='corp/corp-round3.js' for w in r['workers'])
+          print('CORP_R2_CLASSIC_SLOT_NATIVE_GATE '+json.dumps({'case':r['node'],'goal':r['goal'],'terminal':r['terminal'],'equities':equities,'eventCount':len(r['events']),'sampleCount':len(d['rows']),'journalCount':len(d['logJournal']),'hostSeconds':r['hostSeconds'],'last':r['last']}))
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: corp-r2-classic-prefix-${{ matrix.arm }}-${{ matrix.trial }}
+          path: evidence/
+  compare:
+    needs: native
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: corp-r2-classic-prefix-*
+          path: evidence
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api repos/${{ github.repository }}/actions/artifacts/18188565129/zip > /tmp/corp-r2-classic-slot-control-0-10-fresh.zip
+          echo '7f0ce56ba841544c616dc85fee1c2174fc7589bb966ad090c46abc4c937e008a  /tmp/corp-r2-classic-slot-control-0-10-fresh.zip' | sha256sum -c
+          gh api repos/${{ github.repository }}/actions/artifacts/18188470887/zip > /tmp/corp-r2-classic-slot-candidate-0-9-fresh.zip
+          echo 'b12424cab02247916e77ddb2d14cee7dfbc3e63217ae2277d590db5c505a80e9  /tmp/corp-r2-classic-slot-candidate-0-9-fresh.zip' | sha256sum -c
+          gh api repos/${{ github.repository }}/actions/artifacts/18188140559/zip > /tmp/corp-r2-classic-slot-candidate-0-10-fresh.zip
+          echo 'af0f8d3c36e29ceb9249e52b19240101634936dd92399acbbcff5a47c7d1ec8f  /tmp/corp-r2-classic-slot-candidate-0-10-fresh.zip' | sha256sum -c
+          gh api repos/${{ github.repository }}/actions/artifacts/18187900970/zip > /tmp/corp-r2-classic-slot-control-42-9-fresh.zip
+          echo '9f7f1dba224a8e0784678715b1af82bd10fa878a57f14d0599c2985d320605b1  /tmp/corp-r2-classic-slot-control-42-9-fresh.zip' | sha256sum -c
+          gh api repos/${{ github.repository }}/actions/artifacts/18187871367/zip > /tmp/corp-r2-classic-slot-candidate-42-9-fresh.zip
+          echo 'ba1b08209ce3dc4ae2e3771f74579e392d75a61d1e55d8b359e8ca9a7522a656  /tmp/corp-r2-classic-slot-candidate-42-9-fresh.zip' | sha256sum -c
+          gh api repos/${{ github.repository }}/actions/artifacts/18187526828/zip >/tmp/corp-r2-classic-slot-control-0-9-fresh.zip
+          echo 'abfea9b5ae56c67be7a6916ed6f22d68560261544047195f087c46718882e4b1  /tmp/corp-r2-classic-slot-control-0-9-fresh.zip' | sha256sum -c
+          python - <<'PY'
+          import json,zipfile,copy,pathlib
+          summary=[]
+          def strip_export_alias_only(x):
+            z=copy.deepcopy(x)
+            for d in z['divisions']:
+              for city in d['cities']:
+                if city['warehouse']:
+                  for m in city['warehouse']['materials']:m.pop('exports',None)
+            return z
+          def event_time(x):return x.get('at',x.get('current',{}).get('seconds',0))
+          for seed,case,horizon,expected in [(0,'9-fresh',18740,18695.2),(42,'9-fresh',28640,28525.2),(0,'10-fresh',20540,20415.2)]:
+            trial=f'{seed}-{case}-{horizon}'
+            c,t=[json.load(open('evidence/corp-r2-classic-prefix-'+a+'-'+trial+'/'+case+'.json')) for a in ('control','candidate')]
+            oldc,oldt=[json.loads(zipfile.ZipFile('/tmp/corp-r2-classic-slot-'+a+'-'+str(seed)+'-'+case+'.zip').read(case+'.json')) for a in ('control','candidate')]
+            first=next(x for x in t['logJournal'] if 'Started product Tobac-v2' in x['line'] and 'route classic' in x['line'])
+            assert first['at']==expected,(trial,first)
+            pre=[x for x in c['rows'] if x['seconds']<first['at']]
+            p2=[x for x in t['rows'] if x['seconds']<first['at']]
+            exact=pre==p2
+            def empty_exports(d):return all(not m['exports'] for q in d['rows'][1]['divisions'] for city in q['cities'] if city['warehouse'] for m in city['warehouse']['materials'])
+            def continuity(old,new):
+              om={x['seconds']:strip_export_alias_only(x) for x in old['rows']}
+              raw=all(om.get(x['seconds'])==strip_export_alias_only(x) for x in new['rows'])
+              events={k:[x for x in old['result'][k] if event_time(x)<horizon]==[x for x in new['result'][k] if event_time(x)<horizon] for k in ['cashEvents','events','workers']}
+              logs=[x for x in old['logJournal'] if x['at']<horizon]==[x for x in new['logJournal'] if x['at']<horizon]
+              return {'oldNonAliasedRowsExact':raw,'oldEventContinuity':events,'oldLogContinuity':logs}
+            oc,ot=continuity(oldc,c),continuity(oldt,t)
+            result={'trial':trial,'firstV2':first,'strictCorrectedRawPreInterventionExact':exact,'strictRows':len(pre),'earlyExportsEmpty':empty_exports(c) and empty_exports(t),'oldControl':oc,'oldCandidate':ot,'errors':c['result']['errors']+t['result']['errors'],'consoleErrors':c['result']['consoleErrors']+t['result']['consoleErrors']}
+            summary.append(result)
+          print('CLASSIC_SLOT_CORRECTED_PREFIX '+json.dumps(summary))
+          pathlib.Path('corrected-prefix-summary.json').write_text(json.dumps(summary,indent=2))
+          assert len(summary)==3 and all(x['strictCorrectedRawPreInterventionExact'] and x['earlyExportsEmpty'] and not x['errors'] and not x['consoleErrors'] for x in summary)
+          assert all(x[a]['oldNonAliasedRowsExact'] and x[a]['oldLogContinuity'] and all(x[a]['oldEventContinuity'].values()) for x in summary for a in ['oldControl','oldCandidate'])
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: r2-classic-prefix-summary
+          path: corrected-prefix-summary.json
