@@ -1,0 +1,31 @@
+name: Round2 lexical audit
+on:
+  push:
+    branches: [bb-round2-lexical-recovery-review]
+    paths: [.github/workflows/round2-scope-probe.yml]
+jobs:
+  scope:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - run: |
+          npm install --prefix /tmp/r2eslint eslint@9.39.1 --no-audit --no-fund
+          cat >/tmp/r2eslint/eslint.config.mjs <<'EOF'
+          export default [{files:['**/*.js'],languageOptions:{ecmaVersion:'latest',sourceType:'module',globals:{console:'readonly',performance:'readonly',document:'readonly',window:'readonly',localStorage:'readonly',setTimeout:'readonly',clearTimeout:'readonly'}},rules:{'no-undef':'error','no-redeclare':'error'}}];
+          EOF
+          cp /tmp/r2eslint/eslint.config.mjs ./eslint.config.mjs
+          /tmp/r2eslint/node_modules/.bin/eslint 'corp/*.js' -f json > /tmp/current.json || true
+          git worktree add --detach /tmp/r2base 65e3f61ec32b45999bd513a23559becc95ad3786
+          cp eslint.config.mjs /tmp/r2base/
+          (cd /tmp/r2base && /tmp/r2eslint/node_modules/.bin/eslint 'corp/*.js' -f json > /tmp/base.json || true)
+          python - <<'PY'
+          import json,os
+          for p in ['/tmp/base.json','/tmp/current.json']:
+            a=json.load(open(p))
+            print(p)
+            for f in a:
+              if f['messages']: print(os.path.basename(f['filePath']),[(m.get('line'),m.get('ruleId'),m['message']) for m in f['messages']])
+          PY
