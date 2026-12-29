@@ -3039,18 +3039,22 @@ export async function main(ns) {
             return city === C.HQ_CITY ? targets.tobHqOffice : targets.tobSupportOffice;
         return 0;
     }
-    function getPrivateStageUpgradeTarget(stageName, name) {
+    // A profitable next optional upgrade is not a new REQUIRED funding
+    // milestone. Keep the actual fixed stage floors separate from ROI advice.
+    function getPrivateStageRequiredUpgradeTarget(stageName, name) {
         const targets = PRIVATE_STAGE_TARGETS[stageName];
-        if (!targets)
-            return 0;
-        let staticTarget;
+        if (!targets) return 0;
         switch (name) {
-            case 'Smart Factories': staticTarget = targets.smartFactories; break;
-            case 'Smart Storage':   staticTarget = targets.smartStorage;   break;
-            case 'ABC SalesBots':   staticTarget = targets.salesBots;      break;
-            case 'Wilson Analytics': staticTarget = targets.wilson;        break;
+            case 'Smart Factories': return targets.smartFactories;
+            case 'Smart Storage': return targets.smartStorage;
+            case 'ABC SalesBots': return targets.salesBots;
+            case 'Wilson Analytics': return targets.wilson;
             default: return 0;
         }
+    }
+    function getPrivateStageUpgradeTarget(stageName, name) {
+        const staticTarget=getPrivateStageRequiredUpgradeTarget(stageName,name);
+        if (!staticTarget) return 0;
         // Below the required floor — buy up to the static target unconditionally.
         try {
             const currentLevel = c.getUpgradeLevel(name);
@@ -3129,7 +3133,7 @@ export async function main(ns) {
         if (requireTa2 && !hasRes(C.DIV_TOBACCO, 'Market-TA.II'))
             missing.push('TA2');
         for (const upg of ['Smart Factories', 'Smart Storage', 'ABC SalesBots', 'Wilson Analytics']) {
-            const target = getPrivateStageUpgradeTarget(stageName, upg);
+            const target = getPrivateStageRequiredUpgradeTarget(stageName, upg);
             if (target > 0 && c.getUpgradeLevel(upg) < target) {
                 const short = upg === 'Smart Factories' ? 'SF'
                     : upg === 'Smart Storage' ? 'SS'
@@ -3622,6 +3626,7 @@ export async function main(ns) {
             threshold: formatMoney(threshold ?? 0),
             short: formatMoney(shortfall),
             ready: `${readyChecks}/${C.PRIVATE_STAGE_ACCEPT_READY_CHECKS}`,
+            decisionQuiet: options.decisionQuiet ? 'on' : 'off',
             missing: missing?.join(',') || 'none',
             ta2: hasRes(C.DIV_TOBACCO, 'Market-TA.II') ? 'yes' : 'no',
             deferTA2: deferTa2 ? 'yes' : 'no',
@@ -3672,7 +3677,7 @@ export async function main(ns) {
         await refreshBoosts(C.DIV_CHEM, CHEM_BOOST.factors, CHEM_BOOST.sizes, CHEM_BOOST.mats);
         await refreshBoosts(C.DIV_TOBACCO, TOB_BOOST.factors, TOB_BOOST.sizes, TOB_BOOST.mats);
     }
-    function tryPrivateStageScalingStep(stageName, reserve, stretchState = null) {
+    function tryPrivateStageScalingStep(stageName, reserve, stretchState = null, allowOptional = true) {
         const targets = PRIVATE_STAGE_TARGETS[stageName];
         if (!targets)
             return null;
@@ -3688,8 +3693,10 @@ export async function main(ns) {
             { div: C.DIV_AGRI, cities: C.CITIES },
             { div: C.DIV_CHEM, cities: C.CITIES },
         ];
+        // Finish finite mandatory upgrades and real infrastructure before
+        // allowing optional growth to consume a stage-building budget.
         for (const name of C.PRIVATE_STAGE_PRE_ADVERT_UPGRADES) {
-            const action = tryPrivateStageUpgrade(stageName, name, reserve);
+            const action = tryPrivateStageUpgradeToTarget(name, getPrivateStageRequiredUpgradeTarget(stageName,name), reserve);
             if (action)
                 return action;
         }
@@ -3697,13 +3704,10 @@ export async function main(ns) {
         if (advertAction)
             return advertAction;
         for (const name of C.PRIVATE_STAGE_POST_ADVERT_UPGRADES) {
-            const action = tryPrivateStageUpgrade(stageName, name, reserve);
+            const action = tryPrivateStageUpgradeToTarget(name, getPrivateStageRequiredUpgradeTarget(stageName,name), reserve);
             if (action)
                 return action;
         }
-        const employeeAction = tryPrivateStageEmployeeUpgrade(stageName, reserve);
-        if (employeeAction)
-            return employeeAction;
         for (const { div, cities, targetLevel } of warehousePlans) {
             for (const city of cities) {
                 const action = tryPrivateStageWarehouse(div, city, targetLevel, reserve);
@@ -3718,6 +3722,16 @@ export async function main(ns) {
                     return action;
             }
         }
+        // Only a short qualifying acceptance observation suppresses
+        // discretionary ROI/employee/stretch/surplus purchases. Required
+        // steps above and ordinary production/research remain available.
+        if (!allowOptional) return null;
+        for (const name of [...C.PRIVATE_STAGE_PRE_ADVERT_UPGRADES,...C.PRIVATE_STAGE_POST_ADVERT_UPGRADES]) {
+            const action=tryPrivateStageUpgrade(stageName,name,reserve);
+            if (action) return action;
+        }
+        const employeeAction=tryPrivateStageEmployeeUpgrade(stageName,reserve);
+        if(employeeAction)return employeeAction;
         if (stretchState) {
             const action = tryPrivateStageStretchStep(stageName, reserve, stretchState.offerFunds, stretchState.bestOffer, stretchState.threshold, stretchState.stagnantChecks);
             if (action)
@@ -3730,12 +3744,12 @@ export async function main(ns) {
         }
         return null;
     }
-    function runPrivateStageScalingBatch(stageName, stretchState = null, maxActions = 1) {
+    function runPrivateStageScalingBatch(stageName, stretchState = null, maxActions = 1, allowOptional = true) {
         const reserve = getPrivateStageReserve(stageName);
         const actions = [];
         const batchLimit = Math.max(1, Math.floor(Number(maxActions ?? 1) || 1));
         for (let i = 0; i < batchLimit; i++) {
-            const action = tryPrivateStageScalingStep(stageName, reserve, stretchState);
+            const action = tryPrivateStageScalingStep(stageName, reserve, stretchState, allowOptional);
             if (!action)
                 break;
             actions.push(action);
@@ -3799,23 +3813,34 @@ export async function main(ns) {
         let readyChecks = 0;
         let stagnantChecks = 0;
         let lastMissing = '';
+        let quietRemaining=0, quietCooldown=false;
+        const quietLimit=Math.max(4,C.PRIVATE_STAGE_ACCEPT_READY_CHECKS+2);
         while (true) {
             await waitCycles(1);
-            const offer = c.getInvestmentOffer();
-            const previousBestOffer = bestOffer;
-            bestOffer = Math.max(bestOffer, offer.funds ?? 0);
-            stagnantChecks = updatePrivateStageStagnation(offer.funds, previousBestOffer, stagnantChecks);
-            await maintainPrivateInvestmentState(config.stageName, bestOffer);
+            const sampledOffer=c.getInvestmentOffer(), previousBestOffer=bestOffer;
+            bestOffer=Math.max(bestOffer,sampledOffer.funds??0);
+            await maintainPrivateInvestmentState(config.stageName,bestOffer);
+            // Maintenance may advance native cycles: use the fresh real
+            // quote with the contemporaneous economic threshold/balance.
+            const offer=c.getInvestmentOffer();
+            bestOffer=Math.max(bestOffer,offer.funds??0);
+            stagnantChecks=updatePrivateStageStagnation(offer.funds,previousBestOffer,stagnantChecks);
             const corp = c.getCorporation();
             const threshold = offerGoal(policy,round,getPrivateOfferThreshold(round, corp.funds ?? 0, corp.revenue ?? 0, useIncomeMode()),corp.funds);
             const preScaleMissing = getPrivateStageMissing(config.stageName, { deferTa2: round === 3 });
-            const scalingMaxActions = getPrivateStageEarlyBurstLimit(config.stageName, getPrivateStageReserve(config.stageName), offer.funds ?? 0, threshold, preScaleMissing, readyChecks);
-            const scaling = runPrivateStageScalingBatch(config.stageName, {
-                offerFunds: offer.funds ?? 0,
-                bestOffer,
-                threshold,
-                stagnantChecks,
-            }, scalingMaxActions);
+            const qualifying=offer.round===round && preScaleMissing.length===0 &&
+                Number.isFinite(threshold) && offer.funds>=threshold && privateStageSpikeFired[config.stageName];
+            // Bounded quiet window only after genuine economic eligibility
+            // and after the original one-shot spike refresh. If a valid
+            // offer fails to settle after the window, resume one regular
+            // scaling opportunity before a possible new window.
+            if(!qualifying){quietRemaining=0;quietCooldown=false;}
+            else if(quietRemaining===0&&!quietCooldown)quietRemaining=quietLimit;
+            const decisionQuiet=quietRemaining>0;
+            const scalingMaxActions=decisionQuiet?1:getPrivateStageEarlyBurstLimit(config.stageName,getPrivateStageReserve(config.stageName),offer.funds??0,threshold,preScaleMissing,readyChecks);
+            const scaling=runPrivateStageScalingBatch(config.stageName,{offerFunds:offer.funds??0,bestOffer,threshold,stagnantChecks},scalingMaxActions,!decisionQuiet);
+            if(decisionQuiet){quietRemaining--;if(quietRemaining===0)quietCooldown=true;}
+            else if(qualifying&&quietCooldown)quietCooldown=false;
             logPrivateStageActions(config.actionLabel, scaling.actions, scaling.reserve);
             const missing = getPrivateStageMissing(config.stageName, { deferTa2: round === 3 });
             const stageReady = missing.length === 0 && scaling.actions.length === 0;
@@ -3831,10 +3856,12 @@ export async function main(ns) {
             // offer a cycle to absorb the full boost mats before we accept.
             if (missing.length === 0 && !privateStageSpikeFired[config.stageName]) {
                 await tryPrivateStageSpikeRefresh(config.stageName);
+                // The actual spike is not a quiet acceptance observation.
+                readyChecks=0;bestReadyOffer=0;quietRemaining=0;quietCooldown=false;
                 continue; // Read a fresh quote and balance after material settlement.
             }
             log(ns, `  Round ${offer.round} offer: ${formatMoney(offer.funds)} (best ${formatMoney(bestOffer)})`, false);
-            log(ns, `  Round ${offer.round} debug: ${formatPrivateStageDebug(config.stageName, corp, offer.funds ?? 0, bestOffer, bestReadyOffer, threshold, scaling.reserve, missing, readyChecks, stagnantChecks, { deferTa2: round === 3 })}`, false);
+            log(ns, `  Round ${offer.round} debug: ${formatPrivateStageDebug(config.stageName, corp, offer.funds ?? 0, bestOffer, bestReadyOffer, threshold, scaling.reserve, missing, readyChecks, stagnantChecks, { deferTa2: round === 3, decisionQuiet })}`, false);
             if ((offer.round ?? 0) > round) {
                 log(ns, `INFO: ${config.acceptedLabel} already accepted.`, true, 'info');
                 break;
@@ -3997,7 +4024,8 @@ export async function main(ns) {
             const corp = c.getCorporation();
             const offer = c.getInvestmentOffer();
             await maintainPrivateInvestmentState(ipoStageName, offer?.funds ?? 0);
-            const scaling = runPrivateStageScalingBatch(ipoStageName);
+            const ipoMissingBefore=getPrivateStageMissing(ipoStageName);
+            const scaling = runPrivateStageScalingBatch(ipoStageName,null,1,ipoMissingBefore.length>0);
             for (const action of scaling.actions) {
                 log(ns, `  ${ipoActionLabel}: ${action} (reserve ${formatMoney(scaling.reserve)})`, false);
             }
