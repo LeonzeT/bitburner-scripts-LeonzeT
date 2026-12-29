@@ -1,0 +1,59 @@
+name: Read-only classic slot prefix audit
+on:
+  push:
+    branches: [bb-corporation-native-matrix-pilot]
+    paths: [.github/workflows/corp-r2-classic-slot-parity-audit.yml]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api repos/${{ github.repository }}/actions/artifacts/18188565129/zip > /tmp/corp-r2-classic-slot-control-0-10-fresh.zip
+          echo '7f0ce56ba841544c616dc85fee1c2174fc7589bb966ad090c46abc4c937e008a  /tmp/corp-r2-classic-slot-control-0-10-fresh.zip' | sha256sum -c
+          gh api repos/${{ github.repository }}/actions/artifacts/18188470887/zip > /tmp/corp-r2-classic-slot-candidate-0-9-fresh.zip
+          echo 'b12424cab02247916e77ddb2d14cee7dfbc3e63217ae2277d590db5c505a80e9  /tmp/corp-r2-classic-slot-candidate-0-9-fresh.zip' | sha256sum -c
+          gh api repos/${{ github.repository }}/actions/artifacts/18188140559/zip > /tmp/corp-r2-classic-slot-candidate-0-10-fresh.zip
+          echo 'af0f8d3c36e29ceb9249e52b19240101634936dd92399acbbcff5a47c7d1ec8f  /tmp/corp-r2-classic-slot-candidate-0-10-fresh.zip' | sha256sum -c
+          gh api repos/${{ github.repository }}/actions/artifacts/18187900970/zip > /tmp/corp-r2-classic-slot-control-42-9-fresh.zip
+          echo '9f7f1dba224a8e0784678715b1af82bd10fa878a57f14d0599c2985d320605b1  /tmp/corp-r2-classic-slot-control-42-9-fresh.zip' | sha256sum -c
+          gh api repos/${{ github.repository }}/actions/artifacts/18187871367/zip > /tmp/corp-r2-classic-slot-candidate-42-9-fresh.zip
+          echo 'ba1b08209ce3dc4ae2e3771f74579e392d75a61d1e55d8b359e8ca9a7522a656  /tmp/corp-r2-classic-slot-candidate-42-9-fresh.zip' | sha256sum -c
+          gh api repos/${{ github.repository }}/actions/artifacts/18187526828/zip >/tmp/corp-r2-classic-slot-control-0-9-fresh.zip
+          echo 'abfea9b5ae56c67be7a6916ed6f22d68560261544047195f087c46718882e4b1  /tmp/corp-r2-classic-slot-control-0-9-fresh.zip' | sha256sum -c
+          python - <<'PY'
+          import json,zipfile
+          def diffs(a,b,path=''):
+            if type(a)!=type(b):yield (path,a,b);return
+            if isinstance(a,dict):
+              for k in sorted(a.keys()|b.keys()):
+                if k not in a or k not in b:yield (path+'/'+k,a.get(k,'<missing>'),b.get(k,'<missing>'))
+                else:yield from diffs(a[k],b[k],path+'/'+k)
+            elif isinstance(a,list):
+              if len(a)!=len(b): yield (path+'/length',len(a),len(b))
+              for i,(x,y) in enumerate(zip(a,b)):yield from diffs(x,y,path+'/'+str(i))
+            elif a!=b:yield(path,a,b)
+          for seed,case in [(0,'9-fresh'),(42,'9-fresh'),(0,'10-fresh')]:
+            c,t=[json.loads(zipfile.ZipFile('/tmp/corp-r2-classic-slot-'+a+'-'+str(seed)+'-'+case+'.zip').read(case+'.json')) for a in ('control','candidate')]
+            first=next((x for x in t['logJournal'] if 'Started product Tobac-v2' in x['line'] and 'route classic' in x['line']),None)
+            p=0;differ=None
+            for x,y in zip(c['rows'],t['rows']):
+              if x!=y:differ=(x,y);break
+              p+=1
+            print('PARITY_AUDIT',seed,case,'prefix',p,'firstV2',first,'firstDiffTime',differ[0]['seconds'] if differ else None)
+            if differ:
+              ds=list(diffs(*differ));print('DIFF_COUNT',len(ds))
+              for q in ds[:80]:print('DIFF',json.dumps(q))
+              at=differ[0]['seconds']
+              for arm,d in [('control',c),('candidate',t)]:
+                logs=[x for x in d['logJournal'] if at-230<=x['at']<=at+10]
+                for x in logs[-15:]:print('NEAR_DIFF_LOG',arm,json.dumps(x))
+                ec=[x for x in d['result']['cashEvents'] if at-230<=x['at']<=at+10]
+                print('NEAR_DIFF_EQUITY',arm,json.dumps(ec))
+          PY
