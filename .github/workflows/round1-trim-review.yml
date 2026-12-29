@@ -1,0 +1,68 @@
+name: Native Round1 full warehouse debt trim recovery review
+on:
+  push:
+    branches: [bb-round1-trim-recovery-review]
+    paths: ['.github/workflows/round1-trim-review.yml']
+permissions:
+  contents: read
+jobs:
+  native-trim:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Scope and exact package gate
+        run: |
+          set -euo pipefail
+          base=3d48a29ff0818e4c0fb10ce2d5562a582d78bb23
+          git merge-base --is-ancestor "$base" HEAD
+          git diff --exit-code "$base" HEAD -- . ':!corp/corp-round1.js' ':!manifest.json' ':!tools/round1-trim-review/' ':!.github/workflows/round1-trim-review.yml'
+          git -c core.whitespace=cr-at-eol diff --check "$base" HEAD
+          mkdir -p review-evidence
+          node --check corp/corp-round1.js
+          python3 - <<'PY'
+          import hashlib,json,pathlib
+          m=json.loads(pathlib.Path('manifest.json').read_text())
+          for p,h in m.items():
+              raw=pathlib.Path(p).read_text(encoding='utf-8-sig')
+              assert hashlib.sha256(raw.encode()).hexdigest()==h,p
+          print('ROUND1_TRIM_PACKAGE_GATE',len(m))
+          PY
+      - name: Actual compiled Round1 and native dynamic formula fixture
+        run: |
+          set -euo pipefail
+          root="$PWD"
+          engine="$RUNNER_TEMP/round1-trim-engine"
+          git clone --quiet --depth 1 --branch v3.0.2 https://github.com/bitburner-official/bitburner-src.git "$engine"
+          test "$(git -C "$engine" rev-parse HEAD)" = 5b36fe243bf74d3b667a9224f3a8579e61b24f28
+          git show cb9c6cce989931309e2b62301eedb82e6b57d040:tools/corp-liquidity-review/RunnerSeedBootstrap.cjs > "$engine/test/jest/RunnerSeedBootstrap.cjs"
+          git show cb9c6cce989931309e2b62301eedb82e6b57d040:tools/corp-liquidity-review/jest.runner-rng.config.cjs > "$engine/jest.runner-rng.config.cjs"
+          cp tools/round1-trim-review/NativeRound1Trim.test.ts "$engine/test/jest/"
+          cd "$engine"
+          npm ci --cache "$RUNNER_TEMP/round1-trim-npm-cache" --ignore-scripts --no-audit --no-fund > "$root/review-evidence/npm.log" 2>&1
+          node - <<'JS'
+          const fs=require('node:fs');
+          const pkg='node_modules/@sinonjs/fake-timers/package.json';
+          if(JSON.parse(fs.readFileSync(pkg,'utf8')).version!=='10.3.0')throw Error('Unexpected fake-timers version');
+          const file='node_modules/@sinonjs/fake-timers/src/fake-timers-src.js';
+          const source=fs.readFileSync(file,'utf8');
+          const anchor='const originalSetTimeout = _global.setImmediate || _global.setTimeout;';
+          if(source.split(anchor).length!==2)throw Error('Unexpected timer-source anchor');
+          fs.writeFileSync(file,source.replace(anchor,'const originalSetTimeout = require("node:timers").setImmediate;'));
+          JS
+          export HACK_SCRIPTS="$root"
+          timeout --kill-after=10s 10m ./node_modules/.bin/jest --config "$engine/jest.runner-rng.config.cjs" --runInBand test/jest/NativeRound1Trim.test.ts 2>&1 | tee "$root/review-evidence/native.log"
+          test "$(grep -c 'ROUND1_NATIVE_RECOVERY {' "$root/review-evidence/native.log")" = 1
+          test "$(grep -c 'ROUND1_NATIVE_FLOOR {' "$root/review-evidence/native.log")" = 1
+          echo 'ROUND1_NATIVE_TRIM_GATE' | tee "$root/review-evidence/gate.txt"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: round1-trim-review-evidence
+          path: review-evidence/
+          retention-days: 7
