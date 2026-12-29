@@ -192,7 +192,11 @@ test("Native BitNode sequence pilot: exact earned SF inventory and continuous ga
     expect(process.env.HACK_STRATEGY).toBe("autopilot.js");
     const sequenceName=process.env.HACK_SEQUENCE_NAME!;
     const sequencePlan=sequenceApi.planFor(sequenceName);
-    const sequenceExpected=sequenceApi.expandToInventory(sequencePlan,sequenceApi.COMMON_PREFIX,sequenceApi.TIER1_COMMON);
+    const startupFixture=process.env.HACK_CONTRACTOR_STARTUP_FIXTURE==='1';
+    if(startupFixture&&Number(process.env.HACK_DURATION_SECONDS)>8100)throw Error('bounded contractor fixture only');
+    const fixtureNode=Number(process.env.HACK_NODE||3);
+    const initialInventory=startupFixture&&fixtureNode===1?{1:2,3:3,4:3,5:1}:sequenceApi.COMMON_PREFIX;
+    const sequenceExpected=sequenceApi.expandToInventory(sequencePlan,initialInventory,sequenceApi.TIER1_COMMON);
     jest.useFakeTimers({now:Date.UTC(2026,0,1)});
     // Opt-in Jest setupFiles bootstrap installs a stable RNG before native
     // dependency imports, so retained Math.random references share this state.
@@ -219,12 +223,12 @@ test("Native BitNode sequence pilot: exact earned SF inventory and continuous ga
     const prev=JSON.parse(JSON.parse(gunzipSync(raw).toString()).data.PlayerSave).data;
     Player.sourceFiles.clear();for(const [n,l] of prev.sourceFiles.data)Player.sourceFiles.set(n,l);
     const node=Number(process.env.HACK_NODE||1);
-    expect(sequenceApi.sameInventory(Object.fromEntries(Player.sourceFiles),sequenceApi.COMMON_PREFIX)).toBe(true);
-    expect(sequenceApi.nextTarget(sequencePlan,sequenceApi.COMMON_PREFIX)?.node).toBe(node);
+    expect(sequenceApi.sameInventory(Object.fromEntries(Player.sourceFiles),initialInventory)).toBe(true);
+    expect(sequenceApi.nextTarget(sequencePlan,initialInventory)?.node).toBe(node);
     // Initial *common synthetic SF inventory only*: this first flume credits no
     // victory; every subsequent credit must originate from actual gameplay.
     enterBitNode(true,Player.bitNodeN,node,getDefaultBitNodeOptions());
-    expect(sequenceApi.sameInventory(Object.fromEntries(Player.sourceFiles),sequenceApi.COMMON_PREFIX)).toBe(true);
+    expect(sequenceApi.sameInventory(Object.fromEntries(Player.sourceFiles),initialInventory)).toBe(true);
     expect(Player.bitNodeN).toBe(node);
     if(process.env.HACK_GANG_ELIGIBLE==="1"){
         // Explicit eligibility fixture: no gang members, cash, respect or
@@ -341,12 +345,22 @@ test("Native BitNode sequence pilot: exact earned SF inventory and continuous ga
     const sequenceObserver=makeSequenceObserver(sequenceApi,sequencePlan,sequenceApi.TIER1_COMMON,sequenceSnapshot());
     const sequenceTransitions:any[]=sequenceObserver.events;
     let nodeTransition:any=null, sequenceFailure:any=null, terminalPersistent:any=null,terminalNativeError:any=null;
+    const contractorEvents:any[]=[];
+    if(startupFixture){
+        const relevant=(name:string)=>/contractor|scanAllServers|contract-(types|data)-safe|hwgw-manager|hwgw-prep|hwgw-batcher|run-with-delay/.test(name);
+        const push=(event:string,pid:number,w:any)=>{if(!w||!relevant(w.name))return;const h=GetServerOrThrow('home');
+            const item={event,pid,name:w.name,host:w.hostname,ram:w.scriptRef.ramUsage,threads:w.scriptRef.threads,seconds:(Date.now()-started)/1000,homeRam:h.maxRam,homeUsed:h.ramUsed,logs:event==='end'?[...(w.scriptRef.logs??[])]:undefined};contractorEvents.push(item);};
+        const originalSet=workerScripts.set.bind(workerScripts),originalDelete=workerScripts.delete.bind(workerScripts);
+        workerScripts.set=(pid,w)=>{const r=originalSet(pid,w);push('start',pid,w);return r;};
+        workerScripts.delete=(pid)=>{push('end',pid,workerScripts.get(pid));return originalDelete(pid);};
+    }
     const captureNativeError=()=>{
         if(nodeTransition||sequenceFailure||terminalNativeError||!ErrorState.Errors.length)return false;
         const seconds=(Date.now()-started)/1000,cycleEquivalentSeconds=cycleCount/5;
         const clockValid=Number.isFinite(seconds)&&seconds>=0&&seconds<=duration&&Math.abs(seconds-cycleEquivalentSeconds)<=0.201;
         terminalNativeError={seconds:clockValid?seconds:null,rawSeconds:seconds,clockValid,cycles:cycleCount,cycleEquivalentSeconds,
-            errors:ErrorState.Errors.map(x=>({script:x.scriptName,message:x.message.slice(0,500)})),lastTick};
+            errors:ErrorState.Errors.map(x=>({script:x.scriptName,message:x.message.slice(0,500)})),lastTick,
+            ...(startupFixture?{homeRam:GetServerOrThrow('home').maxRam,homeUsed:GetServerOrThrow('home').ramUsed,homeWorkers:[...workerScripts.values()].filter(w=>w.hostname==='home').map(w=>({name:w.name,pid:w.pid,ram:w.scriptRef.ramUsage,threads:w.scriptRef.threads,logs:[...(w.scriptRef.logs??[])]}))}:{})};
         console.log("NATIVE_TERMINAL_ERROR "+JSON.stringify(terminalNativeError));
         if(process.env.HACK_TERMINAL_JSONL)appendFileSync(process.env.HACK_TERMINAL_JSONL,JSON.stringify(terminalNativeError)+"\n");
         stopAt=clockValid?seconds:cycleEquivalentSeconds;
@@ -680,7 +694,7 @@ test("Native BitNode sequence pilot: exact earned SF inventory and continuous ga
         if(cleanupClock.valid)observe();
         else console.log("NATIVE_CLEANUP_CLOCK_REJECTED "+JSON.stringify(cleanupClock));
         startupDiagnostic("cleanup:observed",{seconds:trace.at(-1).seconds,cleanupClock});
-        const result={mode,node,sequenceName,sequenceExpected,sequenceTransitions,sequenceFailure,terminalPersistent,terminalNativeError,cleanupClock,workerMapRealm:process.env.HACK_WORKER_MAP_REALM==="1",
+        const result={...(startupFixture?{contractorEvents}:{}),mode,node,sequenceName,sequenceExpected,sequenceTransitions,sequenceFailure,terminalPersistent,terminalNativeError,cleanupClock,workerMapRealm:process.env.HACK_WORKER_MAP_REALM==="1",
             commonGoal:sequenceApi.TIER1_COMMON,verifiedCommonGoal:!!nodeTransition?.verified&&!sequenceFailure,
             finalSourceFiles:Object.fromEntries(Player.sourceFiles),gameTimeAtCommonGoal:nodeTransition?.seconds??null,
             moduleAdapter:esmDir?"file-esm":"data-url",workerClock:"virtual Date/new Date/performance.now/seeded Math.random",initialSeed:(12345678+Number(process.env.HACK_SEED||0))>>>0,seed:currentSeed(),preimportRng:!!boot,sourceSha:sha,nativeHome,startingHome,startingCash,startingHack,startingProfile,fixture,milestones,firstPurchaseAt,firstPurchaseNames,firstResetAt,firstResetSnapshot,resetHistory,targetResets,ramCatalog,launch,duration,cycleCount,trace,workers:workerLog,errors,consoleErrors,nativeErrors:ErrorState.Errors.map(x=>({script:x.scriptName,message:x.message.slice(0,500)})),nodeTransition,ending:{cash:Player.money,hack:Player.skills.hacking,corporation:!!Player.corporation}};
