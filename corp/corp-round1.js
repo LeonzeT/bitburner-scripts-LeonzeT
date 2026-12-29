@@ -2015,7 +2015,8 @@ export async function main(ns) {
     }
     // Re-apply boosts whenever warehouse capacity changes from level, Smart Storage, or research.
     const prevWHCapacity = {};
-    async function refreshBoosts(div, factors, sizes, mats) {
+    async function refreshBoosts(div, factors, sizes, mats, minimumReserve = 0) {
+        const guardedPlans = {};
         for (const city of C.CITIES) {
             try {
                 const key = `${div}|${city}`;
@@ -2030,10 +2031,18 @@ export async function main(ns) {
                     const targets = useRound1Route() && div === C.DIV_AGRI
                         ? getExperimentalRound1AgriBoostTargets(city)
                         : getBoostTargets(div, city, factors, sizes, mats);
-                    await applyBoostMaterials(div, city, targets);
+                    if (div === C.DIV_AGRI && useRound1Route() && zeroDebtRound1Refill()) {
+                        guardedPlans[city] = { cap:cap*C.ROUND1_ROUTE_DYNAMIC_BOOST_MAX_TOTAL_USAGE_PCT, targets:Object.entries(targets) };
+                    } else await applyBoostMaterials(div, city, targets);
                 }
             }
             catch { }
+        }
+        // A newly affordable capacity purchase must not bypass the zero-debt
+        // boost budget, leave stale rates, or consume its protected cash floor.
+        if (Object.keys(guardedPlans).length) {
+            const events=await executeGuardedRefill(guardedPlans,[],true,minimumReserve);
+            for (const event of events??[]) log(ns,'INFO: R1 cash-backed capacity refresh '+event);
         }
     }
     //  Division helpers 
@@ -2338,9 +2347,10 @@ export async function main(ns) {
         }
         return {passes};
     }
-    async function executeGuardedRefill(plans, events, initial=false) {
+    async function executeGuardedRefill(plans, events, initial=false, minimumReserve=0) {
         // A low-cash skip makes no optional purchase or extra clock wait.
-        if (guardedRefillBudget().budget <= 0) return events.length ? events : null;
+        const initialFunds=guardedRefillBudget();
+        if (initialFunds.budget<=0 || initialFunds.funds<=minimumReserve) return events.length ? events : null;
         // Submit only immediately before the native PURCHASE state; START
         // changes market prices and settles the preceding expenditure.
         if (initial && !['START','PURCHASE'].includes(getCorpStateName())) {
@@ -2350,7 +2360,9 @@ export async function main(ns) {
         }
         if (getCorpStateName() !== 'PURCHASE' || !zeroDebtRound1Refill())
             return events.length ? events : null;
-        const {budget,reserve,funds} = guardedRefillBudget();
+        const current=guardedRefillBudget();
+        const funds=current.funds, reserve=Math.max(current.reserve,minimumReserve);
+        const budget=Math.min(current.budget,Math.max(0,funds-reserve));
         if (!(budget > 0)) return events.length ? events : null;
         const orders = [], cityRoom = {}, cityBoost = {};
         for (const [city, plan] of Object.entries(plans)) {
@@ -3433,6 +3445,12 @@ export async function main(ns) {
     }
     function getRound1ReinvestReserve(bestOffer) {
         const funds = Math.max(0, Number(c.getCorporation().funds ?? 0));
+        // On the zero-debt route the nominal $6–16B cash reserve can block
+        // affordable productive upgrades for hours. Protect actual pending
+        // essential input/operating requirements and the existing quarter-cash
+        // fraction instead; the actual native costs, action limits, and zero
+        // valuation-backed debt cap remain unchanged.
+        if (zeroDebtRound1Refill()) return Math.max(guardedRefillBudget().reserve, funds*.25);
         const progress = clamp(bestOffer / Math.max(getRound1Target(), 1), 0, 1.25);
         if (progress >= getRound1FreezeRatio())
             return Math.max(24e9, funds * 0.72);
@@ -3575,7 +3593,7 @@ export async function main(ns) {
             }
         }
         catch { }
-        await refreshBoosts(C.DIV_AGRI, AGRI_BOOST.factors, AGRI_BOOST.sizes, AGRI_BOOST.mats);
+        await refreshBoosts(C.DIV_AGRI, AGRI_BOOST.factors, AGRI_BOOST.sizes, AGRI_BOOST.mats, reserve);
         if (actionsTaken < C.ROUND1_REINVEST_MAX_ACTIONS) {
             const usage = getAgriWarehouseUsageSummary();
             const topUpWindowOpen = (bestOffer >= C.ROUND1_REINVEST_BOOST_TOPUP_TRIGGER &&
