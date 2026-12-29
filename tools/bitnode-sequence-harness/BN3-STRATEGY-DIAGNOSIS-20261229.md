@@ -24,7 +24,7 @@ Actual installs/credit exact; all other timings from 180s samples, first observe
 | 181260s (50h21m) | NMI + home4096 |
 | 193320s (53h42m) | Second investment accepted, observed fundingRound2, corporation funds7.365T |
 | 209700s (58h15m) | Third investment accepted, observed fundingRound3; corp funds14.913T |
-| 230040s (63h54m) | First public corporation, positive dividend cash53.341M, first hack≥1000 |
+| 230040s (63h54m) | First public corporation, positive dividend cash52.341M, first hack≥1000 |
 | 249660s (69h21m) | First cash≥100B |
 | 261900s (72h45m) | Daedalus membership, first hack≥2500 |
 | 263880s (73h18m) | Cash≥1T |
