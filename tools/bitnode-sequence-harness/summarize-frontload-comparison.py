@@ -9,9 +9,20 @@ def rows(p):
 def same(a,b,tol=.01):return abs(a-b)<=tol
 def inspect(lane):
     p=root/('frontload-'+lane)
+    m=dict(l.split("=",1) for l in (p/'manifest.txt').read_text().splitlines() if "=" in l) if (p/'manifest.txt').exists() else {}
+    cfg=json.loads(m.get('strategy_config','{}'))
+    if not (p/'workload.json').exists():
+        partial=[]
+        if (p/'samples.jsonl').exists():
+            for line in (p/'samples.jsonl').read_text(errors="replace").splitlines():
+                try:
+                    x=json.loads(line)
+                    if x.get('sequence') and not x.get('postError') and not x.get('postTransition') and 0<=x['seconds']<=horizon and abs(x['cycles']/5-x['seconds'])<1e-6:partial.append(x)
+                except (ValueError,KeyError):pass
+        terminal='wall_censored' if m.get('exit_code') in ('124','137') else 'unverified_or_incomplete'
+        result={'lane':lane,'config':cfg,'terminal':terminal,'problems':['native workload result absent; no verified credit'],'clean':False,'lastValidSeconds':partial[-1]['seconds'] if partial else None,'nativeRows':len(partial),'firstCredit':None}
+        print('FRONTLOAD_ARM '+json.dumps(result,separators=(',',':')));return result
     r=json.loads((p/'workload.json').read_text())
-    m=dict(l.split("=",1) for l in (p/'manifest.txt').read_text().splitlines() if "=" in l)
-    cfg=json.loads(m['strategy_config'])
     problems=[]
     def require(ok,label):
         if not ok:problems.append(label)
@@ -66,6 +77,21 @@ def inspect(lane):
     clean=m.get('exit_code')=='0' and not any(r[k] for k in ('errors','nativeErrors','consoleErrors')) and not r['terminalNativeError'] and not r['sequenceFailure'] and r['cleanupClock']['valid']
     credit=r.get('firstCreditStop')
     first_verified=bool(credit and credit['verified'] and credit['credit']=='3.1' and credit['from']==3 and credit['to']==3 and credit.get('goalReached') is False and credit['before']=={'1':2,'4':3,'5':1} and credit['after']=={'1':2,'3':1,'4':3,'5':1} and len(events)==1 and events[0]==credit and r['terminalPersistent']['sourceFiles']==credit['after'] and credit['actualNodeReset']>credit['previousNodeReset'])
+    prefixVerified=None
+    if mode=='tier1':
+        proof=pathlib.Path('startup-proof')/('frontload-'+lane)
+        old=json.loads(next(proof.rglob('workload.json')).read_text())
+        previous=rows(next(proof.rglob('samples.jsonl')))
+        pfx=[x for x in actual if x['seconds']<=8100]
+        oldclock=old['startingProfile']
+        require(r['startingProfile']==oldclock,'exact startup native initial profile')
+        node_start=old['uiCashModel']['events'][0]['nodeReset']
+        prefixEvents=[x for x in modeled if x['at']<=node_start+8100000]
+        prefixResets=[x for x in resets if x['gameResetAt']<=8100]
+        prefixObs=[x for x in obs if x['seconds']<=8100]
+        rngmark=marks('FRONTLOAD_PREFIX_RNG')
+        prefixVerified=(len(pfx)==45 and pfx==previous and prefixEvents==old['uiCashModel']['events'] and prefixResets==old['resetHistory'] and prefixObs==old['frontloadRecords'] and r.get('frontloadPrefixRng')==old['seed'] and rngmark==[{'seconds':8100,'seed':old['seed']}])
+        require(prefixVerified,'exact prior native 8100s prefix state, model events, actual resets, transaction records, RNG')
     if mode=='gate':
         ev=r.get('sharedRamEvents',[])
         factionOutputSamples=sum(1 for x in actual if x.get('affordableAugs') is not None)
@@ -87,15 +113,15 @@ def inspect(lane):
         elif 'Exceeded timeout of 9000000 ms' in log or m.get('exit_code') in ('124','137'):terminal='wall_censored'
         elif clean and last.get('seconds')==horizon and not credit:terminal='game_censored'
         else:terminal='unverified_or_incomplete'
-    out={'lane':lane,'config':cfg,'terminal':terminal,'problems':problems,'clean':clean,'lastValidSeconds':last.get('seconds'),'productive':productive,'homeRam':last.get('homeRam'),'homeCores':last.get('homeCores'),'cash':last.get('cash'),'hack':last.get('hack'),'nodeIncome':nonmodel,'bootstrap':receipt,'nativeResets':len(resets),'firstCredit':credit,'modelPayouts':payouts,'modelRestarts':restarts,'cleanup':r['cleanupClock'],'nativeError':r['terminalNativeError'],'rngAtCleanup':r['seed'],'nativeRows':len(actual),'errorCounts':{k:len(r[k]) for k in ('errors','nativeErrors','consoleErrors')},'factionOutputSamples':factionOutputSamples if mode=='gate' else None,'contractorScans':scans if mode=='gate' else None}
+    out={'lane':lane,'config':cfg,'terminal':terminal,'problems':problems,'clean':clean,'lastValidSeconds':last.get('seconds'),'productive':productive,'homeRam':last.get('homeRam'),'homeCores':last.get('homeCores'),'cash':last.get('cash'),'hack':last.get('hack'),'nodeIncome':nonmodel,'bootstrap':receipt,'nativeResets':len(resets),'firstCredit':credit,'modelPayouts':payouts,'modelRestarts':restarts,'cleanup':r['cleanupClock'],'nativeError':r['terminalNativeError'],'rngAtCleanup':r['seed'],'nativeRows':len(actual),'historical8100PrefixVerified':prefixVerified,'prefixRng':r.get('frontloadPrefixRng'),'errorCounts':{k:len(r[k]) for k in ('errors','nativeErrors','consoleErrors')},'factionOutputSamples':factionOutputSamples if mode=='gate' else None,'contractorScans':scans if mode=='gate' else None}
     timing=rows(p/'host-timing.jsonl')
     out['measuredProcessingSeconds']=sum(x['advanceMs']+x['observeMs']+x['journalMs'] for x in timing)/1000
     print('FRONTLOAD_ARM '+json.dumps(out,separators=(',',':')))
     return out
 arms={lane:inspect(lane) for lane in ('control','frontload')}
 a,b=arms.values();diff={k for k in a['config'] if a['config'][k]!=b['config'][k]}
-assert diff=={'frontload-home-pilot'},diff
-ok=all(x['terminal']==('clean_startup' if mode=='gate' else 'verified_first_credit') for x in arms.values())
+cfg_ok=bool(a['config'] and b['config'] and diff=={'frontload-home-pilot'})
+ok=cfg_ok and all(x['terminal']==('clean_startup' if mode=='gate' else 'verified_first_credit') for x in arms.values())
 pair={'mode':mode,'bothVerified':ok,'configDiff':sorted(diff),'controlTerminal':a['terminal'],'frontloadTerminal':b['terminal'],'controlLastValid':a['lastValidSeconds'],'frontloadLastValid':b['lastValidSeconds']}
 if mode=='tier1' and ok:
     ac=a['firstCredit']['seconds'];bc=b['firstCredit']['seconds'];pair.update({'controlNativeSeconds':ac,'frontloadNativeSeconds':bc,'savedSeconds':ac-bc,'shorterPercent':100*(ac-bc)/ac})
