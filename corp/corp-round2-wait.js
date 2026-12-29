@@ -830,7 +830,7 @@ export async function main(ns) {
                 ? C.ROUND2_BN3_HIGH_BUDGET_BOOTSTRAP_ACTIONS_STABLE
                 : C.ROUND2_BN3_HIGH_BUDGET_BOOTSTRAP_ACTIONS_WEAK;
         }
-        function isBn3HighBudgetProductCycleReady(bestOffer = 0, stagnantChecks = 0) {
+        function isBn3HighBudgetProductCycleReady(bestOffer = 0, stagnantChecks = 0, allowCreatorMinimum = false) {
             if (!useBn3HighBudgetRound2() || !hasDiv(C.DIV_TOBACCO))
                 return true;
             if (!isBn3HighBudgetPostfillUnlocked())
@@ -840,7 +840,7 @@ export async function main(ns) {
                 return true;
             if (isBn3HighBudgetLateSpikeReady())
                 return true;
-            if (!isBn3HighBudgetProductQualityReady())
+            if (!isBn3HighBudgetProductQualityReady(allowCreatorMinimum))
                 return false;
             const offer = getEffectiveBn3BestOffer(bestOffer);
             const finance = getRound2FinanceSnapshot();
@@ -3177,7 +3177,10 @@ export async function main(ns) {
             if (useBn3HighBudgetRound2() && finishedProducts > 0 && hasOpenSlot) {
                 const affordable = Math.max(0, funds - Math.max(0, Number(getRound2Reserve(bestOffer, false) ?? 0)));
                 if (affordable >= R2W.ROUND2_BN3_HIGH_BUDGET_PRODUCT_INVEST_MIN) {
-                    return Math.max(R2W.ROUND2_BN3_HIGH_BUDGET_PRODUCT_INVEST_MIN, Math.min(desired, affordable));
+                    // A spare-slot product is a cashflow experiment; retain the
+                    // native minimum and reserve but cap exposure until realized demand.
+                    const minimum = R2W.ROUND2_BN3_HIGH_BUDGET_PRODUCT_INVEST_MIN;
+                    return Math.max(minimum, Math.min(desired, affordable, 2.5e9, Math.max(minimum, affordable * 0.4)));
                 }
             }
             return desired;
@@ -3201,17 +3204,38 @@ export async function main(ns) {
                 return false;
             return getHighestTobaccoProductVersion() >= C.ROUND2_BN3_LEAN_TOB_PRODUCT_FREEZE_VERSION;
         }
-        function ensureTobaccoProduct(reserve = 0, bestOffer = 0, stagnantChecks = 0) {
+        function hasRealizedTobaccoDemandForFreeSlot() {
+            try {
+                const cities = c.getDivision(C.DIV_TOBACCO).cities;
+                let production = 0, sold = 0, stock = 0;
+                for (const product of tobaccoProducts()) for (const city of cities) {
+                    const p = c.getProduct(C.DIV_TOBACCO, city, product);
+                    if (Number(p.developmentProgress) < 100) continue;
+                    production += Math.max(0, Number(p.productionAmount));
+                    sold += Math.max(0, Number(p.actualSellAmount));
+                    stock += Math.max(0, Number(p.stored));
+                }
+                return Number.isFinite(production+sold+stock) && production > 0 &&
+                    sold >= production * 0.90 && stock <= production * C.CYCLE_SECS * 1.5;
+            } catch { return false; }
+        }
+        function ensureTobaccoProduct(reserve = 0, bestOffer = 0, stagnantChecks = 0, freeSlotsOnly = false) {
             if (!hasDiv(C.DIV_TOBACCO) || hasActiveTobaccoDevelopment())
                 return;
             if (shouldFreezeBn3LeanTobaccoProductCycle(bestOffer))
                 return;
-            const productQualityHold = getBn3HighBudgetProductQualityHoldReason();
+            if (tobaccoProducts().length > 0 && tobaccoProducts().length < getTobaccoProductCapacity() && !hasRealizedTobaccoDemandForFreeSlot()) return;
+            // A free slot does not replace a productive product. Keep the existing
+            // stricter creator/support quality check for retirement and all other callers.
+            const strictQualityHold = getBn3HighBudgetProductQualityHoldReason();
+            const relaxedFreeSlotQuality = strictQualityHold != null && useBn3HighBudgetRound2() &&
+                tobaccoProducts().length < getTobaccoProductCapacity();
+            const productQualityHold = relaxedFreeSlotQuality ? getBn3HighBudgetProductQualityHoldReason(true) : strictQualityHold;
             if (productQualityHold) {
                 noteBn3Gate('product-quality', `BN3 high-budget product quality hold active - delaying the next Tobacco product until offices catch up (${productQualityHold}).`);
                 return;
             }
-            if (!isBn3HighBudgetProductCycleReady(bestOffer, stagnantChecks)) {
+            if (!isBn3HighBudgetProductCycleReady(bestOffer, stagnantChecks, relaxedFreeSlotQuality)) {
                 noteBn3Gate('product-cycle', 'BN3 high-budget product cycle hold active - pausing new Tobacco product spending until cashflow and valuation recover.');
                 return;
             }
@@ -3219,13 +3243,14 @@ export async function main(ns) {
                 const invest = getTobaccoProductInvestment(bestOffer);
                 const funds = c.getCorporation().funds;
                 if (funds - invest < reserve) {
-                    kickCorpProductWorker(reserve, bestOffer, stagnantChecks);
+                    if (!relaxedFreeSlotQuality && !freeSlotsOnly) kickCorpProductWorker(reserve, bestOffer, stagnantChecks);
                     return;
                 }
                 const capacity = getTobaccoProductCapacity();
                 const products = tobaccoProducts();
                 const name = nextTobaccoProductName();
                 if (products.length >= capacity) {
+                    if (relaxedFreeSlotQuality || freeSlotsOnly) return;
                     const cycleReady = isLeanTobaccoProductCycleReady(bestOffer, stagnantChecks);
                     if (!cycleReady)
                         return;
@@ -3237,7 +3262,7 @@ export async function main(ns) {
                 }
                 c.makeProduct(C.DIV_TOBACCO, C.HQ_CITY, name, invest / 2, invest / 2);
                 lastTobaccoProductError = '';
-                log(ns, `INFO: Started product ${name} with ${formatMoney(invest)} investment [route ${useBn3HighBudgetRound2() ? 'high' : (useBn3LeanTobRound2() ? 'lean' : 'classic')}].`, true, 'info');
+                log(ns, `INFO: Started product ${name} with ${formatMoney(invest)} investment [route ${useBn3HighBudgetRound2() ? 'high' : (useBn3LeanTobRound2() ? 'lean' : 'classic')}${relaxedFreeSlotQuality ? ', creator minimum free-slot' : ''}].`, true, 'info');
             }
             catch (e) {
                 const msg = e?.message ?? String(e);
@@ -3245,7 +3270,7 @@ export async function main(ns) {
                     lastTobaccoProductError = msg;
                     log(ns, `WARN: Could not start Tobacco product: ${msg}`, true, 'warning');
                 }
-                kickCorpProductWorker(reserve, bestOffer, stagnantChecks);
+                if (!relaxedFreeSlotQuality && !freeSlotsOnly) kickCorpProductWorker(reserve, bestOffer, stagnantChecks);
             }
         }
         function getBn3LeanTobaccoProductReserve(baseReserve) {
@@ -3885,13 +3910,14 @@ export async function main(ns) {
             }
             return useAggressiveRound2Targets() ? C.ROUND2_TOB_SUPPORT_OFFICE_AGGR : C.ROUND2_TOB_SUPPORT_OFFICE;
         }
-        function getBn3HighBudgetProductQualityHoldReason() {
+        function getBn3HighBudgetProductQualityHoldReason(allowCreatorMinimum = false) {
             if (!useBn3HighBudgetRound2() || !hasDiv(C.DIV_TOBACCO))
                 return null;
             const { finishedProducts } = getTobaccoProductStats();
             if (finishedProducts <= 0)
                 return null;
-            const hqTarget = getRound2TobaccoHQTargetSize();
+            const openSlotMinimum = allowCreatorMinimum && tobaccoProducts().length < getTobaccoProductCapacity();
+            const hqTarget = openSlotMinimum ? R2W.ROUND2_BN3_HIGH_BUDGET_TOB_HQ_POST_V1 : getRound2TobaccoHQTargetSize();
             const supportTarget = getRound2TobaccoSupportTargetSize();
             try {
                 const hqOffice = c.getOffice(C.DIV_TOBACCO, C.HQ_CITY);
@@ -3904,6 +3930,7 @@ export async function main(ns) {
             catch {
                 return `HQ 0/${hqTarget}`;
             }
+            if (openSlotMinimum) return null;
             for (const city of C.CITIES) {
                 if (city === C.HQ_CITY)
                     continue;
@@ -3921,8 +3948,8 @@ export async function main(ns) {
             }
             return null;
         }
-        function isBn3HighBudgetProductQualityReady() {
-            return getBn3HighBudgetProductQualityHoldReason() == null;
+        function isBn3HighBudgetProductQualityReady(allowCreatorMinimum = false) {
+            return getBn3HighBudgetProductQualityHoldReason(allowCreatorMinimum) == null;
         }
         function getRound2TobaccoSupportJobs(size = getRound2TobaccoSupportTargetSize()) {
             const { finishedProducts } = getTobaccoProductStats();
@@ -7383,6 +7410,9 @@ export async function main(ns) {
             const upgradeBuiltOut = isBn3Round2UpgradeBuiltOut();
             const warehouseBuiltOut = isBn3Round2WarehouseBuiltOut();
             const materialFilled = isBn3Round2MaterialFilled();
+            if (!expandedTobacco && materialFilled && hasDiv(C.DIV_TOBACCO) &&
+                getTobaccoProductStats().finishedProducts > 0 && tobaccoProducts().length < getTobaccoProductCapacity())
+                ensureTobaccoProduct(reserve, bestOffer, stagnantChecks, true);
             const postfillUnlocked = isBn3HighBudgetPostfillUnlocked();
             const postfillActive = materialFilled || postfillUnlocked;
             const postfillSales = useBn3PostfillSales();
