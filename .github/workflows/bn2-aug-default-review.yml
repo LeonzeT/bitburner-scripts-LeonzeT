@@ -1,4 +1,4 @@
-name: BN2 automatic augmentation threshold review (isolated)
+name: BN2 automatic augmentation threshold review (isolated fixture retry)
 on:
   push:
     branches: [bb-bn2-aug-default-review]
@@ -23,6 +23,8 @@ jobs:
           git merge-base --is-ancestor "$base" HEAD
           git diff --exit-code "$base" HEAD -- . ':!autopilot.js' ':!helpers.js' ':!tools/bn2-aug-default-review/' ':!.github/workflows/bn2-aug-default-review.yml'
           git diff --check "$base" HEAD
+          test "$(git hash-object autopilot.js)" = a31fe6deb3455282a5f986240c31f6487a81e083
+          test "$(git hash-object helpers.js)" = c7f8e0db2e6424814732d6c6a336c14c9467a5ac
           node --check autopilot.js
           node --check helpers.js
           mkdir -p review-evidence
@@ -31,11 +33,13 @@ jobs:
       - name: Existing stable regression tests where available
         run: |
           set -euo pipefail
-          if [[ -d tests ]]; then
+          if [[ -d tests ]] && [[ -n "$(find tests -type f -name '*.test.mjs' -print -quit)" ]]; then
             find tests -type f -name '*.test.mjs' -print0 | while IFS= read -r -d '' test; do
               echo "STABLE_REGRESSION_TEST $test"
               timeout 90s node "$test"
             done | tee review-evidence/stable-regressions.log
+          else
+            echo 'No existing *.test.mjs suite in stable checkout; native fixture and source checks are the regression evidence.' | tee review-evidence/stable-regressions.log
           fi
       - name: Actual native compiled autopilot startup, config and augmentation/node callbacks
         run: |
