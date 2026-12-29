@@ -1,0 +1,45 @@
+name: Read-only long native R2 controller audit
+on:
+  push:
+    branches: [bb-corporation-native-matrix-pilot]
+    paths: [.github/workflows/corp-r2-long-baseline-audit.yml]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api repos/${{ github.repository }}/actions/artifacts/18187995148/zip >/tmp/bn5.zip
+          gh api repos/${{ github.repository }}/actions/artifacts/18187526828/zip >/tmp/bn9.zip
+          gh api repos/${{ github.repository }}/actions/artifacts/18186569521/zip >/tmp/bn3.zip
+          echo '9adb55145aab616dbc622c2d296cc6f08abfe9d512cb35b2f3c0210686fbe440  /tmp/bn5.zip' | sha256sum -c
+          echo 'abfea9b5ae56c67be7a6916ed6f22d68560261544047195f087c46718882e4b1  /tmp/bn9.zip' | sha256sum -c
+          echo '7468b3f039c9a28b1e2909b7dc5bf01cd53c033990b574128d54126c780756c6  /tmp/bn3.zip' | sha256sum -c
+          python - <<'PY'
+          import json,zipfile,collections
+          for n in [3,5,9]:
+            d=json.loads(zipfile.ZipFile('/tmp/bn'+str(n)+'.zip').read(str(n)+'-fresh.json'))
+            logs=[l for l in d['logJournal'] if 'round2' in l['name']]
+            def report(label,ls):
+              print('LONG_R2_LOG_COUNT',n,label,len(ls))
+              for l in ls[:4]+ls[-4:]:print('LONG_R2_LOG',n,label,json.dumps(l))
+            report('productQualityHold',[l for l in logs if 'product quality hold' in l['line'].lower()])
+            report('productCycleHold',[l for l in logs if 'product cycle hold' in l['line'].lower()])
+            report('startedProduct',[l for l in logs if 'started product' in l['line'].lower()])
+            report('dynamicLateWait',[l for l in logs if 'dynamic late waiting' in l['line'].lower()])
+            report('dynamicLateEval',[l for l in logs if 'dynamic late' in l['line'].lower() and 'waiting' not in l['line'].lower()])
+            report('scale',[l for l in logs if 'Round 2 scaling:' in l['line']])
+            firstFill=next((l for l in logs if 'fill=yes' in l['line']),None)
+            print('LONG_R2_FIRST_FILL',n,json.dumps(firstFill))
+            for s in d['rows']+[d['last']]:
+              if s['seconds']<1000 or not (s['seconds']%3600 in range(0,20) or s['seconds']==43200):continue
+              tobacco=next((x for x in s['divisions'] if x['name']=='Tobacco'),None)
+              if not tobacco:continue
+              office=[(z['city'],z['office']['size'],z['office']['num'],z['office']['jobs']) for z in tobacco['cities'] if z['office']]
+              print('LONG_R2_SAMPLE',n,json.dumps({'t':s['seconds'],'funds':s['funds'],'offer':s['offer']['funds'],'rp':tobacco['rp'],'products':[(p['name'],p['progress'],p['rating'],p['design'],p['advertising']) for p in tobacco['products']],'office':office,'rev':tobacco['revenue'],'expenses':tobacco['expenses']}))
+          PY
