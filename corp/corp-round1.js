@@ -1761,8 +1761,14 @@ export async function main(ns) {
             });
             if (rows.some(m=>![m.stored,m.price,m.size,m.factor].every(Number.isFinite))) continue;
             const usedBoost=rows.reduce((s,m)=>s+m.stored*m.size,0);
+            const pendingInput=Object.keys(ROUND1_AGRI_REQUIRED).reduce((sum,mat)=>{
+                const m=c.getMaterial(C.DIV_AGRI,city,mat);
+                return sum+Math.max(0,Number(m.buyAmount))*C.CYCLE_SECS*getMaterialSize(mat);
+            },0);
+            const observed=Math.max(0,c.getMaterial(C.DIV_AGRI,city,'Food').productionAmount,c.getMaterial(C.DIV_AGRI,city,'Plants').productionAmount,Number(agriSupplyProdHints[city]??0));
+            const inputHeadroom=getRound1InputHeadroom(city,wh,observed).netReserve;
             const room=Math.max(0,Math.min(wh.size*strategy.boostSpace-usedBoost,
-                pressure.boostSpace-usedBoost,wh.size-wh.sizeUsed-pressure.inputCatchupSpace-pressure.productSpikeSpace-pressure.safetySpace));
+                pressure.boostSpace-usedBoost,wh.size-wh.sizeUsed-Math.max(pendingInput,pressure.inputCatchupSpace)-Math.max(inputHeadroom,pressure.productSpikeSpace)-pressure.safetySpace));
             if(room>0)work.push({city,rows,room});
         }
         if(!work.length)return null;
