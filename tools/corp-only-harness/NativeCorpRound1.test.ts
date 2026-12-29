@@ -191,6 +191,8 @@ test.each(selected)("native R1 BN%s %s",async(node,scenario)=>{
   expect(profile.node).toBe(node);expect(Number(profile.live.CorporationValuation)).toBeGreaterThan(0);
   const horizon=Number(process.env.CORP_HORIZON||7200),start=Date.now(),rows:any[]=[],workers:any[]=[];
   let accepted:any=null,best=0,previousRound=corp.fundingRound,prev:any=null;
+  const dense:any[]=[],logJournal:any[]=[],logTail=new Map<number,string>();
+  const denseOn=process.env.CORP_DENSE==='1';
   const observe=(w:any)=>workers.push({name:w.name,pid:w.pid,at:(Date.now()-start)/1000,args:w.scriptRef.args});
   workerScripts.set=function(pid,w){observe(w);return originalSet.call(this,pid,w)};
   const snap=()=>{const d=corp.divisions.get("Agriculture"), offer=corp.getInvestmentOffer();return {seconds:(Date.now()-start)/1000,phase:txt(ROOT_PHASE),offer:offer.funds,round:offer.round,funds:corp.funds,valuation:corp.valuation,revenue:corp.revenue,expenses:corp.expenses,divisions:[...corp.divisions.keys()],
@@ -203,6 +205,14 @@ test.each(selected)("native R1 BN%s %s",async(node,scenario)=>{
     const offer=corp.getInvestmentOffer();
     if(!accepted&&corp.fundingRound!==previousRound){accepted={prior:prev,observed:snap(),before};previousRound=corp.fundingRound;}
     else if(!accepted) {best=Math.max(best,offer.funds);prev={seconds:(Date.now()-start)/1000,offer:offer.funds,funds:corp.funds,round:corp.fundingRound};}
+    if(denseOn){
+      const at=(Date.now()-start)/1000;
+      if((Date.now()-start)%1000===0) dense.push(snap());
+      for(const w of workerScripts.values()){
+        const ls=w.scriptRef.logs,old=logTail.get(w.pid),last=ls[ls.length-1];
+        if(last&&last!==old){const i=old?ls.lastIndexOf(old):-1;for(const line of ls.slice(i+1))if(/Round 1 debug:|Round-1 route pressure relief|Round-1 route spend|Round-1 route waiting|Accepted Round 1/.test(String(line)))logJournal.push({at,pid:w.pid,line});logTail.set(w.pid,last)}
+      }
+    }
   },200);
   launch("corp/corp-round1.js",["--no-tail"]);
   let handoffAt:number|null=null;
@@ -214,7 +224,7 @@ test.each(selected)("native R1 BN%s %s",async(node,scenario)=>{
   }
   const last=snap(), logs=[...workerScripts.values()].map(w=>({name:w.name,logs:w.scriptRef.logs.slice(-20)}));
   const result={node,scenario,seed:Number(process.env.HACK_SEED||0),profile:profile.live.CorporationValuation,initialFunds,horizon,terminal:accepted&&handoffAt!==null?"accepted-and-handoff":ErrorState.Errors.length||consoleErrors.length?"error":accepted?"accepted-no-handoff":"censored",accepted,handoffAt,best,last,workers,logs,errors:ErrorState.Errors.map(x=>({script:x.scriptName,message:x.message})),consoleErrors};
-  writeFileSync(resolve(process.env.CORP_RESULT_DIR!,node+"-"+scenario+".json"),JSON.stringify({result,rows}));
+  writeFileSync(resolve(process.env.CORP_RESULT_DIR!,node+"-"+scenario+".json"),JSON.stringify({result,rows,dense,logJournal}));
   console.log("CORP_R1_RESULT "+JSON.stringify({...result,last:{...last,agri:undefined},accepted:accepted?{...accepted,observed:{...accepted.observed,agri:undefined}}:null,logs:logs.map(x=>({name:x.name,logs:x.logs.slice(-4)}))}));
   expect(Player.corporation).toBe(corp);noErrors();expect(consoleErrors).toEqual([]);
   if(accepted){expect(accepted.observed.round).toBe(2);expect(accepted.observed.funds).toBeGreaterThanOrEqual(100e9-1);expect(handoffAt).not.toBeNull();}
