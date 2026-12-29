@@ -5,6 +5,7 @@ on:
     paths: ['.github/workflows/bitnode-indexed-timer-semantics.yml']
 permissions:
   contents: read
+  actions: read
 jobs:
   semantics:
     runs-on: ubuntu-latest
@@ -14,6 +15,14 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
+      - uses: actions/download-artifact@v4
+        with:
+          name: index-semantics
+          run-id: 52490777712
+          github-token: ${{ github.token }}
+          path: prior-setup-failure
+      - name: Inspect prior setup failure
+        run: cat prior-setup-failure/npm.log
       - name: Pinned native dependency and actual mutation/callback parity
         env:
           HACK_HOST_YIELD_IMMEDIATE: '1'
@@ -27,7 +36,40 @@ jobs:
           git clone --quiet --depth 1 --branch v3.0.2 https://github.com/bitburner-official/bitburner-src.git "$RUNNER_TEMP/index-engine"
           cd "$RUNNER_TEMP/index-engine"
           test "$(git rev-parse HEAD)" = 5b36fe243bf74d3b667a9224f3a8579e61b24f28
-          npm ci --ignore-scripts --no-audit --no-fund > "$OUT/npm.log" 2>&1
+          # Standalone semantics needs only the exact fake-timers dependency
+          # closure, not the entire native engine build tree. Reuse resolved
+          # URLs and integrity hashes from the actual pinned game lockfile.
+          node - <<'JS'
+          const fs=require("node:fs"),lock=JSON.parse(fs.readFileSync("package-lock.json","utf8"));
+          const packages={},root="node_modules/@sinonjs/fake-timers";
+          function resolveDependency(from,name){
+            let at=from;
+            while(at){
+              const next=at+"/node_modules/"+name;
+              if(lock.packages[next])return next;
+              const i=at.lastIndexOf("/node_modules/");
+              at=i>=0?at.slice(0,i):"";
+            }
+            const next="node_modules/"+name;
+            if(!lock.packages[next])throw Error("Missing pinned dependency "+name);
+            return next;
+          }
+          function add(p){
+            if(packages[p])return;
+            const old=lock.packages[p];if(!old||!old.integrity||!old.resolved)throw Error("Unpinned "+p);
+            const copy={...old};delete copy.dev;delete copy.devOptional;delete copy.optional;
+            packages[p]=copy;
+            for(const d of Object.keys(copy.dependencies||{}))add(resolveDependency(p,d));
+          }
+          add(root);
+          const version=packages[root].version;
+          if(version!=="10.3.0")throw Error("Wrong pinned version "+version);
+          const pkg={name:"pinned-timer-semantics",version:"1.0.0",dependencies:{"@sinonjs/fake-timers":version}};
+          fs.writeFileSync("package.json",JSON.stringify(pkg));
+          fs.writeFileSync("package-lock.json",JSON.stringify({name:pkg.name,version:pkg.version,lockfileVersion:3,requires:true,packages:{"":pkg,...packages}}));
+          console.log("INDEX_LOCK_CLOSURE "+JSON.stringify(Object.fromEntries(Object.entries(packages).map(([p,x])=>[p,x.version]))));
+          JS
+          npm ci --ignore-scripts --no-audit --no-fund > "$OUT/npm.log" 2>&1 || { cat "$OUT/npm.log"; exit 1; }
           cp "$HARNESS/TimerQueueSemantics.cjs" "$HARNESS/TimerQueueIndexSemantics.cjs" .
           node - <<'JS'
           const fs=require("node:fs");
