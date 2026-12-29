@@ -884,6 +884,7 @@ export async function main(ns) {
     const round1ExperimentalBoostTrimActive = {};
     const round1ExperimentalBoostTrimMode = {};
     const round1ExperimentalBoostTrimSellRates = {};
+    const guardedRefillOrders = [];
     const teaCooldownByOffice = {};
     const partyCooldownByOffice = {};
     //  Lock
@@ -920,6 +921,7 @@ export async function main(ns) {
     }
     ns.tprint(`INFO: Round1 lock acquired - pid=${ns.pid}`);
     ns.atExit(() => { try {
+        clearGuardedRefillOrders();
         ns.rm(WORKER_LOCK, 'home');
     }
     catch { } });
@@ -2239,6 +2241,103 @@ export async function main(ns) {
             Number(currentOffer ?? 0) >= Number(bestOffer ?? 0) * C.ROUND1_ROUTE_BOOST_PRESERVE_NEAR_BEST_PCT &&
             Number(stagnantChecks ?? 0) <= C.ROUND1_ROUTE_BOOST_PRESERVE_MAX_STAGNATION;
     }
+    // Only the zero valuation-backed debt lane is changed in this pilot. The
+    // normal high/medium valuation refill path is retained as a control.
+    function zeroDebtRound1Refill() {
+        const offer = c.getInvestmentOffer();
+        return offer.round === 1 && privateLimit(policy, 1, offer, C.ROUND1_REINVEST_MATERIAL_DEBT) === 0;
+    }
+    function clearGuardedRefillOrders() {
+        for (const [city, mat] of guardedRefillOrders.splice(0)) {
+            try { c.buyMaterial(C.DIV_AGRI, city, mat, 0); } catch { }
+        }
+    }
+    // Read mandatory input orders but never change them. Keep the existing
+    // prep buffer plus the larger of one measured expense cycle or the actual
+    // pending input order. PURCHASE follows START, where native funds settle.
+    function guardedRefillBudget() {
+        const corp = c.getCorporation();
+        let inputs = 0;
+        for (const city of C.CITIES) {
+            if (!c.hasWarehouse(C.DIV_AGRI, city)) continue;
+            for (const mat of Object.keys(ROUND1_AGRI_REQUIRED)) {
+                const info = c.getMaterial(C.DIV_AGRI, city, mat);
+                const amount = Number(info.buyAmount), price = Number(info.marketPrice);
+                if (!Number.isFinite(amount) || !Number.isFinite(price) || amount < 0 || price < 0)
+                    return {budget:0,reserve:Infinity,funds:Number(corp.funds)};
+                inputs += amount * C.CYCLE_SECS * price;
+            }
+        }
+        const reserve = Math.max(C.ROUND1_ROUTE_PREP_RESERVE_BUFFER, getExperimentalRound1PrepCashReserve()) +
+            Math.max(inputs, Math.max(0, Number(corp.expenses ?? 0)) * C.CYCLE_SECS);
+        const funds = Number(corp.funds ?? 0);
+        const debt = privateLimit(policy, 1, c.getInvestmentOffer(), C.ROUND1_REINVEST_MATERIAL_DEBT);
+        return {budget: Number.isFinite(funds) && Number.isFinite(reserve) && debt === 0 ? Math.max(0, funds - reserve) : 0, reserve, funds};
+    }
+    async function executeGuardedRefill(plans, events) {
+        // A low-cash skip makes no optional purchase or extra clock wait.
+        if (guardedRefillBudget().budget <= 0) return events.length ? events : null;
+        // Submit only immediately before the native PURCHASE state; START
+        // changes market prices and settles the preceding expenditure.
+        if (getCorpStateName() === 'START') {
+            if (await c.nextUpdate() !== 'START') return events.length ? events : null;
+        }
+        if (getCorpStateName() !== 'PURCHASE' || !zeroDebtRound1Refill())
+            return events.length ? events : null;
+        const {budget,reserve,funds} = guardedRefillBudget();
+        if (!(budget > 0)) return events.length ? events : null;
+        const orders = [];
+        for (const [city, plan] of Object.entries(plans)) {
+            const wh = c.getWarehouse(C.DIV_AGRI, city);
+            let inputSpace = 0;
+            for (const mat of Object.keys(ROUND1_AGRI_REQUIRED)) {
+                const info = c.getMaterial(C.DIV_AGRI, city, mat);
+                inputSpace += Math.max(0,Number(info.buyAmount)) * C.CYCLE_SECS * getMaterialSize(mat);
+            }
+            let room = Math.max(0, Math.min(plan.cap - wh.sizeUsed, wh.size - wh.sizeUsed - inputSpace));
+            for (const [mat,target] of plan.targets) {
+                const info = c.getMaterial(C.DIV_AGRI, city, mat);
+                const stored = Number(info.stored), price = Number(info.marketPrice);
+                const size = getPhysicalMaterialSize(mat, C.ROUND1_ROUTE_BOOST_TRIM_SIZES[mat] ?? 0);
+                if (![stored,price,size,room].every(Number.isFinite) || !(price > 0 && size > 0 && room > 0)) continue;
+                const need = Math.max(0, Math.min(target-stored, Math.floor(room/size)));
+                if (need <= 0) continue;
+                room -= need * size;
+                orders.push({city,mat,stored,price,need});
+            }
+        }
+        const quoted = orders.reduce((sum,o)=>sum+o.need*o.price,0);
+        if (!(Number.isFinite(quoted) && quoted>0)) return events.length ? events : null;
+        // Proportional allocation prevents a single early city exhausting
+        // the corporation's budget. All native quotes are from this PURCHASE.
+        const scale = Math.min(1,budget/quoted);
+        let plannedCost = 0, actualCost = 0, actualUnits = 0;
+        try {
+            for (const o of orders) {
+                o.units = Math.floor(o.need*scale);
+                if (!(o.units>0)) continue;
+                plannedCost += o.units*o.price;
+                if (plannedCost > budget + 1e-6) throw Error('Guarded R1 refill exceeded aggregate budget');
+                guardedRefillOrders.push([o.city,o.mat]);
+                c.buyMaterial(C.DIV_AGRI,o.city,o.mat,o.units/C.CYCLE_SECS);
+            }
+            if (guardedRefillOrders.length === 0) return events.length ? events : null;
+            if (await c.nextUpdate() !== 'PURCHASE') throw Error('Guarded R1 refill missed native PURCHASE');
+            for (const o of orders) {
+                if (!(o.units>0)) continue;
+                const delta = Math.max(0,Number(c.getMaterial(C.DIV_AGRI,o.city,o.mat).stored)-o.stored);
+                actualUnits += delta;
+                actualCost += delta*o.price;
+            }
+        } finally {
+            clearGuardedRefillOrders();
+        }
+        // Native expenditure is posted on START. Do not start another
+        // discretionary refresh using the balance before settlement.
+        while (await c.nextUpdate() !== 'START') { /* native state boundary */ }
+        events.push(`Guarded Round-1 boost refill actual units ${actualUnits.toFixed(2)}, quoted cost ${formatMoney(actualCost)}, planned ${formatMoney(plannedCost)}, budget ${formatMoney(budget)}, reserve ${formatMoney(reserve)}, funds ${formatMoney(funds)} -> ${formatMoney(c.getCorporation().funds)}.`);
+        return events;
+    }
     function manageExperimentalRound1BoostTrim(bestOffer = 0, currentOffer = 0, stagnantChecks = 0, maintenanceOnly = false) {
         if (!useRound1Route() || !hasDiv(C.DIV_AGRI)) {
             stopExperimentalRound1BoostTrim();
@@ -2247,6 +2346,8 @@ export async function main(ns) {
         const events = [];
         const corpState = String(c.getCorporation().nextState ?? '');
         const preserveOffer = shouldPreserveExperimentalRound1Offer(bestOffer, currentOffer, stagnantChecks);
+        const guardedRefill = !maintenanceOnly && zeroDebtRound1Refill();
+        const refillPlans = {};
         const cityStates = [];
         for (const city of C.CITIES) {
             try {
@@ -2368,7 +2469,7 @@ export async function main(ns) {
                     }
                     continue;
                 }
-                if (shouldRefill) {
+                if (shouldRefill && (!guardedRefill || !active)) {
                     const flow = getAgriCityFlowNumbers(city);
                     const productSpikeSpace = ((flow.foodProduction * ROUND1_AGRI_PRODUCT_MAT_SIZES.Food) +
                         (flow.plantsProduction * ROUND1_AGRI_PRODUCT_MAT_SIZES.Plants)) *
@@ -2378,6 +2479,7 @@ export async function main(ns) {
                     const refillCapUsage = Math.min(Number(wh.size ?? 0) * C.ROUND1_ROUTE_BOOST_REFILL_USAGE_PCT, Math.max(0, Number(wh.size ?? 0) - productSpikeSpace));
                     let refillSpace = Math.max(0, refillCapUsage - Number(wh.sizeUsed ?? 0));
                     const refillNotes = [];
+                    const guardedTargets = [];
                     for (const mat of C.ROUND1_ROUTE_BOOST_TRIM_ORDER) {
                         const target = Math.max(0, Number(boostTargets[mat] ?? 0));
                         const stored = Math.max(0, Number(c.getMaterial(C.DIV_AGRI, city, mat).stored ?? 0));
@@ -2393,14 +2495,17 @@ export async function main(ns) {
                         }
                         catch { }
                         try {
-                            c.buyMaterial(C.DIV_AGRI, city, mat, buyUnits > 0 ? buyUnits / C.CYCLE_SECS : 0);
+                            c.buyMaterial(C.DIV_AGRI, city, mat, !guardedRefill && buyUnits > 0 ? buyUnits / C.CYCLE_SECS : 0);
                         }
                         catch { }
                         round1ExperimentalBoostTrimSellRates[city] ??= {};
                         round1ExperimentalBoostTrimSellRates[city][mat] = 0;
-                        if (buyUnits > 0)
-                            refillNotes.push(`${mat} +${Math.round(buyUnits)}`);
+                        if (buyUnits > 0) {
+                            if (guardedRefill) guardedTargets.push([mat, stored+buyUnits]);
+                            else refillNotes.push(`${mat} +${Math.round(buyUnits)}`);
+                        }
                     }
+                    if (guardedTargets.length > 0) refillPlans[city] = { cap:refillCapUsage, targets:guardedTargets };
                     if (refillNotes.length > 0) {
                         events.push(`Agriculture ${city} boost refill active ` +
                             `(usage ${(usage * 100).toFixed(1)}%, pred ${(predictedUsage * 100).toFixed(1)}%, ` +
@@ -2508,6 +2613,7 @@ export async function main(ns) {
             }
             catch { }
         }
+        if (Object.keys(refillPlans).length) return executeGuardedRefill(refillPlans,events);
         return events.length > 0 ? events : null;
     }
     function expandIndustryCost(industry) {
@@ -3985,7 +4091,8 @@ export async function main(ns) {
                 // Freeze optional investment, not essential warehouse pressure relief.
                 // Once the live quote falls below the floor, use only existing bounded trim;
                 // forbid refills and keep the original near-best protection and release gates.
-                const pressureEvents = manageExperimentalRound1BoostTrim(bestOffer, offer.funds ?? 0, stagnantChecks, spendingFrozen);
+                let pressureEvents = manageExperimentalRound1BoostTrim(bestOffer, offer.funds ?? 0, stagnantChecks, spendingFrozen);
+                if (pressureEvents && typeof pressureEvents.then === 'function') pressureEvents = await pressureEvents;
                 if (pressureEvents?.length) {
                     noteRound1Gate('round1-pressure', `Round-1 route pressure relief: ${pressureEvents.join(', ')}`);
                 }
