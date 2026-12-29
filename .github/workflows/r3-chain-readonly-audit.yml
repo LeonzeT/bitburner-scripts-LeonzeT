@@ -41,7 +41,26 @@ jobs:
                   def val(line,name):
                       m=re.search(r'(?:^|\s)'+re.escape(name)+r'=([^\s]+)',line)
                       return m.group(1) if m else None
-                  for key in ["missing","ready","TA2","stretch","surplusPush","stagnant","phase"]:
+                  required={"sf":14,"ss":16,"salesBots":8,"wilson":3,"tobAdv":5,"tobHQ":90,"tobSup":60,"agriOff":60,"chemOff":30,"wh":8}
+                  def money(s):
+                      m=re.fullmatch(r'(-?)\$([0-9.,]+)([kmbtqQ]?)',s or "")
+                      if not m:return None
+                      return (-1 if m[1] else 1)*float(m[2].replace(',',''))*{"":1,"k":1e3,"m":1e6,"b":1e9,"t":1e12,"q":1e15,"Q":1e18}[m[3]]
+                  first=[];both=[];actualStatic=[];dynamicBlock=0
+                  for j in logs:
+                      line=j["line"]
+                      static=all(int(val(line,k).split('/')[0])>=v for k,v in required.items())
+                      profit=money(val(line,"profit")); quote=money(val(line,"offer")); threshold=money(val(line,"threshold"))
+                      if static and profit is not None and profit>0:
+                          actualStatic.append(j)
+                          if quote is not None and threshold is not None and quote>threshold*1.001:
+                              both.append(j)
+                              if val(line,"ready")=="0/2" and all(re.fullmatch(r'(?:SF|SS|SalesBots|Wilson)\d+',x) for x in val(line,"missing").split(',')):dynamicBlock+=1
+                  print("R3_STATIC_GATE_COUNT",tag,"logs",len(logs),"staticProfit",len(actualStatic),"strongQuote",len(both),"movingOnly",dynamicBlock)
+                  if both:
+                      print("R3_FIRST_STATIC_QUALIFIED",tag,fmt(both[0]))
+                      print("R3_LAST_STATIC_QUALIFIED",tag,fmt(both[-1]))
+                  for key in ["missing","ready","ta2","stretch","surplusPush","stagnant","phase"]:
                       count=collections.Counter(val(j["line"],key) for j in logs)
                       print("R3_DEBUG_FIELD",tag,key,fmt(count.most_common(12)))
                   for frac in [0,.25,.5,.75,1]:
