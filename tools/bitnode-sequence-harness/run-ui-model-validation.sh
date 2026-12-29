@@ -46,7 +46,7 @@ PY
 )"
 if [[ "$mode" == gate ]]; then
     export HACK_DURATION_SECONDS=600 HACK_SAMPLE_SECONDS=30 HACK_WALL_TIMEOUT_MS=600000
-    if [[ "$lane" == on || "$lane" == reset || "$lane" == stale ]]; then export HACK_UI_CASH_MODEL=1 HACK_UI_MODEL_VALIDATION=1; fi
+    if [[ "$lane" == on || "$lane" == reset || "$lane" == stale ]]; then export HACK_UI_CASH_MODEL=1 HACK_UI_MODEL_VALIDATION=1 HACK_UI_MODEL_WORKER_FIXTURE=1; fi
     if [[ "$lane" == reset ]]; then export HACK_UI_MODEL_RESET_FIXTURE=1 HACK_DURATION_SECONDS=900; fi
     if [[ "$lane" == stale ]]; then export HACK_UI_MODEL_STALE_FIXTURE=1; fi
     host_limit=12m
