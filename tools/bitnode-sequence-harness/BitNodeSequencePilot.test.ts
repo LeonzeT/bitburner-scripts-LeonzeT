@@ -217,6 +217,11 @@ test("Native BitNode sequence pilot: exact earned SF inventory and continuous ga
     if(firstCreditStopEnabled&&(!frontloadObserve||process.env.HACK_SEQUENCE_NAME!=="legacy"))throw Error("first-credit stop limited to explicit BN3 benchmark");
     const frontloadRecords:any[]=[];
     let frontloadPrefixRng:number|null=null;
+    const r3Observe=process.env.HACK_R3_TRIAL_OBSERVE==='1';
+    const r3PrefixCutoff=Number(process.env.HACK_R3_PREFIX_CUTOFF||0);
+    const r3HistoryLines=r3Observe&&process.env.HACK_R3_HIST_SAMPLES?readFileSync(process.env.HACK_R3_HIST_SAMPLES,'utf8').trimEnd().split('\n'):[];
+    let r3PrefixCompared=0;
+    if(r3Observe&&(!r3HistoryLines.length||r3PrefixCutoff<8100||r3PrefixCutoff%180!==0||!process.env.HACK_R3_EVENTS))throw Error('missing exact R3 historical prefix evidence');
     const modeled=process.env.HACK_UI_CASH_MODEL==="1";
     const modelWorkerFixture=process.env.HACK_UI_MODEL_WORKER_FIXTURE==="1";
     const modelResetFixture=process.env.HACK_UI_MODEL_RESET_FIXTURE==="1";
@@ -433,12 +438,74 @@ test("Native BitNode sequence pilot: exact earned SF inventory and continuous ga
             daemonRequired:wd?.requiredHackingSkill??null};
     };
     let lastTick=observeResets?tickSnapshot():null;
+    // Read-only finance observer: no native state writes, API mutations, random
+    // calls, additional virtual timers or gameplay strategy decisions. Native
+    // stage changes between ticks are bracketed, not falsely timed at samples.
+    let r3Prior:any=null,r3DecisionRaw='',r3WorkerPid:number|null=null,r3WorkerEpoch:number|null=null;
+    let r3DividendCount=0,r3DividendTotal=0,r3OtherLedgerTotal=0,r3EventCount=0,r3FirstWorkerAt:number|null=null;
+    const r3Emit=(event:any)=>{
+        if(!r3Observe)return;
+        r3EventCount++;appendFileSync(process.env.HACK_R3_EVENTS!,JSON.stringify(event)+"\n");
+    };
+    const r3FinancePeek=(where:string,engineBefore?:number)=>{
+        if(!r3Observe)return;
+        const c=Player.corporation;
+        if(!c)return;
+        const at=(Date.now()-started)/1000,ledger=Player.moneySourceB.corporation;
+        const round=c.fundingRound,pub=c.public,rate=c.dividendRate;
+        // getInvestmentOffer() in pinned native source is a pure calculation
+        // from cached valuation; no RNG, valuation mutation or offer acceptance.
+        const offer=r3Prior&&r3Prior.round===round&&r3Prior.public===pub&&r3Prior.valuation===c.valuation
+            ?r3Prior.offer:c.getInvestmentOffer();
+        const now={at,where,node:Player.bitNodeN,epoch:Player.lastAugReset,round,public:pub,rate,ledger,
+            funds:c.funds,revenue:c.revenue,expenses:c.expenses,valuation:c.valuation,offer,
+            shares:c.numShares,totalShares:c.totalShares,investorShares:c.investorShares,issuedShares:c.issuedShares};
+        if(!r3Prior||r3Prior.round!==round||r3Prior.public!==pub||r3Prior.rate!==rate)
+            r3Emit({kind:!r3Prior?'corp_created':r3Prior.round!==round?'funding_round':r3Prior.public!==pub?'public_transition':'dividend_rate',
+                previous:r3Prior,current:now});
+        if(engineBefore!==undefined){
+            // Engine.updateGame(1) is synchronous. Native Corporation.process
+            // calls Player.gainMoney(...,"corporation") for actual dividends.
+            // Separate that ledger delta from share-sale/other script revenue.
+            const delta=ledger-engineBefore;
+            if(delta>0&&pub&&rate>0){
+                r3DividendCount++;r3DividendTotal+=delta;
+                r3Emit({kind:'native_engine_dividend',at,epoch:Player.lastAugReset,delta,ledger,rate,total:r3DividendTotal,count:r3DividendCount});
+            }else if(delta!==0){
+                r3OtherLedgerTotal+=delta;r3Emit({kind:'other_engine_corp_ledger',at,delta,ledger});
+            }
+        }else if(r3Prior&&ledger!==r3Prior.ledger){
+            const delta=ledger-r3Prior.ledger;r3OtherLedgerTotal+=delta;
+            r3Emit({kind:'between_tick_corp_ledger',previousAt:r3Prior.at,at,delta,ledger});
+        }
+        // Only scan until the real R3 child is found per native aug epoch.
+        if(round>=2&&!pub&&(r3WorkerEpoch!==Player.lastAugReset||r3WorkerPid===null||!workerScripts.has(r3WorkerPid))){
+            const worker=[...workerScripts.values()].find(w=>w.name.endsWith('corp/corp-round3.js')||w.name==='corp-round3.js');
+            if(worker){
+                r3WorkerPid=worker.pid;r3WorkerEpoch=Player.lastAugReset;
+                if(r3FirstWorkerAt===null)r3FirstWorkerAt=at;
+                r3Emit({kind:'actual_r3_worker',previousAt:r3Prior?.at??null,at,epoch:r3WorkerEpoch,pid:r3WorkerPid,name:worker.name,args:[...worker.scriptRef.args]});
+            }
+        }
+        if(round>=2&&!pub){
+            const raw=home.textFiles.get('Temp/corp-r3-decision-window.txt' as TextFilePath)?.text??'';
+            if(raw&&raw!==r3DecisionRaw){
+                r3DecisionRaw=raw;
+                const decision=JSON.parse(raw);
+                r3Emit({kind:'private_decision',at,decisionAt:(decision.time-started)/1000,epoch:Player.lastAugReset,decision});
+            }
+        }
+        r3Prior=now;
+    };
     const cycle=setInterval(()=>{
         captureNodeTransition();captureNativeError();
         if(firstCreditStop||nodeTransition||sequenceFailure||terminalNativeError){cycleCount++;return;}
+        r3FinancePeek('before_engine');
+        const r3DividendBefore=r3Observe?Player.moneySourceB.corporation:undefined;
         const gangMembersBefore=Player.gang?.members.length??0;
         if(cycleCount===0)startupDiagnostic("engine:firstTick:begin");
         Engine.updateGame(1);Player.lastUpdate=Date.now();
+        r3FinancePeek('after_engine',r3DividendBefore);
         const changedDuringTick=captureNodeTransition();captureNativeError();
         if(firstCreditStop||nodeTransition||sequenceFailure||terminalNativeError){cycleCount++;return;}
         if(cycleCount===0)startupDiagnostic("engine:firstTick:updateComplete");
@@ -694,6 +761,14 @@ test("Native BitNode sequence pilot: exact earned SF inventory and continuous ga
             startupDiagnostic("observe:complete",{seconds:trace.at(-1).seconds,workers:workerScripts.size});
             if(process.env.HACK_TRACE_JSONL)appendFileSync(process.env.HACK_TRACE_JSONL,sample+"\n");
             console.log("HACK_SAMPLE "+sample);
+            if(r3Observe&&trace.at(-1)?.seconds<=r3PrefixCutoff){
+                const row=trace.at(-1),idx=row.seconds/180-1,previous=r3HistoryLines[idx];
+                if(row.postError||row.postTransition||!Number.isInteger(idx)||sample!==previous){
+                    console.log('R3_PREFIX_MISMATCH '+JSON.stringify({seconds:row.seconds,index:idx,previous:previous?JSON.parse(previous):null,actual:row}));
+                    throw Error('R3 candidate diverged from immutable historical raw checkpoint before permitted R3 boundary');
+                }
+                r3PrefixCompared++;
+            }
             if(perfDir){
                 const t3=hostNow(),usage=process.cpuUsage(cpu0);
                 const row={from:elapsed,to:trace.at(-1).seconds,gameSeconds:trace.at(-1).seconds-elapsed,
@@ -779,7 +854,7 @@ test("Native BitNode sequence pilot: exact earned SF inventory and continuous ga
         if(cleanupClock.valid)observe();
         else console.log("NATIVE_CLEANUP_CLOCK_REJECTED "+JSON.stringify(cleanupClock));
         startupDiagnostic("cleanup:observed",{seconds:trace.at(-1).seconds,cleanupClock});
-        const result={...(frontloadObserve?{frontloadRecords,firstCreditStop,frontloadPrefixRng,frontloadFinal:{homeRam:home.maxRam,homeCores:home.cpuCores,record:frontloadRecords.at(-1)?.record??null}}:{}),...(sharedRamProof?{sharedRamEvents,sharedRamBudget:getShared()}:{}),...(modeled?{uiCashModel:{events:modelEvents,delays:uiModel?.delay,workerFixture:modelWorkerFixture,resetFixture:modelResetFixture,staleFixture:modelStaleFixture}}:{}),mode,node,sequenceName,sequenceExpected,sequenceTransitions,sequenceFailure,terminalPersistent,terminalNativeError,cleanupClock,workerMapRealm:process.env.HACK_WORKER_MAP_REALM==="1",
+        const result={...(r3Observe?{r3Observation:{prefixCutoff:r3PrefixCutoff,prefixCompared:r3PrefixCompared,firstWorkerAt:r3FirstWorkerAt,eventCount:r3EventCount,dividendCount:r3DividendCount,dividendTotal:r3DividendTotal,otherLedgerTotal:r3OtherLedgerTotal}}:{}),...(frontloadObserve?{frontloadRecords,firstCreditStop,frontloadPrefixRng,frontloadFinal:{homeRam:home.maxRam,homeCores:home.cpuCores,record:frontloadRecords.at(-1)?.record??null}}:{}),...(sharedRamProof?{sharedRamEvents,sharedRamBudget:getShared()}:{}),...(modeled?{uiCashModel:{events:modelEvents,delays:uiModel?.delay,workerFixture:modelWorkerFixture,resetFixture:modelResetFixture,staleFixture:modelStaleFixture}}:{}),mode,node,sequenceName,sequenceExpected,sequenceTransitions,sequenceFailure,terminalPersistent,terminalNativeError,cleanupClock,workerMapRealm:process.env.HACK_WORKER_MAP_REALM==="1",
             commonGoal:sequenceApi.TIER1_COMMON,verifiedCommonGoal:!!nodeTransition?.verified&&!sequenceFailure,
             finalSourceFiles:Object.fromEntries(Player.sourceFiles),gameTimeAtCommonGoal:nodeTransition?.seconds??null,
             moduleAdapter:esmDir?"file-esm":"data-url",workerClock:"virtual Date/new Date/performance.now/seeded Math.random",initialSeed:(12345678+Number(process.env.HACK_SEED||0))>>>0,seed:currentSeed(),preimportRng:!!boot,sourceSha:sha,nativeHome,startingHome,startingCash,startingHack,startingProfile,fixture,milestones,firstPurchaseAt,firstPurchaseNames,firstResetAt,firstResetSnapshot,resetHistory,targetResets,ramCatalog,launch,duration,cycleCount,trace,workers:workerLog,errors,consoleErrors,nativeErrors:ErrorState.Errors.map(x=>({script:x.scriptName,message:x.message.slice(0,500)})),nodeTransition,ending:{cash:Player.money,hack:Player.skills.hacking,corporation:!!Player.corporation}};
