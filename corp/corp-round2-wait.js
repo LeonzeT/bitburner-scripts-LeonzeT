@@ -7277,6 +7277,67 @@ export async function main(ns) {
                 return null;
             }
         }
+        // Isolated early positive-cash production bridge. It does not remove
+        // the general chemical-buildout hold, native funding target or reserve.
+        // Only a few inexpensive factory levels may precede optional upgrades
+        // once the actual chemical network exists and output is being realized.
+        let earlyFactoryFlowObservations=0, earlyFactoryFlowAt=-Infinity, earlyFactoryLastBuy=-Infinity;
+        function readEarlyFactoryFlow() {
+            try {
+                let production=0,sold=0,stock=0,peak=0;
+                for(const city of C.CITIES) {
+                    if(!c.hasWarehouse(C.DIV_CHEM,city))return null;
+                    const wh=c.getWarehouse(C.DIV_AGRI,city);
+                    const use=Number(wh.sizeUsed)/Number(wh.size);
+                    if(!Number.isFinite(use)||use>=.85)return null;
+                    peak=Math.max(peak,use);
+                    for(const mat of ['Food','Plants']){
+                        const m=c.getMaterial(C.DIV_AGRI,city,mat), p=Number(m.productionAmount),q=Number(m.actualSellAmount),inv=Number(m.stored);
+                        if(![p,q,inv].every(Number.isFinite)||p<=0||q<p*(mat==='Food'?.98:.85)||inv>Math.max(10,p*C.CYCLE_SECS))return null;
+                        production+=p;sold+=q;stock+=inv;
+                    }
+                    // Verify inputs are genuinely available and not waiting on
+                    // a missing supply chain. One consumption cycle, from
+                    // actual prior native consumption, not hypothetical output.
+                    for(const name of ['Water','Chemicals']){
+                        const m=c.getMaterial(C.DIV_AGRI,city,name);
+                        const need=Math.max(0,-Number(m.productionAmount))*C.CYCLE_SECS;
+                        if(!Number.isFinite(need)||Number(m.stored)<need*.5)return null;
+                    }
+                }
+                if(sold<production*.92)return null;
+                return {production,sold,stock,peak};
+            }catch{return null;}
+        }
+        function tryEarlyCashFactoryBridge(reserve,bestOffer,materialFilled) {
+            if(!useBn3HighBudgetRound2()||!hasDiv(C.DIV_CHEM)||!hasDiv(C.DIV_AGRI)||!hasDiv(C.DIV_TOBACCO))return null;
+            const level=c.getUpgradeLevel('Smart Factories');
+            if(level>=4||isBn3HighBudgetForceSpikeEligible(latestRound2Offer))return null;
+            const goal=useBn3Hard5tGoal()?C.MIN_ROUND2:offerGoal(policy,2,C.MIN_ROUND2);
+            const funds=Number(c.getCorporation().funds);
+            if(!(funds>0&&funds<=25e9)||Number(c.getInvestmentOffer().funds)>=goal*.65)return null;
+            if(isBn3ChemSupportIncomplete(supportCities().length)||getBn3ChemBootstrapSavingsHold(reserve,supportCities().length))return null;
+            const flow=readEarlyFactoryFlow();
+            if(!flow){earlyFactoryFlowObservations=0;earlyFactoryFlowAt=-Infinity;return null;}
+            const now=Date.now();
+            if(now-earlyFactoryFlowAt>=C.CYCLE_SECS*1000){earlyFactoryFlowAt=now;earlyFactoryFlowObservations++;}
+            if(earlyFactoryFlowObservations<3||now-earlyFactoryLastBuy<120000)return null;
+            const finance=getBn3LateFinanceProfile(bestOffer), profit=Number(finance.profit);
+            const stable=getStableCorpCycleStats(), expenses=Math.max(0,Number(stable.expenses));
+            const productGuard = hasActiveTobaccoDevelopment() || shouldFreezeBn3LeanTobaccoProductCycle(bestOffer)
+                ? 0 : getTobaccoProductInvestment(bestOffer);
+            const floor=Math.max(0,reserve,getBn3Round2Reserve())+productGuard+expenses*C.CYCLE_SECS*2;
+            const cost=c.getUpgradeLevelCost('Smart Factories'), gain=estimateBn3SmartFactoriesRelativeGain();
+            if(!(profit>0&&gain>0&&Number.isFinite(floor+cost+gain)&&cost/(profit*gain)<=8*3600&&canSpend(cost,floor)))return null;
+            if(c.getUpgradeLevelCost('Smart Factories')!==cost||!readEarlyFactoryFlow())return null;
+            const before=Number(c.getCorporation().funds);
+            c.levelUpgrade('Smart Factories');
+            const afterLevel=c.getUpgradeLevel('Smart Factories');
+            if(afterLevel!==level+1)return null;
+            earlyFactoryLastBuy=now;earlyFactoryFlowObservations=0;earlyFactoryFlowAt=-Infinity;
+            log(ns,'INFO: early cash factory bridge upgrade '+JSON.stringify({level,afterLevel,cost,floor,before,after:Number(c.getCorporation().funds),profit,estimatedGain:gain,...flow}));
+            return `Smart Factories -> ${afterLevel}`;
+        }
         async function manageBn3Round2Scaling(bestOffer, stagnantChecks) {
             const reserve = getBn3Round2Reserve();
             const expandedTobacco = useBn3ExpandedTobaccoRound2();
@@ -7400,6 +7461,8 @@ export async function main(ns) {
                     return ret('bn3-smart-supply', 'Purchased Smart Supply');
                 }
             }
+            const earlyFactoryAction=tryEarlyCashFactoryBridge(reserve,bestOffer,materialFilled);
+            if(earlyFactoryAction)return ret('bn3-early-cash-factory',earlyFactoryAction);
             const bootstrapActions = runBn3Round2BootstrapBatch(reserve, bestOffer, stagnantChecks, postfillActive);
             if (bootstrapActions.length > 0)
                 return ret('bn3-bootstrap', bootstrapActions.join(', '));
