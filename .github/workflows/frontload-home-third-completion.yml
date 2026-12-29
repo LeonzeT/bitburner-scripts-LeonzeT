@@ -1,0 +1,96 @@
+name: Actual modeled BN3 third payout first-credit comparison
+on:
+  push:
+    branches: [bitnode-frontload-home-third-completion-pilot]
+    paths: ['.github/workflows/frontload-home-third-completion.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - run: |
+          git diff --exit-code 54496d492d92119c5c220c5d03b3327cb1417519 HEAD -- . ':!.github/workflows/frontload-home-third-completion.yml'
+          bash -n tools/bitnode-sequence-harness/run-frontload-third.sh
+          python3 -m py_compile tools/bitnode-sequence-harness/summarize-frontload-third.py
+      - uses: actions/download-artifact@v4
+        with:
+          name: frontload-third-startup-summary
+          run-id: 52579530310
+          github-token: ${{ github.token }}
+          path: third-summary
+      - uses: actions/download-artifact@v4
+        with:
+          name: frontload-completion-summary
+          run-id: 52574465392
+          github-token: ${{ github.token }}
+          path: two-completion
+      - run: |
+          python3 - <<'PY'
+          import json,pathlib
+          a=json.loads(next(pathlib.Path('third-summary').rglob('frontload-third-summary.json')).read_text())
+          assert a['terminal']=='clean_startup' and a['clean'] and not a['problems'] and a['nativeRows']==45 and a['lastValidSeconds']==8100 and not any(a['errorCounts'].values())
+          assert a['bootstrap']['stage']=='done' and a['bootstrap']['third']['nodeCasino']==30000000000 and a['bootstrap']['third']['ram']==2048 and a['bootstrap']['third']['cores']==2
+          b=json.loads(next(pathlib.Path('two-completion').rglob('frontload-summary.json')).read_text())
+          r=b['arms']['frontload']
+          assert b['pair']['bothVerified'] and r['terminal']=='verified_first_credit' and r['historical8100PrefixVerified'] is True and r['firstCredit']['seconds']==144147.876 and not r['problems']
+          assert a['config']==dict(r['config'],**{'frontload-home-third-payout-pilot':True})
+          print('FRONTLOAD_THIRD_FULL_PREFLIGHT exact same native third startup source and verified two-payout reference')
+          PY
+  third:
+    needs: gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 170
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: bash tools/bitnode-sequence-harness/run-frontload-third.sh third tier1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: frontload-third
+          path: frontload-results/third/
+          retention-days: 7
+  summary:
+    needs: [gate,third]
+    if: always() && needs.gate.result=='success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: frontload-third
+          path: arms/frontload-third
+      - uses: actions/download-artifact@v4
+        with:
+          name: frontload-frontload
+          run-id: 52572170409
+          github-token: ${{ github.token }}
+          path: two-startup
+      - uses: actions/download-artifact@v4
+        with:
+          name: frontload-third
+          run-id: 52579530310
+          github-token: ${{ github.token }}
+          path: third-startup
+      - uses: actions/download-artifact@v4
+        with:
+          name: frontload-completion-summary
+          run-id: 52574465392
+          github-token: ${{ github.token }}
+          path: two-completion
+      - run: python3 tools/bitnode-sequence-harness/summarize-frontload-third.py arms tier1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: frontload-third-completion-summary
+          path: arms/frontload-third-summary.json
+          retention-days: 7
