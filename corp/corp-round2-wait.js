@@ -15,6 +15,7 @@ import { formatMoney } from '/helpers.js';
 import { PRIVATE_STAGE_TARGETS, PRIVATE_STAGE_STRETCH_TARGETS, clamp, formatEta, estimateFundsWaitSeconds, combineRelativeGains, getPrivateOfferThreshold, optimalBoosts, parseOptions, getBoostConfig, getRequiredMaterialsConfig, makeMaterialHelpers, makeCorpHelpers, } from '/corp/corp-optimizer-shared.js';
 import { makeWarehouseReliefFunctions } from '/corp/corp-warehouse-relief.js';
 import { COMMON as C, ROUND2_WAIT_CONSTANTS as R2W} from '/corp/corp-constants.js';
+import { readR2Sweep, r2PriorityWeight } from '/corp/r2-sweep-profile.js';
 function resolveRuntimePath(ns, key, fallbackFile) {
     try {
         const p = JSON.parse(ns.read('/script-paths.json') || '{}');
@@ -38,7 +39,9 @@ export async function main(ns) {
     const CORP_MORALE_SNAPSHOT_FILE = '/Temp/corp-morale-last.txt';
     const CORP_PRODUCT_SNAPSHOT_FILE = '/Temp/corp-product-last.txt';
     const CORP_RESEARCH_SNAPSHOT_FILE = '/Temp/corp-research-last.txt';
-    const CORP_PRICE_WORKER_INTERVAL_MS = 60000;
+    const sweep = readR2Sweep(ns);
+    const CORP_PRICE_WORKER_INTERVAL_MS = sweep.priceCadenceMs;
+    if (sweep.explicit) ns.print('INFO: R2_SWEEP_ACTIVE '+JSON.stringify(sweep));
     const CORP_RESEARCH_WORKER_INTERVAL_MS = 60000;
     const CORP_MORALE_WORKER_INTERVAL_MS = 30000;
     const CORP_DEBUG_WORKER_INTERVAL_MS = 60000;
@@ -3180,7 +3183,7 @@ export async function main(ns) {
                     // A spare-slot product is a cashflow experiment; retain the
                     // native minimum and reserve but cap exposure until realized demand.
                     const minimum = R2W.ROUND2_BN3_HIGH_BUDGET_PRODUCT_INVEST_MIN;
-                    return Math.max(minimum, Math.min(desired, affordable, 2.5e9, Math.max(minimum, affordable * 0.4)));
+                    return Math.max(minimum, Math.min(desired, affordable, sweep.freeSlotCap, Math.max(minimum, affordable * sweep.freeSlotFraction)));
                 }
             }
             return desired;
@@ -3216,7 +3219,7 @@ export async function main(ns) {
                     stock += Math.max(0, Number(p.stored));
                 }
                 return Number.isFinite(production+sold+stock) && production > 0 &&
-                    sold >= production * 0.90 && stock <= production * C.CYCLE_SECS * 1.5;
+                    sold >= production * sweep.freeSlotDemand && stock <= production * C.CYCLE_SECS * sweep.freeSlotStockCycles;
             } catch { return false; }
         }
         function ensureTobaccoProduct(reserve = 0, bestOffer = 0, stagnantChecks = 0, freeSlotsOnly = false) {
@@ -3917,7 +3920,7 @@ export async function main(ns) {
             if (finishedProducts <= 0)
                 return null;
             const openSlotMinimum = allowCreatorMinimum && tobaccoProducts().length < getTobaccoProductCapacity();
-            const hqTarget = openSlotMinimum ? R2W.ROUND2_BN3_HIGH_BUDGET_TOB_HQ_POST_V1 : getRound2TobaccoHQTargetSize();
+            const hqTarget = openSlotMinimum ? Math.max(R2W.ROUND2_BN3_HIGH_BUDGET_TOB_HQ_POST_V1, sweep.creatorMin) : getRound2TobaccoHQTargetSize();
             const supportTarget = getRound2TobaccoSupportTargetSize();
             try {
                 const hqOffice = c.getOffice(C.DIV_TOBACCO, C.HQ_CITY);
@@ -6290,7 +6293,7 @@ export async function main(ns) {
             const dragPenalty = grossOfferGain > 0
                 ? clamp(1 - cashDrag / grossOfferGain, 0, 1)
                 : 0;
-            const baseScore = grossOfferGain * dragPenalty / cost;
+            const baseScore = grossOfferGain * dragPenalty / cost * r2PriorityWeight(sweep,id);
             const waitPenalty = waitSeconds <= 0
                 ? 1
                 : (Number.isFinite(waitSeconds) ? 1 / (1 + waitSeconds / C.ROUND2_BN3_DYNAMIC_WAIT_HORIZON_SEC) : 0);
@@ -6436,7 +6439,7 @@ export async function main(ns) {
                 const agriNet=Number(a.lastCycleRevenue)-Number(a.lastCycleExpenses);
                 const net=Number(total.revenue)-Number(total.expenses);
                 return Number.isFinite(agriNet+net) && agriNet>0 && net>0 &&
-                    Number(a.lastCycleRevenue)>=Number(total.revenue)*.70;
+                    Number(a.lastCycleRevenue)>=Number(total.revenue)*sweep.agriShare;
             } catch { return false; }
         }
         function getAgriCityRealizedShare(city) {
@@ -6455,19 +6458,19 @@ export async function main(ns) {
             if (Number(c.getInvestmentOffer().funds)>=goal*.90) return null;
             const finance=getBn3LateFinanceProfile(bestOffer);
             const funds=Number(c.getCorporation().funds), profit=Number(finance.profit);
-            const floor=Math.max(reserve+5e9,funds*.25);
+            const floor=Math.max(reserve+sweep.classicExtraReserve,funds*sweep.classicReservePct);
             if (!(funds>floor && profit>0)) return null;
             const options=[];
             for (const name of ['Smart Factories',...C.ROUND2_BN3_LATE_EMPLOYEE_UPGRADES]) {
-                const level=c.getUpgradeLevel(name), cap=name==='Smart Factories'?16:7;
+                const level=c.getUpgradeLevel(name), cap=name==='Smart Factories'?sweep.sfCap:sweep.employeeCap;
                 if(level>=cap)continue;
                 const cost=c.getUpgradeLevelCost(name);
                 const gain=name==='Smart Factories'?estimateBn3SmartFactoriesRelativeGain():estimateBn3EmployeeUpgradeRelativeGain(name);
                 if (!(cost>0 && gain>0 && Number.isFinite(gain) && canSpend(cost,floor)))continue;
                 const payback=cost/(profit*gain);
-                if(payback<=8*3600) options.push({name,level,cost,gain,payback});
+                if(payback<=sweep.classicPaybackHours*3600) options.push({name,level,cost,gain,payback});
             }
-            options.sort((a,b)=>a.payback-b.payback||a.cost-b.cost||a.name.localeCompare(b.name));
+            options.sort((a,b)=>a.payback/(a.name==='Smart Factories'?sweep.factoryWeight:sweep.employeeWeight)-b.payback/(b.name==='Smart Factories'?sweep.factoryWeight:sweep.employeeWeight)||a.cost-b.cost||a.name.localeCompare(b.name));
             const chosen=options[0];
             if (!chosen || !readFactoryFlowHeadroom() || !canSpend(chosen.cost,floor))return null;
             if(c.getUpgradeLevel(chosen.name)!==chosen.level || c.getUpgradeLevelCost(chosen.name)!==chosen.cost)return null;
@@ -6551,7 +6554,7 @@ export async function main(ns) {
             try {
                 const level = c.getUpgradeLevel('Smart Factories');
                 const baseTarget = R2W.ROUND2_BN3_LATE_SMART_FACTORIES_TARGET;
-                const extraFactory = level >= baseTarget && level < 16 && sustainedFactoryFlowHeadroom();
+                const extraFactory = level >= baseTarget && level < sweep.sfCap && sustainedFactoryFlowHeadroom();
                 if (level < baseTarget || extraFactory) {
                     const cost = c.getUpgradeLevelCost('Smart Factories');
                     const floor = reserve + productGuard;
@@ -6637,7 +6640,7 @@ export async function main(ns) {
                 const stageBias = finishedProducts > 0 ? 1.0 : 0.85;
                 const floor = reserve + productGuard;
                 const baseTarget = getBn3LateEmployeeUpgradeTarget(bestOffer, stagnantChecks);
-                const target = productionLed ? Math.max(baseTarget,7) : baseTarget;
+                const target = productionLed ? Math.max(baseTarget,sweep.employeeCap) : baseTarget;
                 for (const upg of C.ROUND2_BN3_LATE_EMPLOYEE_UPGRADES) {
                     if (c.getUpgradeLevel(upg) >= target)
                         continue;
