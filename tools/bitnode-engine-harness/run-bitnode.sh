@@ -36,6 +36,11 @@ if [[ "${HACK_TIMER_SINGLE_SCAN:-0}" == 1 || "${HACK_TIMER_SCAN_COUNTERS:-0}" ==
   [[ "${HACK_HOST_YIELD_IMMEDIATE:-0}" == 1 ]]
   node "$here/patch-timer-single-scan.cjs"
 fi
+# Staged opt-in only; actual progression gate must be separately authorized.
+if [[ "${HACK_TIMER_INDEXED_QUEUE:-0}" == 1 ]]; then
+  [[ "${HACK_HOST_YIELD_IMMEDIATE:-0}" == 1 && "${HACK_TIMER_SINGLE_SCAN:-0}" == 1 && "${HACK_TIMER_SCAN_COUNTERS:-0}" == 0 ]]
+  node "$here/patch-timer-indexed-queue.cjs"
+fi
 cp "$here/BitNodeProgressionPilot.test.ts" test/jest/
 # Use a dedicated test configuration only for the isolated pre-import experiment.
 jest_args=(--runInBand)
