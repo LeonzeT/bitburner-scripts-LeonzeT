@@ -1,10 +1,11 @@
-name: Modeled UI cash native validation only
+name: Modeled UI cash worker-only native validation and default-off replay
 on:
   push:
     branches: [bitnode-ui-cash-model-pilot]
     paths: ['.github/workflows/bitnode-ui-cash-model.yml']
 permissions:
   contents: read
+  actions: read
 jobs:
   gate:
     runs-on: ubuntu-latest
@@ -17,7 +18,7 @@ jobs:
         with:
           node-version: '24'
       - run: |
-          git diff --exit-code 9feb228e34148b5eeac5f35c270da3fd4639cedb HEAD -- . ':!tools/bitnode-sequence-harness/UiCashModel.ts' ':!tools/bitnode-sequence-harness/ui-cash-model-policy.js' ':!tools/bitnode-sequence-harness/ui-cash-model-policy.test.mjs' ':!tools/bitnode-sequence-harness/BitNodeSequencePilot.test.ts' ':!tools/bitnode-sequence-harness/run-sequence-native.sh' ':!tools/bitnode-sequence-harness/run-ui-model-validation.sh' ':!.github/workflows/bitnode-ui-cash-model.yml'
+          git diff --exit-code 9feb228e34148b5eeac5f35c270da3fd4639cedb HEAD -- . ':!tools/bitnode-sequence-harness/UiCashModel.ts' ':!tools/bitnode-sequence-harness/ui-cash-model-policy.js' ':!tools/bitnode-sequence-harness/ui-cash-model-policy.test.mjs' ':!tools/bitnode-sequence-harness/BitNodeSequencePilot.test.ts' ':!tools/bitnode-sequence-harness/run-sequence-native.sh' ':!tools/bitnode-sequence-harness/run-ui-model-validation.sh' ':!tools/bitnode-sequence-harness/UI-CASH-MODEL-20261229.md' ':!.github/workflows/bitnode-ui-cash-model.yml'
           node tools/bitnode-sequence-harness/ui-cash-model-policy.test.mjs
           bash -n tools/bitnode-sequence-harness/run-ui-model-validation.sh tools/bitnode-sequence-harness/run-sequence-native.sh
   native:
@@ -26,7 +27,7 @@ jobs:
       fail-fast: false
       max-parallel: 1
       matrix:
-        lane: [reference,off,on,reset]
+        lane: [off,on,reset,stale]
     name: ui-model-${{ matrix.lane }}
     runs-on: ubuntu-latest
     timeout-minutes: 16
@@ -55,6 +56,12 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
+          name: ui-model-reference
+          run-id: 52552872903
+          github-token: ${{ github.token }}
+          path: results/ui-model-reference
+      - uses: actions/download-artifact@v4
+        with:
           pattern: ui-model-*
           path: results
       - run: |
@@ -70,10 +77,12 @@ jobs:
           assert ar==br and a['seed']==b['seed'] and a['resetHistory']==b['resetHistory'] and a['sequenceTransitions']==b['sequenceTransitions']
           assert 'uiCashModel' not in b and a['duration']==b['duration']==600
           print('MODELED_UI_OFF_EXACT '+json.dumps({'rows':len(ar),'rng':a['seed']}))
-          for k,n in [('on',1),('reset',2)]:
+          for k,n in [('on',1),('reset',2),('stale',1)]:
             r,m,s=load(k);v=r['uiCashModel'];p=[x for x in v['events'] if x['kind']=='casino' and x['event']=='finish']
+            assert v['workerFixture'] is True
+            if k=='stale': assert len([x for x in v['events'] if x['kind']=='casino' and x['event']=='cancelled-stale'])==1
             assert len(p)==n and len({(x['nodeReset'],x['augReset']) for x in p})==n and all(x['sourceAfter']==1e10 for x in p)
             assert len([x for x in v['events'] if x['kind']=='casino' and x['event']=='restart'])==n
             print('MODELED_UI_VALIDATION '+json.dumps({'lane':k,'duration':r['duration'],'rng':r['seed'],'events':v['events'],'resetFixture':v['resetFixture'],'resetCount':len(r['resetHistory'])}))
-          print('MODELED_UI_NATIVE_GATE default-off exact; native payout, restart, epoch and clock verified; model not UI fidelity')
+          print('MODELED_UI_NATIVE_GATE default-off exact; native payout, restart, epoch and clock verified; worker-only fixture, not gameplay or UI fidelity')
           PY
