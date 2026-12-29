@@ -18,6 +18,7 @@ import {
 } from './helpers.js'
 import { planFor as sequencePlanFor, nextTarget as sequenceNextTarget, projectVictory as sequenceProjectVictory } from './bitnode-sequence-pilot.js';
 const argsSchema = [ // The set of all command line arguments
+    ['contractor-admission-pilot', false], // resource-based contractor admission and HWGW coexistence reserve
     ['bn3-bootstrap-pilot', false], // experimental: defer optional HWGW manager on low-RAM BN3, retain ordinary daemon
     ['bn-sequence-pilot', ''], // experimental legacy/reordered integer target selection; empty preserves old behavior
     ['gang-handoff-early-ram', false], // compare immediate affordable permanent RAM upgrade vs as-needed
@@ -1226,7 +1227,8 @@ export async function main(ns) {
         if (!bn3BootstrapPriority && !gangBootPriority && !hasController && findScript(resolveScript('daemon')) && xpCyclePhase !== 'grinding' &&
             !findScript(resolveScript('xp-grind')) && ns.fileExists(hwgwScript, 'home') &&
             ((bitNodeMults.ScriptHackMoney ?? 1) * (bitNodeMults.ScriptHackMoneyGain ?? 1) > 0 || trading)) {
-            const required = getScriptRamSafe('hwgw-manager') + hwgwChild + Math.max(controllerScratch,
+            const contractEnvelope=options['contractor-admission-pilot'] ? Math.max(14.2,getScriptRamSafe('/Tasks/contractor.js')+Math.max(helperRam(ns,'scan'),helperRam(ns,'codingcontract.getContractType'),helperRam(ns,'codingcontract.getData'))) : 0;
+            const required = getScriptRamSafe('hwgw-manager') + hwgwChild + contractEnvelope + Math.max(controllerScratch,
                 corpGap+(trading ? stockRam(ns) : 0)+(preparingNmi?factionBudget()+priorityScratch:(working ? factionRam(ns) : 0)));
             const free = getFreeHomeRam();
             if (free >= required && hwgwChild > 0 && getAllRootedHosts_autopilot(ns).some(h =>
@@ -1372,6 +1374,7 @@ export async function main(ns) {
             }
             // Prevent daemon from starting "work-for-faction.js" since we now manage that script
             if (seedActive) daemonArgs.push('--initial-study-time', 0);
+            if (options['contractor-admission-pilot']) daemonArgs.push('--contractor-admission-pilot');
             if (managedMode(options['infiltration-mode'])) daemonArgs.push('--infiltration-ui-lease');
             daemonArgs.push('--disable-script', getFilePath(resolveScript('work-for-factions')));
             daemonArgs.push('--disable-script', getFilePath(resolveScript('stockmaster')));
