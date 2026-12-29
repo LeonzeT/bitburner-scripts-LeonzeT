@@ -15,3 +15,23 @@ HWGW manager claims rooted world servers early and daemon suppresses its normal 
 ## Candidate, isolated and default-off
 
 `bitnode-sequence-bn3-bootstrap-pilot` adds a single opt-in flag `bn3-bootstrap-pilot`, default false. When true, actual autopilot on BN3 with home<64GB defers initial optional HWGW manager admission, leaving ordinary daemon scheduling and existing faction/contract helper operation eligible. At >=64GB original manager launch logic resumes. No changes to individual worker logic, no hidden grants, no generic RAM waiver. Existing sequences remain frozen. Fresh seed0/no-gift same SF1.2/4.3/5.1 prefix, same original native sequence RNG/host immediate/Map adapter and 8,100s observation horizon; strict native and console errors, actual contractor scan + contract enumeration and meaningful accrued earned income/cash/RAM gates. Generated helper RAM recorded if available. A clean actual candidate progression is the initial comparison, not a full five-credit benchmark. If another blockage appears, record and diagnose; do not claim permanently resolved or roll out to production.
+
+## Candidate native success, same-seed bounded gate
+
+[52445560974](https://github.com/LeonzeT/bitburner-scripts-LeonzeT/actions/runs/52445560974) candidate162238828987 completed success, strict errors0 and clean valid native clock8,100s. Actual measured generated helper RAM: scan1.8GB, type6.6GB, data6.6GB, validating both earlier observed admission gaps (1.5<1.8 and6.45<6.6 after contractor start). The planned14.2GB tool envelope was not measured helper requirement.
+
+| Identical fresh seed0 at 8100 native seconds | Original natural replay | Opt-in BN3 bootstrap |
+|---|---:|---:|
+| Player cash | 1,262 | 310,554,725.91 |
+| Hacking skill | 113 | 268 |
+| Home RAM | 32GB | 128GB |
+| Earned node hacking | 0 | 313,605,675.61 |
+| Earned node coding contracts | 0 | 180,555,555.56 |
+| Earned node darknet | 0 | 54,775,142.18 |
+| Known exact scan error console records | 10 | 0 |
+| Actual scan/enum after prior fault | No | 297 total successful scans and enumerations, 6 field collections |
+| Player work at 8100 | idle | Tian Di Hui faction |
+
+First scan+enum0.032s (no contracts initially), first actual field collection603.056s (2/2 contracts), first sampled positive earned income720s (coding contract30.556M, cash17.309M). First sampled home64GB4320s; home128GB by8100, actual HWGW manager and batcher/ prep controllers back online, remote actual HWGW hack/grow/weaken. The condition defers precisely during low-RAM BN3 bootstrap, not permanently. At the same observation horizon the candidate resolves both measured child admission gaps, creates actual income and upgrades rather than merely suppressing error. The comparison is one bounded seed with altered gameplay strategy, not an eventual BN3 victory or cross-seed proof. No production change.
+
+Next: seed42 same fresh actual baseline/candidate holdout, identical frozen candidate source except default-off flag value. Baseline diagnostic only retains narrowly identified contractor error object and exact console entries to observe real recovery/recurrence; unrelated errors remain terminal and any known error/deferral is reported. Candidate strict zero native/console error, actual scan/enum, earned income and HWGW relaunch after home>=64GB. Sample-aligned comparison at8100s on both; no synthetic release/hold occupancy needed to validate this strategy if natural baseline/candidate demonstrate genuine admission/resource outcomes, and skipped controls remain skipped. No full sequence relaunch until native holdout and isolated accelerated runner preflight verify.
