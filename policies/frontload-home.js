@@ -54,7 +54,7 @@ for(let i=0;i<hosts.length;i++){for(const h of ns.scan(hosts[i]))if(!seen.has(h)
 for(const host of hosts)for(const p of ns.ps(host)){
     const name=p.filename.replace(/^\\//,"");
     if(host==="home"&&(p.pid===ns.args[0]||name===ns.getScriptName().replace(/^\\//,"")||
-        name==="policies/frontload-casino-return.js"||name==="casino.js"))continue;
+        name==="policies/frontload-casino-return.js"))continue;
     other.push({host,name,pid:p.pid});
 }
 const work=ns.singularity.getCurrentWork();
@@ -105,8 +105,9 @@ export function nativeCoreCommand() {
 }
 export function nativeResetCommand() {
     return `${snapshotBody}${cleanBody}
-    if(clean&&match&&record.firstEpoch===snap.epoch&&record.ram?.end===2048&&snap.ram===2048&&snap.cores===1&&snap.casino>=1e10&&
-        JSON.parse(ns.read("autopilot.js.config.txt")||"[]").some?.(p=>Array.isArray(p)&&p[0]==="frontload-home-pilot"&&p[1]===true))
+    let config;try{config=JSON.parse(ns.read("autopilot.js.config.txt")||"[]")}catch{}
+    const persisted=Array.isArray(config)?config.some(p=>Array.isArray(p)&&p[0]==="frontload-home-pilot"&&p[1]===true):config?.["frontload-home-pilot"]===true;
+    if(clean&&match&&record.firstEpoch===snap.epoch&&record.ram?.end===2048&&snap.ram===2048&&snap.cores===1&&snap.casino>=1e10&&persisted)
         ns.singularity.softReset("/autopilot.js");
     `;
 }
@@ -209,6 +210,7 @@ export function frontloadAfterCasinoPass(ns,c,{ranCasino,seedActive,money,goal})
     const {ok,value:r}=readRecord(ns);
     if(!ok||!r||!activeStage(r)||r.nodeReset!==c.resetInfo.lastNodeReset)return false;
     if(r.stage.endsWith('-casino'))return abortRecord(ns,r,"casino exited or launch failed without callback",c.report);
+    if(r.stage.endsWith('-returned'))return true; // callback may have run before original AP exits
     if(!r.stage.endsWith('-armed'))return false;
     if(!validContext(c)||ranCasino||Date.now()>r.seedDeadline||(!seedActive&&money<goal))
         return abortRecord(ns,r,"ordinary casino/seed path not eligible; resume normal startup",c.report);
