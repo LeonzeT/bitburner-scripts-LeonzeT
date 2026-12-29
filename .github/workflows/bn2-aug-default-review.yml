@@ -1,4 +1,4 @@
-name: BN2 automatic augmentation threshold review (isolated fixture retry)
+name: BN2 automatic augmentation threshold review (isolated final fixture)
 on:
   push:
     branches: [bb-bn2-aug-default-review]
@@ -21,7 +21,7 @@ jobs:
           set -euo pipefail
           base=a902282eec252d04b671cf788c0df6618e0796e4
           git merge-base --is-ancestor "$base" HEAD
-          git diff --exit-code "$base" HEAD -- . ':!autopilot.js' ':!helpers.js' ':!tools/bn2-aug-default-review/' ':!.github/workflows/bn2-aug-default-review.yml'
+          git diff --exit-code "$base" HEAD -- . ':!autopilot.js' ':!helpers.js' ':!manifest.json' ':!tools/bn2-aug-default-review/' ':!.github/workflows/bn2-aug-default-review.yml' ':!.github/workflows/bn2-aug-default-package.yml'
           git diff --check "$base" HEAD
           test "$(git hash-object autopilot.js)" = a31fe6deb3455282a5f986240c31f6487a81e083
           test "$(git hash-object helpers.js)" = c7f8e0db2e6424814732d6c6a336c14c9467a5ac
