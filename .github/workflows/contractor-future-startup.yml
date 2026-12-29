@@ -1,0 +1,77 @@
+name: Short native future BitNode contractor resource stress matrix
+on:
+  push:
+    branches: [bitnode-contractor-future-pilot]
+    paths: ['.github/workflows/contractor-future-startup.yml']
+permissions:
+  contents: read
+jobs:
+  startup:
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        profile: ['2','10','8','9','9late']
+        lane: [reference,candidate]
+    name: contractor-future-${{ matrix.profile }}-${{ matrix.lane }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: |
+          git diff --exit-code 16ad05e2a07836a7b99489884b278268ea8f2ad4 HEAD -- . ':!tools/bitnode-sequence-harness/BitNodeSequencePilot.test.ts' ':!tools/bitnode-sequence-harness/run-contractor-future-startup.sh' ':!.github/workflows/contractor-future-startup.yml'
+          bash -n tools/bitnode-sequence-harness/run-contractor-future-startup.sh
+      - if: matrix.lane == 'reference'
+        run: git restore --source=a3f6c12f38266dbe113df4a6b910e172055fa9be -- autopilot.js daemon/daemon.js Tasks/contractor.js
+      - run: node --check autopilot.js && node --check daemon/daemon.js && node --check Tasks/contractor.js
+      - name: Native fresh bounded startup with natural income only
+        run: bash tools/bitnode-sequence-harness/run-contractor-future-startup.sh "${{ matrix.profile }}" "${{ matrix.lane }}"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: contractor-future-${{ matrix.profile }}-${{ matrix.lane }}
+          path: contractor-future-results/${{ matrix.profile }}-${{ matrix.lane }}/
+          retention-days: 7
+  summary:
+    needs: startup
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: contractor-future-*
+          path: arms
+      - run: |
+          python3 - <<'PY'
+          import json,pathlib
+          root=pathlib.Path('arms')
+          outcomes=[]
+          for profile in ('2','10','8','9','9late'):
+            records={}
+            for lane in ('reference','candidate'):
+              p=root/f'contractor-future-{profile}-{lane}'
+              if not (p/'workload.json').exists():
+                print('CONTRACTOR_FUTURE_ARM '+json.dumps({'profile':profile,'lane':lane,'missingResult':True}));continue
+              r=json.loads((p/'workload.json').read_text());m=dict(x.split('=',1) for x in (p/'manifest.txt').read_text().splitlines() if '=' in x)
+              ev=r['contractorEvents'];valid=[v for v in r['trace'] if v.get('sequence') and not v.get('postError')]
+              last=valid[-1]
+              logs=[l for v in ev if v['event']=='end' and 'contractor.js' in v['name'] and 'solver' not in v['name'] for l in (v.get('logs') or [])]
+              first={}
+              for v in ev:
+                if v['event']=='start' and ('hwgw-manager' in v['name'] or any(k.lower() in v['name'].lower() for k in ('sleeve','stockmaster','gangs','hacknet','corp','bladeburner','stanek'))):
+                  first.setdefault(v['name'],{k:v[k] for k in ('seconds','name','ram','homeRam','homeUsed','host')})
+              state={'profile':profile,'node':r['node'],'lane':lane,'nativeClock':r['cleanupClock'],'startingProfile':r['startingProfile'],'last':{k:last.get(k) for k in ('seconds','cash','hack','homeRam','homeUsed','nodeIncome','activeWork')},'errors':r['nativeErrors'],'terminal':r['terminalNativeError'],'consoleErrors':r['consoleErrors'],'exitCode':m['exit_code'],'scans':sum('Got ' in l and ' servers.' in l for l in logs),'collections':sum('Collected ' in l for l in logs),'helperDefers':sum('CONTRACTOR_HELPER defer' in l for l in logs),'workerEvents':len(ev),'firstFeatureWorker':first,'cleanFull':m['exit_code']=='0' and r['cleanupClock']['valid'] and r['cleanupClock']['rawSeconds']==1200 and not any(r[k] for k in ('errors','consoleErrors','nativeErrors')) and not r['sequenceTransitions']}
+              print('CONTRACTOR_FUTURE_ARM '+json.dumps(state));records[lane]=state
+            matched=len(records)==2 and records['reference']['startingProfile']==records['candidate']['startingProfile']
+            clean=matched and records['candidate']['cleanFull'] and records['candidate']['scans']>0
+            outcomes.append(clean)
+            print('CONTRACTOR_FUTURE_PAIR '+json.dumps({'profile':profile,'matchingFreshProfile':matched,'candidateCleanFullAndScans':clean,'referenceCleanFull':records.get('reference',{}).get('cleanFull'),'incomeClaim':False}))
+          print('CONTRACTOR_FUTURE_GATE '+json.dumps({'passedPairs':sum(outcomes),'total':len(outcomes),'scope':'representative startup only, no node victory, no guarantee at later pressures'}))
+          assert all(outcomes)
+          PY
