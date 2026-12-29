@@ -1,0 +1,93 @@
+name: Actual modeled BN3 third payout bounded native startup proof
+on:
+  push:
+    branches: [bitnode-frontload-home-third-payout-pilot]
+    paths: ['.github/workflows/frontload-home-third-startup.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: |
+          git diff --exit-code e0af79e88678133156dc7bbc2f2f11762d7bbd96 HEAD -- . ':!autopilot.js' ':!policies/frontload-home.js' ':!tools/bitnode-sequence-harness/frontload-home-policy.test.mjs' ':!tools/bitnode-sequence-harness/run-frontload-third.sh' ':!tools/bitnode-sequence-harness/summarize-frontload-third.py' ':!tools/bitnode-sequence-harness/FRONTLOAD-THIRD-PAYOUT-20261230.md' ':!.github/workflows/frontload-home-third-startup.yml'
+          python3 - <<'PY'
+          import pathlib,subprocess
+          p='autopilot.js'
+          old=subprocess.check_output(['git','show','e0af79e88678133156dc7bbc2f2f11762d7bbd96:'+p]).decode()
+          now=pathlib.Path(p).read_text().replace("    ['frontload-home-third-payout-pilot', false], // separate optional second native soft reset after core purchase\n",'').replace("enabled:true,thirdPayout:options['frontload-home-third-payout-pilot'],resetInfo,ranCasino,","enabled:true,resetInfo,ranCasino,")
+          assert now==old,'unexpected other AP gameplay changes'
+          PY
+          node tools/bitnode-sequence-harness/frontload-home-policy.test.mjs
+          bash -n tools/bitnode-sequence-harness/run-frontload-third.sh
+          python3 -m py_compile tools/bitnode-sequence-harness/summarize-frontload-third.py
+      - uses: actions/download-artifact@v4
+        with:
+          name: frontload-completion-summary
+          run-id: 52574465392
+          github-token: ${{ github.token }}
+          path: two-completion
+      - uses: actions/download-artifact@v4
+        with:
+          name: frontload-frontload
+          run-id: 52572170409
+          github-token: ${{ github.token }}
+          path: two-startup
+      - run: |
+          python3 - <<'PY'
+          import json,pathlib
+          r=json.loads(next(pathlib.Path('two-completion').rglob('frontload-summary.json')).read_text())
+          assert r['pair']['bothVerified'] and r['arms']['frontload']['historical8100PrefixVerified'] is True and r['arms']['frontload']['firstCredit']['seconds']==144147.876
+          s=json.loads(next(pathlib.Path('two-startup').rglob('workload.json')).read_text())
+          assert s['duration']==8100 and s['cleanupClock']['valid'] and not any(s[k] for k in ('errors','nativeErrors','consoleErrors'))
+          assert s['frontloadRecords'][-1]['record']['stage']=='done'
+          print('FRONTLOAD_THIRD_PREFLIGHT immutable completed two-payout reference and startup evidence verified')
+          PY
+  third:
+    needs: gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: bash tools/bitnode-sequence-harness/run-frontload-third.sh third gate
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: frontload-third
+          path: frontload-results/third/
+          retention-days: 7
+  summary:
+    needs: [gate,third]
+    if: always() && needs.gate.result=='success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: frontload-third
+          path: arms/frontload-third
+      - uses: actions/download-artifact@v4
+        with:
+          name: frontload-frontload
+          run-id: 52572170409
+          github-token: ${{ github.token }}
+          path: two-startup
+      - run: python3 tools/bitnode-sequence-harness/summarize-frontload-third.py arms gate
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: frontload-third-startup-summary
+          path: arms/frontload-third-summary.json
+          retention-days: 7
