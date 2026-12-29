@@ -38,3 +38,7 @@ All stage time brackets are actual previous/current read-only native ticks (200m
 
 Recommended: retain original R3 policy for speed runs pending separate evidence for a corporation-income objective, and avoid optimizing corporate stage success in isolation from actual node completion. The native ready quote at112688.4 did not itself cause immediate acceptance; a new earlier-accept policy would be a different separately scoped experiment, not evidence from this one.
 
+
+## Independent journal readback
+
+The second bounded read-only audit [162754223335](https://github.com/LeonzeT/bitburner-scripts-LeonzeT/actions/runs/52597409593/job/162754223335) **passed** with exact ZIP SHA. All 4,674 finance journal records precede actual credit: 3,696 private decisions, 929 dividends, 40 rate changes, 4 actual R3 workers, 3 funding transitions, 1 corporation creation and 1 IPO. Independently summed 929 pre-credit native dividends = $13,865,516,932.57042. Raw samples853 = 852 valid + 1 explicitly marked post-transition cleanup at153540s; host timing853 chunks, final chunk crosses actual credit, not a basis for native victory time. No optional terminal-error file; summary reports zero errors. Independent actual transition line confirms timestamp and verified inventory. This re-audit executed no gameplay.
