@@ -92,6 +92,12 @@ test("native worker realm Map validation and destruction ("+mode+")",async()=>{
         const file=home.scripts.get(path)!;
         const ram=file.getRamUsage(home.scripts)!;
         expect(ram).toBeGreaterThan(0);
+        // Fixture-only launch admission: destroyW0r1dD43m0n itself costs
+        // 32 GB at SF4.3, so native fresh home 32 GB cannot load this worker
+        // with its additional APIs. Actual progression receives no RAM gift.
+        home.setMaxRam(128);
+        console.log("NATIVE_MAP_REALM_FIXTURE_RAM "+JSON.stringify({ram,homeRam:home.maxRam,fixtureOnly:true}));
+        expect(home.maxRam-home.ramUsed).toBeGreaterThanOrEqual(ram);
         expect(startWorkerScript(new RunningScript(file,ram,[]),home)).toBeGreaterThan(0);
         await jest.advanceTimersByTimeAsync(2000);
         const marker=JSON.parse(read("Temp/realm-probe.txt")??"null");
