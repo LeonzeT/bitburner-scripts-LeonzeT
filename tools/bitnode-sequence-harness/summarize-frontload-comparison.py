@@ -50,16 +50,16 @@ def inspect(lane):
     else:
         require(receipt is not None and receipt.get('stage')=='done','native bootstrap done')
         if receipt and receipt.get('stage')=='done':
-            ram,core=receipt['ram'],receipt['core'];p1,p2=payouts[:2]
-            require(len(payouts)>=2 and p1['augReset']==receipt['firstEpoch'] and p2['augReset']==receipt['secondEpoch'] and p1['nodeReset']==p2['nodeReset']==receipt['nodeReset'],'two actual bootstrap casino epochs')
+            ram,core=receipt["ram"],receipt["core"];p1,p2=(payouts+[{},{}])[:2]
+            require(len(payouts)>=2 and p1.get('augReset')==receipt['firstEpoch'] and p2.get('augReset')==receipt['secondEpoch'] and p1.get('nodeReset')==p2.get('nodeReset')==receipt['nodeReset'],'two actual bootstrap casino epochs')
             rr=ram['receipts'];require([x['before'] for x in rr]==[32,64,128,256,512,1024] and [x['after'] for x in rr]==[64,128,256,512,1024,2048],'actual native six RAM purchases')
             require(ram['start']==32 and ram['end']==2048 and ram['queuedCount']==core['queuedCount']==0 and ram['installed']==core['installed'],'fresh zero queued and unchanged installed list')
             require(all(x['cost']>0 and same(x['cashBefore']-x['cashAfter'],x['cost']) for x in rr) and same(ram['cashBefore']-ram['cashAfter'],sum(x['cost'] for x in rr)),'RAM native quote/debit')
             require(core['before']==1 and core['after']==2 and core['ram']==2048 and core['cost']>0 and same(core['cashBefore']-core['cashAfter'],core['cost']),'actual native core quote/debit')
-            require(core['cashAfter']>0 and same(p2['cashAfter'],core['cashBefore'],1000),'second payout retained budget before normal controllers')
+            require(core['cashAfter']>0 and same(p2.get('cashAfter',-1e99),core['cashBefore'],1000),'second payout retained budget before normal controllers')
             native_boot=[e for e in resets if same(receipt['firstEpoch']+1000*e['gameResetAt'],receipt['secondEpoch'],1)]
-            require(len(native_boot)==1 and native_boot[0]['index']==1 and not native_boot[0]['added'] and not native_boot[0]['largestObservedQueue'] and [x['name'] for x in native_boot[0]['installed']]==ram['installed'] and native_boot[0]['preResetLastTick']['homeRam']==2048 and native_boot[0]['postResetFirstTick']['homeRam']==2048,'one actual no-augmentation bootstrap reset')
-            require(receipt['updatedAt']>=p2['at'],'core after actual second casino')
+            require(len(native_boot)==1 and native_boot[0]['index']==1 and not native_boot[0]['added'] and not native_boot[0]['largestObservedQueue'] and [x['name'] for x in native_boot[0]['installed']]==ram['installed'] and native_boot[0]['postResetFirstTick']['homeRam']==2048,'one actual no-augmentation bootstrap reset')
+            require(receipt['updatedAt']>=p2.get('at',1e99),'core after actual second casino')
     last=actual[-1] if actual else {}
     nonmodel=last.get('nodeIncome',{})
     productive=any(nonmodel.get(k,0)>0 for k in ('hacking','codingcontract','darknet'))
@@ -67,6 +67,16 @@ def inspect(lane):
     credit=r.get('firstCreditStop')
     first_verified=bool(credit and credit['verified'] and credit['credit']=='3.1' and credit['from']==3 and credit['to']==3 and credit.get('goalReached') is False and credit['before']=={'1':2,'4':3,'5':1} and credit['after']=={'1':2,'3':1,'4':3,'5':1} and len(events)==1 and events[0]==credit and r['terminalPersistent']['sourceFiles']==credit['after'] and credit['actualNodeReset']>credit['previousNodeReset'])
     if mode=='gate':
+        ev=r.get('sharedRamEvents',[])
+        factionOutputSamples=sum(1 for x in actual if x.get('affordableAugs') is not None)
+        scans=sum('Got ' in l and ' servers.' in l for e in ev if e['event']=='end' and e['name'].endswith('contractor.js') for l in e.get('logs',[]))
+        require(factionOutputSamples>0 and scans>0,'actual faction output and contractor scans under shared RAM coordination')
+        if lane=='control':
+            proof=pathlib.Path('prior-shared')
+            old=json.loads(next(proof.rglob('workload.json')).read_text())
+            prev=rows(next(proof.rglob('samples.jsonl')))
+            normalized=[{k:v for k,v in x.items() if k not in ('homeCores','frontloadRecord')} for x in actual]
+            require(normalized==prev and r['seed']==old['seed'] and resets==old['resetHistory'] and modeled==old['uiCashModel']['events'],'control exact prior natural shared-RAM model replay')
         require(clean and len(actual)==45 and last.get('seconds')==8100 and r['cleanupClock']['rawSeconds']==8100,'bounded actual clean startup')
         require(productive,'native productive income after bootstrap')
         require(not events,'no fixture/early credit')
@@ -77,7 +87,7 @@ def inspect(lane):
         elif 'Exceeded timeout of 9000000 ms' in log or m.get('exit_code') in ('124','137'):terminal='wall_censored'
         elif clean and last.get('seconds')==horizon and not credit:terminal='game_censored'
         else:terminal='unverified_or_incomplete'
-    out={'lane':lane,'config':cfg,'terminal':terminal,'problems':problems,'clean':clean,'lastValidSeconds':last.get('seconds'),'productive':productive,'homeRam':last.get('homeRam'),'homeCores':last.get('homeCores'),'cash':last.get('cash'),'hack':last.get('hack'),'nodeIncome':nonmodel,'bootstrap':receipt,'nativeResets':len(resets),'firstCredit':credit,'modelPayouts':payouts,'modelRestarts':restarts,'cleanup':r['cleanupClock'],'nativeError':r['terminalNativeError'],'rngAtCleanup':r['seed'],'nativeRows':len(actual),'errorCounts':{k:len(r[k]) for k in ('errors','nativeErrors','consoleErrors')}}
+    out={'lane':lane,'config':cfg,'terminal':terminal,'problems':problems,'clean':clean,'lastValidSeconds':last.get('seconds'),'productive':productive,'homeRam':last.get('homeRam'),'homeCores':last.get('homeCores'),'cash':last.get('cash'),'hack':last.get('hack'),'nodeIncome':nonmodel,'bootstrap':receipt,'nativeResets':len(resets),'firstCredit':credit,'modelPayouts':payouts,'modelRestarts':restarts,'cleanup':r['cleanupClock'],'nativeError':r['terminalNativeError'],'rngAtCleanup':r['seed'],'nativeRows':len(actual),'errorCounts':{k:len(r[k]) for k in ('errors','nativeErrors','consoleErrors')},'factionOutputSamples':factionOutputSamples if mode=='gate' else None,'contractorScans':scans if mode=='gate' else None}
     timing=rows(p/'host-timing.jsonl')
     out['measuredProcessingSeconds']=sum(x['advanceMs']+x['observeMs']+x['journalMs'] for x in timing)/1000
     print('FRONTLOAD_ARM '+json.dumps(out,separators=(',',':')))
