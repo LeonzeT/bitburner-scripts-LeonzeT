@@ -1,0 +1,60 @@
+name: Bounded native corporation decision-window fixture
+on:
+  push:
+    branches: [bitnode-corp-round-delay-diagnosis]
+    paths: ['.github/workflows/corp-decision-window-native.yml']
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Immutable prior strategy and isolated optional policy
+        run: |
+          git diff --exit-code e0af79e88678133156dc7bbc2f2f11762d7bbd96 HEAD -- . ':!corp/corp-round3.js' ':!corp/private-decision-window.js' ':!tools/bitnode-sequence-harness/CorpDecisionWindowFixture.test.ts' ':!.github/workflows/corp-round-delay-audit.yml' ':!.github/workflows/corp-decision-window-native.yml'
+          git show e0af79e88678133156dc7bbc2f2f11762d7bbd96:corp/corp-round3.js > "$RUNNER_TEMP/r3-frozen.js"
+          git show d9eb310f78bbe877b589ad0a25e2749578af93b3:corp/corp-round3.js > "$RUNNER_TEMP/r3-stable.js"
+          test "$(git hash-object "$RUNNER_TEMP/r3-frozen.js")" = 3c501a19055431ba319b6120bee191dcf7b8380a
+          test "$(git hash-object "$RUNNER_TEMP/r3-stable.js")" = 40be71cd2f0db00fb1840103925e80a9dea3c377
+          python3 - <<'PY'
+          import pathlib,os
+          a=pathlib.Path(os.environ['RUNNER_TEMP'],'r3-frozen.js').read_text()
+          b=pathlib.Path('corp/corp-round3.js').read_text()
+          for f,end in [('function shouldAcceptPrivateOffer(','async function waitForPrivateFundingRound('),('function tryPrivateStageScalingStep(','function runPrivateStageScalingBatch('),('async function maintainPrivateInvestmentState(','function getPrivateStageEarlyBurstLimit(')]:
+            # Exact original accept predicate and base/optional scaling implementation unchanged.
+            if f.startswith('async function maintain'):continue
+            def select(s):return s[s.index(f):s.index(end,s.index(f))]
+            assert select(a)==select(b),f
+          assert "['r3-decision-window',false]" in b and "decision.holdOptional?null:{" in b
+          PY
+          node --check corp/private-decision-window.js
+          node --check corp/corp-round3.js
+      - name: Actual pinned engine valuation fixture and frozen/stable acceptance-policy regression
+        run: |
+          root="$PWD"
+          engine="$RUNNER_TEMP/corp-decision-engine"
+          git clone --quiet --depth 1 --branch v3.0.2 https://github.com/bitburner-official/bitburner-src.git "$engine"
+          test "$(git -C "$engine" rev-parse HEAD)" = 5b36fe243bf74d3b667a9224f3a8579e61b24f28
+          cd "$engine"
+          npm ci --ignore-scripts --no-audit --no-fund > "$RUNNER_TEMP/corp-decision-npm.log" 2>&1
+          cp "$root/tools/bitnode-sequence-harness/CorpDecisionWindowFixture.test.ts" test/jest/
+          cp "$root/corp/private-decision-window.js" test/jest/CorpPrivateDecisionWindow.js
+          cp "$root/tools/bitnode-sequence-harness/RunnerSeedBootstrap.cjs" test/jest/
+          cp "$root/tools/bitnode-sequence-harness/jest.runner-rng.config.cjs" .
+          export ROUND3_FROZEN="$RUNNER_TEMP/r3-frozen.js" ROUND3_STABLE="$RUNNER_TEMP/r3-stable.js" ROUND3_CONSTANTS="$root/corp/corp-constants.js"
+          HACK_SEED_PREIMPORT=1 HACK_SEED=0 ./node_modules/.bin/jest --config ./jest.runner-rng.config.cjs --runInBand test/jest/CorpDecisionWindowFixture.test.ts 2>&1 | tee "$RUNNER_TEMP/corp-decision-native.log"
+          grep 'CORP_R3_LOG_FIXTURE' "$RUNNER_TEMP/corp-decision-native.log"
+          grep 'CORP_NATIVE_VALUATION_FIXTURE' "$RUNNER_TEMP/corp-decision-native.log"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: corp-decision-native-fixture
+          path: ${{ runner.temp }}/corp-decision-native.log
+          retention-days: 7
