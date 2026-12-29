@@ -1,0 +1,89 @@
+name: Native BN3 bootstrap seed42 matched holdout
+on:
+  push:
+    branches: [bitnode-sequence-bn3-bootstrap-pilot]
+    paths: ['.github/workflows/bitnode-bn3-bootstrap-holdout.yml']
+permissions:
+  contents: read
+jobs:
+  holdout:
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        lane: [baseline, bootstrap]
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Verify unchanged candidate runtime since successful seed0
+        run: |
+          git diff --exit-code 77e0c17086a299bfa42390e95ddc91e05852e340 HEAD -- . ':!tools/bitnode-sequence-harness/ContractorRecoveryDiagnostic.test.ts' ':!tools/bitnode-sequence-harness/run-contractor-diagnostic-ci.sh' ':!tools/bitnode-sequence-harness/BN3-CONTRACTOR-DIAGNOSTIC-20261229.md' ':!.github/workflows/bitnode-bn3-bootstrap-holdout.yml'
+          bash -n tools/bitnode-sequence-harness/run-contractor-diagnostic-ci.sh
+      - name: Same fresh actual native seed42, no gifted state
+        env:
+          LANE: ${{ matrix.lane }}
+        run: bash tools/bitnode-sequence-harness/run-contractor-diagnostic-ci.sh "$LANE" 42
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bn3-holdout-${{ matrix.lane }}
+          path: contractor-diagnostic-results/${{ matrix.lane }}/
+          retention-days: 7
+  summarize:
+    needs: holdout
+    if: always() && !cancelled()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: bn3-holdout-*
+          path: holdouts
+      - run: |
+          python3 - <<'PY'
+          import json,pathlib
+          arms={};configs={}
+          for lane in ('baseline','bootstrap'):
+            p=pathlib.Path('holdouts/bn3-holdout-'+lane)
+            if not (p/'workload.json').exists():
+              print('BN3_HOLDOUT_ARM '+json.dumps({'lane':lane,'missing':True}));continue
+            r=json.loads((p/'workload.json').read_text())
+            m=dict(l.split('=',1) for l in (p/'manifest.txt').read_text().splitlines() if '=' in l)
+            assert m['seed']=='42' and m['duration_seconds']=='8100' and m['start_node']=='3'
+            configs[lane]=json.loads(m['strategy_config'])
+            assert configs[lane]['bn3-bootstrap-pilot']==(lane=='bootstrap')
+            rows=[s for s in r['trace'] if s.get('nodeProgress') and s['seconds']<=8100]
+            last=rows[-1] if rows else {}
+            logs=[e for e in r.get('diagEvents',[]) if e['kind']=='contractor-log']
+            scans=[e for e in logs if 'Searching for contracts on each' in e['line']]
+            enumerations=[e for e in logs if 'Found no contracts to solve' in e['line'] or 'contracts to solve.' in e['line']]
+            collections=[e for e in logs if 'contracts for solving' in e['line']]
+            mgr=[s for s in rows if any(w['name']=='hacking/hwgw-manager.js' for w in s.get('running',[]))]
+            result={'lane':lane,'exitCode':m.get('exit_code'),'clock':r['cleanupClock'],'seed':r['initialSeed'],'endingRng':r['seed'],'helperRam':r.get('generatedHelperRam'),
+                'knownAdmissionErrors':len([e for e in r.get('diagEvents',[]) if e['kind']=='exact-ram-admission']),
+                'consoleErrors':len(r['consoleErrors']),'nativeErrors':len(r['nativeErrors']),'terminal':r.get('terminalNativeError'),
+                'scans':len(scans),'enumerations':len(enumerations),'collections':len(collections),'firstCollect':collections[0] if collections else None,
+                'first64GB':next((s['seconds'] for s in rows if s['homeRam']>=64),None),
+                'managerFirst':{'seconds':mgr[0]['seconds'],'homeRam':mgr[0]['homeRam']} if mgr else None,
+                'managerBelow64Samples':sum(s['homeRam']<64 for s in mgr),
+                'last':{k:last.get(k) for k in ('seconds','cash','hack','homeRam','homeUsed','nodeIncome','workDetail')}}
+            arms[lane]=result;print('BN3_HOLDOUT_ARM '+json.dumps(result,separators=(',',':')))
+          if len(configs)==2:
+            a,b=configs['baseline'],configs['bootstrap'];assert set(a)==set(b)
+            assert [k for k in a if a[k]!=b[k]]==['bn3-bootstrap-pilot']
+            full=all(x['clock']['valid'] and x['last']['seconds']==8100 for x in arms.values())
+            print('BN3_HOLDOUT_PAIR '+json.dumps({'singleConfigChange':True,'bothFullHorizon':full,'baselineCandidate':arms}))
+          pathlib.Path('holdout-summary.json').write_text(json.dumps(arms,indent=2)+'\n')
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bn3-holdout-summary
+          path: holdout-summary.json
+          retention-days: 7
