@@ -1,0 +1,70 @@
+name: BN2 automatic augmentation threshold review (isolated)
+on:
+  push:
+    branches: [bb-bn2-aug-default-review]
+    paths: ['.github/workflows/bn2-aug-default-review.yml']
+permissions:
+  contents: read
+jobs:
+  native-policy-fixture:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Verify bounded patch and unchanged stable gameplay policy beyond requested setting
+        run: |
+          set -euo pipefail
+          base=a902282eec252d04b671cf788c0df6618e0796e4
+          git merge-base --is-ancestor "$base" HEAD
+          git diff --exit-code "$base" HEAD -- . ':!autopilot.js' ':!helpers.js' ':!tools/bn2-aug-default-review/' ':!.github/workflows/bn2-aug-default-review.yml'
+          git diff --check "$base" HEAD
+          node --check autopilot.js
+          node --check helpers.js
+          mkdir -p review-evidence
+          git diff "$base" HEAD -- autopilot.js helpers.js | tee review-evidence/production.diff
+          git rev-parse HEAD | tee review-evidence/revision
+      - name: Existing stable regression tests where available
+        run: |
+          set -euo pipefail
+          if [[ -d tests ]]; then
+            find tests -type f -name '*.test.mjs' -print0 | while IFS= read -r -d '' test; do
+              echo "STABLE_REGRESSION_TEST $test"
+              timeout 90s node "$test"
+            done | tee review-evidence/stable-regressions.log
+          fi
+      - name: Actual native compiled autopilot startup, config and augmentation/node callbacks
+        run: |
+          set -euo pipefail
+          root="$PWD"
+          engine="$RUNNER_TEMP/bn2-review-engine"
+          git clone --quiet --depth 1 --branch v3.0.2 https://github.com/bitburner-official/bitburner-src.git "$engine"
+          test "$(git -C "$engine" rev-parse HEAD)" = 5b36fe243bf74d3b667a9224f3a8579e61b24f28
+          cd "$engine"
+          npm ci --cache "$RUNNER_TEMP/bn2-review-npm-cache" --ignore-scripts --no-audit --no-fund > "$root/review-evidence/npm.log" 2>&1
+          node - <<'JS'
+          const fs=require('node:fs');
+          const pkg='node_modules/@sinonjs/fake-timers/package.json';
+          if(JSON.parse(fs.readFileSync(pkg,'utf8')).version!=='10.3.0')throw Error('Unexpected fake-timers version');
+          const file='node_modules/@sinonjs/fake-timers/src/fake-timers-src.js';
+          const source=fs.readFileSync(file,'utf8');
+          const anchor='const originalSetTimeout = _global.setImmediate || _global.setTimeout;';
+          if(source.split(anchor).length!==2)throw Error('Unexpected timer-source anchor');
+          fs.writeFileSync(file,source.replace(anchor,'const originalSetTimeout = require("node:timers").setImmediate;'));
+          JS
+          cp "$root/tools/bn2-aug-default-review/"{NativeAugDefault.test.ts,RunnerSeedBootstrap.cjs} test/jest/
+          cp "$root/tools/bn2-aug-default-review/jest.runner-rng.config.cjs" .
+          export HACK_SCRIPTS="$root"
+          timeout --kill-after=10s 10m ./node_modules/.bin/jest --config "$engine/jest.runner-rng.config.cjs" --runInBand test/jest/NativeAugDefault.test.ts 2>&1 | tee "$root/review-evidence/native.log"
+          test "$(grep -c 'AUG_DEFAULT_NATIVE_CASE {' "$root/review-evidence/native.log")" = 25
+          echo 'AUG_DEFAULT_REVIEW_GATE 13 native startup cases, four actual augmentation callbacks, eight actual node callbacks; explicit and automatic config verified' | tee "$root/review-evidence/gate.txt"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bn2-aug-default-review
+          path: review-evidence/
+          retention-days: 7
