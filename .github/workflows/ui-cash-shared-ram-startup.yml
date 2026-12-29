@@ -1,0 +1,60 @@
+name: Natural modeled BN3 shared startup RAM admission proof
+on:
+  push:
+    branches: [bitnode-ui-cash-shared-ram-pilot]
+    paths: ['.github/workflows/ui-cash-shared-ram-startup.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  proof:
+    runs-on: ubuntu-latest
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: |
+          git diff --exit-code 88a1048e7e452ff5e1ce2ff62656ecd80bd9b40b HEAD -- . ':!autopilot.js' ':!daemon/daemon.js' ':!gangs/handoff-ram.js' ':!hacking/hwgw-batcher.js' ':!hacking/hwgw-prep.js' ':!tools/bitnode-sequence-harness/BitNodeSequencePilot.test.ts' ':!tools/bitnode-sequence-harness/run-ui-model-shared-ram-startup.sh' ':!.github/workflows/ui-cash-shared-ram-startup.yml'
+          for x in autopilot.js daemon/daemon.js gangs/handoff-ram.js hacking/hwgw-batcher.js hacking/hwgw-prep.js; do node --check "$x"; git hash-object "$x"; done
+          test "$(git hash-object Tasks/contractor.js)" = 7cdedb0a09518a2667843b680b12ede9d800ab75
+          bash -n tools/bitnode-sequence-harness/run-ui-model-shared-ram-startup.sh
+          node tools/bitnode-sequence-harness/ui-cash-model-policy.test.mjs
+      - name: Natural modeled BN3 startup 8100s (no forced reset/sentinel)
+        run: bash tools/bitnode-sequence-harness/run-ui-model-shared-ram-startup.sh on
+      - name: Strict actual model, productive income and RAM proof
+        if: always()
+        run: |
+          python3 - <<'PY'
+          import json,pathlib
+          p=pathlib.Path('ui-shared-ram-results/on')
+          r=json.loads((p/'workload.json').read_text())
+          m=dict(x.split('=',1) for x in (p/'manifest.txt').read_text().splitlines() if '=' in x)
+          cfg=json.loads(m['strategy_config']);assert cfg['startup-shared-ram-pilot'] and cfg['contractor-admission-pilot'] and not cfg['bn3-bootstrap-pilot'] and not cfg['early-aug-budget-pilot'] and cfg['corp-mode']=='auto'
+          assert m['seed']=='0' and r['startingCash']==1262 and r['startingHome']==32 and r['startingProfile']['sourceFiles']==[[1,2],[4,3],[5,1]]
+          v=r['uiCashModel'];assert not any(v.get(k) for k in ('workerFixture','resetFixture','staleFixture'))
+          rows=[json.loads(l) for l in (p/'samples.jsonl').read_text().splitlines() if l.strip()]
+          actual=[x for x in rows if x.get('sequence') and not x.get('postError') and not x.get('postTransition') and x['seconds']<=8100 and abs(x['cycles']/5-x['seconds'])<1e-6]
+          last=actual[-1] if actual else {}
+          clean=m['exit_code']=='0' and not any(r[k] for k in ('errors','nativeErrors','consoleErrors')) and r['cleanupClock']['valid'] and r['cleanupClock']['rawSeconds']==8100 and len(actual)==45 and last.get('seconds')==8100
+          payouts=[e for e in v['events'] if e['kind']=='casino' and e['event']=='finish'];restarts=[e for e in v['events'] if e['kind']=='casino' and e['event']=='restart']
+          model_ok=len(payouts)>0 and len(restarts)==len(payouts) and len({(e['nodeReset'],e['augReset']) for e in payouts})==len(payouts) and all(e['sourceAfter']==1e10 and e['sourceAfter']-e['sourceBefore']==e['payout'] for e in payouts)
+          income=last.get('nodeIncome',{});productive=any(income.get(k,0)>0 for k in ('hacking','codingcontract','darknet'))
+          ev=r['sharedRamEvents']; endings=[e for e in ev if e['event']=='end' and e['name'].endswith('faction-manager.js')]
+          factionOutputs=sum(1 for x in actual if x.get('affordableAugs') is not None)
+          scans=sum('Got ' in l and ' servers.' in l for e in ev if e['event']=='end' and e['name'].endswith('contractor.js') for l in e.get('logs',[]))
+          out={'cleanFullHorizon':clean,'modelVerified':model_ok,'productiveNativeNonModelIncome':productive,'lastSeconds':last.get('seconds'),'cash':last.get('cash'),'hack':last.get('hack'),'homeRam':last.get('homeRam'),'homeUsed':last.get('homeUsed'),'nodeIncome':income,'resetCount':len(r['resetHistory']),'terminal':r['terminalNativeError'],'errorCounts':{k:len(r[k]) for k in ('errors','nativeErrors','consoleErrors')},'payouts':payouts,'restarts':restarts,'cleanup':r['cleanupClock'],'factionManagerEndings':len(endings),'factionOutputSamples':factionOutputs,'contractorScans':scans,'finalBudget':r.get('sharedRamBudget'),'eventCount':len(ev),'firstFaction':next((e for e in ev if e['event']=='start' and e['name'].endswith('faction-manager.js')),None)}
+          print('UI_SHARED_RAM_ARM '+json.dumps(out,separators=(',',':')))
+          ok=clean and model_ok and productive and factionOutputs>0 and scans>0
+          print('UI_SHARED_RAM_GATE '+json.dumps({'cleanProductive':ok,'boundedStartupOnly':True,'naturalAutopilot':True}))
+          assert ok
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ui-shared-ram-natural-on
+          path: ui-shared-ram-results/on/
+          retention-days: 7
