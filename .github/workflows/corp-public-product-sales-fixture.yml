@@ -39,12 +39,20 @@ jobs:
           node --check "$scripts/corp/corp-autopilot.js"
           git clone --quiet --depth 1 --branch v3.0.2 https://github.com/bitburner-official/bitburner-src.git "$engine"
           test "$(git -C "$engine" rev-parse HEAD)" = 5b36fe243bf74d3b667a9224f3a8579e61b24f28
-          test "$(git hash-object tools/corp-only-harness/NativeCorpPublicSalesFixture.test.ts)" = d52b50594397a3934109d707522cd24c7d6064f7
+          test "$(git hash-object tools/corp-only-harness/NativeCorpPublicSalesFixture.test.ts)" = 292c077d646bd11d5b81f757c6b841dc94f05032
           cp tools/corp-only-harness/NativeCorpPublicSalesFixture.test.ts "$engine/test/jest/NativeCorpPublicSalesFixture.test.ts"
           liq=cb9c6cce989931309e2b62301eedb82e6b57d040
           git show "$liq:tools/corp-liquidity-review/RunnerSeedBootstrap.cjs" > "$engine/test/jest/RunnerSeedBootstrap.cjs"
           git show "$liq:tools/corp-liquidity-review/jest.runner-rng.config.cjs" > "$engine/jest.runner-rng.config.cjs"
           cd "$engine"
+          python - <<'PY'
+          from pathlib import Path
+          p=Path('src/NetscriptFunctions/Corporation.ts')
+          s=p.read_text()
+          anchor='      sellProduct(product, cityName, amt, price, all);'
+          assert s.count(anchor)==1
+          p.write_text(s.replace(anchor,anchor+'\n      (globalThis as any).__publicOrderCalls?.push({at:Date.now(),divisionName,cityName,productName,amt,price,all});'))
+          PY
           npm ci --cache "$RUNNER_TEMP/corp-native-npm-cache" --ignore-scripts --no-audit --no-fund > "$root/evidence/npm.log" 2>&1
           node - <<'JS'
           const fs=require('node:fs');
@@ -92,7 +100,7 @@ jobs:
             sales=[sum(x['actualSellAmount'] for x in products(s)['Fixture-native-v2']['cityData'].values()) for s in rows]
             stock=[sum(x['stored'] for x in products(s)['Fixture-native-v2']['cityData'].values()) for s in rows]
             logs=[x for x in d['logJournal'] if 'Recovery: restored sale orders' in x['line'] and x['at']>=f['at']]
-            return {'end':l['seconds'],'elapsed':l['seconds']-f['at'],'public':l['public'],'startFunds':f['state']['funds'],'endFunds':l['funds'],'startV2Progress':cs['Fixture-native-v2']['progress'],'v1Orders':order(cs['Fixture-native-v1']),'startV2Orders':order(cs['Fixture-native-v2']),'endV2Orders':order(q),'sales':sales,'stock':stock,'maxSale':max(sales),'peakStock':max(stock),'lastStock':stock[-1],'repairLogs':logs,'revenue':l['revenue'],'expenses':l['expenses'],'errors':r['errors'],'consoleErrors':r['consoleErrors']}
+            return {'end':l['seconds'],'elapsed':l['seconds']-f['at'],'public':l['public'],'startFunds':f['state']['funds'],'endFunds':l['funds'],'startV2Progress':cs['Fixture-native-v2']['progress'],'v1Orders':order(cs['Fixture-native-v1']),'startV2Orders':order(cs['Fixture-native-v2']),'endV2Orders':order(q),'sales':sales,'stock':stock,'maxSale':max(sales),'peakStock':max(stock),'lastStock':stock[-1],'repairLogs':logs,'nativeOrderCalls':r['nativeOrderCalls'],'revenue':l['revenue'],'expenses':l['expenses'],'errors':r['errors'],'consoleErrors':r['consoleErrors']}
           a,b=actual(c),actual(t)
           out={'fixtureAt':f['at'],'control':a,'candidate':b}
           print('PUBLIC_TOBACCO_NATIVE_FIXTURE '+json.dumps(out))
@@ -100,7 +108,9 @@ jobs:
           assert not a['errors'] and not b['errors'] and not a['consoleErrors'] and not b['consoleErrors']
           assert a['maxSale']==0 and a['lastStock']>0 and b['maxSale']>0,'actual native sale proof absent'
           assert b['lastStock']<a['lastStock'],'candidate did not free stock relative to matched control'
-          assert len(b['repairLogs'])==1 and not a['repairLogs'],'repeated or absent repair'
+          assert not a['nativeOrderCalls'],'control unexpectedly called native sellProduct'
+          calls=b['nativeOrderCalls']
+          assert len(calls)==6 and len({x['cityName'] for x in calls})==6 and all(x['divisionName']=='Tobacco' and x['productName']=='Fixture-native-v2' and x['amt']=='MAX' and x['price']=='MP' and not x['all'] for x in calls),'repeated or incorrect actual native repair'
           assert all(str(rate).upper()=='MAX' and str(price).upper()=='MP' for rate,price in b['endV2Orders'].values()),'native city orders missing'
           PY
       - uses: actions/upload-artifact@v4
