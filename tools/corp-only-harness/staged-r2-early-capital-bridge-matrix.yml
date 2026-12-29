@@ -1,0 +1,136 @@
+name: Native R2 low-working-capital fixture and natural early startup
+on:
+  push:
+    branches: [bb-corporation-native-matrix-pilot]
+    paths: [.github/workflows/corp-r2-early-capital-bridge-matrix.yml]
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        arm: [control, candidate]
+        scenario: [natural, cash4b]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Pinned actual native stage observation
+        env:
+          TRIAL: 0-5-fresh
+          EARLY_SCENARIO: ${{ matrix.scenario }}
+          CORP_GOAL: round2
+          CORP_HORIZON: 21600
+          ARM: ${{ matrix.arm }}
+        run: |
+          set -euo pipefail
+          root="$PWD"
+          engine="$RUNNER_TEMP/corp-native-engine"
+          scripts="$RUNNER_TEMP/corp-native-scripts"
+          mkdir -p "$root/evidence"
+          ref=c9780c0c1faff4e438a08d261095dc8f45cc9e85
+          if [ "$ARM" = candidate ]; then ref=bfa520ca7d16282fa6cc75887abaaa2a790ffd58; fi
+          git worktree add --detach "$scripts" "$ref"
+          test "$(git -C "$scripts" rev-parse HEAD)" = "$ref"
+          git clone --quiet --depth 1 --branch v3.0.2 https://github.com/bitburner-official/bitburner-src.git "$engine"
+          test "$(git -C "$engine" rev-parse HEAD)" = 5b36fe243bf74d3b667a9224f3a8579e61b24f28
+          test "$(git hash-object tools/corp-only-harness/NativeCorpEarlyCapital.test.ts)" = e2d29283ab9ff1c09748f9ada8ca68c828be8dc8
+          test "$(git diff --name-only c9780c0c1faff4e438a08d261095dc8f45cc9e85 5bfd1646c84e6455ba991032729f6c055cfa9a7f)" = corp/corp-round2-wait.js
+          cp tools/corp-only-harness/NativeCorpEarlyCapital.test.ts "$engine/test/jest/NativeCorpStages.test.ts"
+          liq=cb9c6cce989931309e2b62301eedb82e6b57d040
+          git show "$liq:tools/corp-liquidity-review/RunnerSeedBootstrap.cjs" > "$engine/test/jest/RunnerSeedBootstrap.cjs"
+          git show "$liq:tools/corp-liquidity-review/jest.runner-rng.config.cjs" > "$engine/jest.runner-rng.config.cjs"
+          cd "$engine"
+          npm ci --cache "$RUNNER_TEMP/corp-native-npm-cache" --ignore-scripts --no-audit --no-fund > "$root/evidence/npm.log" 2>&1
+          node - <<'JS'
+          const fs=require('node:fs');
+          const file='node_modules/@sinonjs/fake-timers/src/fake-timers-src.js';
+          if(JSON.parse(fs.readFileSync('node_modules/@sinonjs/fake-timers/package.json','utf8')).version!=='10.3.0')throw Error('version');
+          const source=fs.readFileSync(file,'utf8'),anchor='const originalSetTimeout = _global.setImmediate || _global.setTimeout;';
+          if(source.split(anchor).length!==2)throw Error('anchor');
+          fs.writeFileSync(file,source.replace(anchor,'const originalSetTimeout = require("node:timers").setImmediate;'));
+          JS
+          export HACK_SCRIPTS="$scripts" CORP_RESULT_DIR="$root/evidence" CORP_JOURNAL=1
+          if [ "$EARLY_SCENARIO" = cash4b ]; then export CORP_FIXTURE_CASH=4000000000 CORP_HORIZON=7200; else export CORP_FIXTURE_CASH=0; fi
+          export HACK_SEED=${TRIAL%%-*} CORP_CASE=${TRIAL#*-}
+          timeout --kill-after=10s 20m ./node_modules/.bin/jest --config "$engine/jest.runner-rng.config.cjs" --runInBand test/jest/NativeCorpStages.test.ts 2>&1 | tee "$root/evidence/native.log"
+          python - <<'PY'
+          import json,os
+          d=json.load(open(os.path.join(os.environ['CORP_RESULT_DIR'],os.environ['CORP_CASE']+'.json')))
+          r=d['result']; equities=[x for x in r['cashEvents'] if x['source']=='private equity']
+          assert not r['errors'] and not r['consoleErrors']
+          assert r['hostSeconds']>0 and r['hostSeconds']<r['last']['seconds'], 'host clock fake or invalid'
+          expected={'3-fresh':(1038.2,390984868771.5179),'5-fresh':(913.2,285342171680.3103),'9-fresh':(1122.2,175512113793.78534)}
+          if os.environ['HACK_SEED']=='0' and os.environ['CORP_CASE'] in expected:
+            e=next(x for x in r['events'] if x['current']['round']==1)
+            assert (e['current']['seconds'],e['current']['funds'])==expected[os.environ['CORP_CASE']], 'R1 exact native acceptance baseline drift'
+          if r['terminal']=='accepted-and-handoff': assert len(equities)>=2 and any(w['name']=='corp/corp-round3.js' for w in r['workers'])
+          print('CORP_R2_FACTORY_FLOW_NATIVE_GATE '+json.dumps({'case':r['node'],'goal':r['goal'],'terminal':r['terminal'],'equities':equities,'eventCount':len(r['events']),'sampleCount':len(d['rows']),'journalCount':len(d['logJournal']),'hostSeconds':r['hostSeconds'],'last':r['last']}))
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: corp-r2-early-capital-${{ matrix.arm }}-${{ matrix.scenario }}
+          path: evidence/
+  summarize:
+    needs: native
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: corp-r2-early-capital-*
+          path: evidence
+      - run: |
+          set -euo pipefail
+          python - <<'PY'
+          import json,pathlib,math
+          out=[]
+          def etime(x):return x.get('at',x.get('current',{}).get('seconds',0))
+          def actual(d):
+            r=d['result'];l=d['last'];prev=next((x for x in reversed(d['rows']) if l['seconds']-x['seconds']>=1800),None)
+            def credit(s,k):return s['spend'].get(k,{}).get('credit',0)
+            def debit(s,k):return s['spend'].get(k,{}).get('debit',0)
+            def net(s):return credit(s,'operating revenue')-debit(s,'operating expenses')-debit(s,'tea')-debit(s,'parties')
+            sustained=(net(l)-net(prev))/(l['seconds']-prev['seconds']) if prev else None
+            ag=next(x for x in l['divisions'] if x['name']=='Agriculture')
+            m=[v for c in ag['cities'] if c['warehouse'] for v in c['warehouse']['materials'] if v['name'] in ('Food','Plants')]
+            return {'terminal':r['terminal'],'seconds':l['seconds'],'fixtureStart':r['fixtureStart'],'funds':l['funds'],'offer':l['offer'],'best':r['bestByRound'],'equities':[x for x in r['cashEvents'] if x['source']=='private equity'],'sustainedNetAfterMorale':sustained,'upgrades':l['upgrades'],'agriProduction':sum(v['prod'] for v in m),'agriSold':sum(v['sale'] for v in m),'agriStock':sum(v['stored'] for v in m),'spend':r['spend'],'divisionFlows':[{'name':x['name'],'revenue':x['revenue'],'expenses':x['expenses']} for x in l['divisions']],'errors':r['errors'],'consoleErrors':r['consoleErrors']}
+          for trial in ['natural','cash4b']:
+            c,t=[json.load(open('evidence/corp-r2-early-capital-'+a+'-'+trial+'/5-fresh.json')) for a in ('control','candidate')]
+            cr,tr=c['result'],t['result'];a,b=actual(c),actual(t)
+            assert c['rows'][0]==t['rows'][0] and a['equities'][0]==b['equities'][0] and a['fixtureStart']==b['fixtureStart']
+            if trial=='cash4b':assert a['fixtureStart']['newFunds']==4e9 and a['fixtureStart']['round']==1
+            else:assert a['fixtureStart'] is None
+            receipts=[]
+            for e in t['logJournal']:
+              if 'early cash factory bridge upgrade ' not in e['line']:continue
+              data=json.loads(e['line'].split('early cash factory bridge upgrade ',1)[1])
+              native=next(q for q in tr['cashEvents'] if q['source']=='upgrades' and abs(q['at']-e['at'])<1 and abs(q['delta']+data['cost'])<1)
+              assert 0<=data['level']<4 and data['afterLevel']==data['level']+1
+              assert data['before']-data['cost']>=data['floor'] and native['before']==data['before'] and native['after']==data['after']
+              assert data['sold']>=data['production']*.92 and data['peak']<.85 and data['profit']>0
+              receipts.append({'at':native['at'],**data})
+            cutoff=receipts[0]['at'] if receipts else None
+            pre=lambda d:[q for q in d['rows'] if cutoff is None or q['seconds']<cutoff]
+            assert pre(c)==pre(t)
+            assert all([q for q in cr[k] if cutoff is None or etime(q)<cutoff]==[q for q in tr[k] if cutoff is None or etime(q)<cutoff] for k in ['cashEvents','events','workers'])
+            assert not a['errors'] and not b['errors'] and not a['consoleErrors'] and not b['consoleErrors']
+            out.append({'scenario':trial,'preRows':len(pre(c)),'receipts':receipts,'control':a,'candidate':b})
+          print('CORP_R2_EARLY_CAPITAL_MATRIX '+json.dumps(out))
+          pathlib.Path('r2-early-capital-summary.json').write_text(json.dumps(out,indent=2))
+          assert len(out)==2
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: r2-early-capital-summary
+          path: r2-early-capital-summary.json
