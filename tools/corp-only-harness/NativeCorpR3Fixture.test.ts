@@ -178,12 +178,12 @@ export async function main(ns){
   for(const mat of ['Real Estate','Hardware','AI Cores','Robots'])c.buyMaterial(div,city,mat,0);
   c.setSmartSupply(div,city,true);
   if(div==='Agriculture'){c.sellMaterial(div,city,'Food','MAX','MP');c.sellMaterial(div,city,'Plants','MAX','MP');}
-  if(div==='Chemical')c.sellMaterial(div,city,'Chemicals','MAX','MP');
+  if(div==='Chemical')c.sellMaterial(div,city,'Chemicals','20','MP');
  }
  // Native actual exports; external Smart Supply can cover remaining inputs.
  for(const city of cities){
-  c.exportMaterial('Agriculture',city,'Chemical',city,'Plants','0.5*PROD');
-  c.exportMaterial('Agriculture',city,'Tobacco',city,'Plants','0.25*PROD');
+  c.exportMaterial('Agriculture',city,'Chemical',city,'Plants','50');
+  c.exportMaterial('Agriculture',city,'Tobacco',city,'Plants','25');
   c.exportMaterial('Chemical',city,'Agriculture',city,'Chemicals','MAX');
  }
  c.makeProduct('Tobacco','Sector-12','Fixture-native-v1',25e9,25e9);
