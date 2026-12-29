@@ -69,7 +69,7 @@ if(process.env.HACK_TIMER_SCAN_COUNTERS==="1"){
     }`;
     once(original,instrumented);
     once("    function callTimer(clock, timer) {\n", "    function callTimer(clock, timer) {\n        if(clock.__runnerQueueStats)clock.__runnerQueueStats.fired++;\n");
-    once("        clock.timers[timer.id] = timer;\n\n        if (addTimerReturnsObject)", "        clock.timers[timer.id] = timer;\n        if(clock.__runnerQueueStats)clock.__runnerQueueStats.adds++;\n\n        if (addTimerReturnsObject)");
+    once("        clock.timers[timer.id] = timer;\n\n        if (addTimerReturnsObject)", "        clock.timers[timer.id] = timer;\n        if(clock.__runnerQueueStats){clock.__runnerQueueStats.adds++;if(timer.delay===25)clock.__runnerQueueStats.delay25Adds=(clock.__runnerQueueStats.delay25Adds||0)+1;}\n\n        if (addTimerReturnsObject)");
     once("                            originalSetTimeout(nextPromiseTick);", "                            if(clock.__runnerQueueStats)clock.__runnerQueueStats.hostYields++;\n                            originalSetTimeout(nextPromiseTick);");
     console.log("HOST_TIMER_SCAN_COUNTERS installed only on disposable instrumented fixture");
 }
