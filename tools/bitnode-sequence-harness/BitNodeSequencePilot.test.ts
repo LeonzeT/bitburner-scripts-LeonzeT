@@ -41,7 +41,8 @@ fixDoImportIssue();
 // Do not mutate the host realm or production source files.
 const clockSource = `
 let hooks;
-export function install(h){hooks=h}
+export let ClockMap;
+export function install(h){hooks=h;ClockMap=h.mapCtor}
 export function ClockTrace(label,name){hooks.trace?.(label,name)}
 const RealDate=globalThis.Date, RealMath=globalThis.Math, RealPerformance=globalThis.performance;
 export function ClockDate(...args){
@@ -78,8 +79,10 @@ const dataModule=(source:string)=>{
 const clockUrl=dataModule(clockSource);
 async function installWorkerClock(timeOrigin:number){
     const bridge=await compilerConfig.doImport(clockUrl as any) as unknown as {install:(hooks:any)=>void};
-    bridge.install({now:()=>Date.now(),random:()=>Math.random(),performanceNow:()=>Date.now()-timeOrigin,timeOrigin,trace:(label:string,name:string)=>startupDiagnostic(label,{name})});
-    const clockImport='import {ClockDate as Date,ClockMath as Math,ClockPerformance as performance} from "'+clockUrl+'";\n';
+    bridge.install({now:()=>Date.now(),random:()=>Math.random(),performanceNow:()=>Date.now()-timeOrigin,timeOrigin,mapCtor:Map,trace:(label:string,name:string)=>startupDiagnostic(label,{name})});
+    // The proven compiled-worker Map realm bridge retains native validation.
+    const mapImport=process.env.HACK_WORKER_MAP_REALM==="1"?',ClockMap as Map':'';
+    const clockImport='import {ClockDate as Date,ClockMath as Math,ClockPerformance as performance'+mapImport+'} from "'+clockUrl+'";\n';
     if(!process.env.HACK_IMPORT_PROBE){
         global.URL.createObjectURL=(blob)=>dataModule(clockImport+String((blob as unknown as {code:string}).code));
         return;
@@ -184,6 +187,7 @@ test("Native BitNode sequence pilot: exact earned SF inventory and continuous ga
     }
     expect(process.env.HACK_SEED_PREIMPORT).toBe("1");
     expect(process.env.HACK_HOST_YIELD_IMMEDIATE).toBe("1");
+    expect(process.env.HACK_WORKER_MAP_REALM).toBe("1");
     expect(process.env.BN_OBSERVE_COMPLETION).toBe("1");
     expect(process.env.HACK_STRATEGY).toBe("autopilot.js");
     const sequenceName=process.env.HACK_SEQUENCE_NAME!;
@@ -336,9 +340,20 @@ test("Native BitNode sequence pilot: exact earned SF inventory and continuous ga
         owned:Object.fromEntries(Player.sourceFiles),observedAt:Date.now()});
     const sequenceObserver=makeSequenceObserver(sequenceApi,sequencePlan,sequenceApi.TIER1_COMMON,sequenceSnapshot());
     const sequenceTransitions:any[]=sequenceObserver.events;
-    let nodeTransition:any=null, sequenceFailure:any=null, terminalPersistent:any=null;
+    let nodeTransition:any=null, sequenceFailure:any=null, terminalPersistent:any=null,terminalNativeError:any=null;
+    const captureNativeError=()=>{
+        if(nodeTransition||sequenceFailure||terminalNativeError||!ErrorState.Errors.length)return false;
+        const seconds=(Date.now()-started)/1000,cycleEquivalentSeconds=cycleCount/5;
+        const clockValid=Number.isFinite(seconds)&&seconds>=0&&seconds<=duration&&Math.abs(seconds-cycleEquivalentSeconds)<=0.201;
+        terminalNativeError={seconds:clockValid?seconds:null,rawSeconds:seconds,clockValid,cycles:cycleCount,cycleEquivalentSeconds,
+            errors:ErrorState.Errors.map(x=>({script:x.scriptName,message:x.message.slice(0,500)})),lastTick};
+        console.log("NATIVE_TERMINAL_ERROR "+JSON.stringify(terminalNativeError));
+        if(process.env.HACK_TERMINAL_JSONL)appendFileSync(process.env.HACK_TERMINAL_JSONL,JSON.stringify(terminalNativeError)+"\n");
+        stopAt=clockValid?seconds:cycleEquivalentSeconds;
+        return true;
+    };
     const captureNodeTransition=()=>{
-        if(nodeTransition||sequenceFailure)return false;
+        if(nodeTransition||sequenceFailure||terminalNativeError)return false;
         const prior=sequenceObserver.current();
         // Fast path: avoid allocating an inventory per 200-ms native tick.
         // Every sampled checkpoint also independently checks exact inventory.
@@ -386,13 +401,13 @@ test("Native BitNode sequence pilot: exact earned SF inventory and continuous ga
     };
     let lastTick=observeResets?tickSnapshot():null;
     const cycle=setInterval(()=>{
-        captureNodeTransition();
-        if(nodeTransition||sequenceFailure){cycleCount++;return;}
+        captureNodeTransition();captureNativeError();
+        if(nodeTransition||sequenceFailure||terminalNativeError){cycleCount++;return;}
         const gangMembersBefore=Player.gang?.members.length??0;
         if(cycleCount===0)startupDiagnostic("engine:firstTick:begin");
         Engine.updateGame(1);Player.lastUpdate=Date.now();
-        const changedDuringTick=captureNodeTransition();
-        if(nodeTransition||sequenceFailure){cycleCount++;return;}
+        const changedDuringTick=captureNodeTransition();captureNativeError();
+        if(nodeTransition||sequenceFailure||terminalNativeError){cycleCount++;return;}
         if(cycleCount===0)startupDiagnostic("engine:firstTick:updateComplete");
         if(firstPurchaseAt===null&&Player.queuedAugmentations.length>0){
             firstPurchaseAt=(Date.now()-started)/1000;firstPurchaseNames=Player.queuedAugmentations.map(a=>a.name);
@@ -427,13 +442,13 @@ test("Native BitNode sequence pilot: exact earned SF inventory and continuous ga
         if(cycleCount===1)startupDiagnostic("engine:firstTick:end");
     },200);
     const observe=()=>{
-        captureNodeTransition();
-        if(!nodeTransition&&!sequenceFailure&&!sequenceApi.sameInventory(Object.fromEntries(Player.sourceFiles),sequenceObserver.current().owned)){
+        captureNodeTransition();captureNativeError();
+        if(!nodeTransition&&!sequenceFailure&&!terminalNativeError&&!sequenceApi.sameInventory(Object.fromEntries(Player.sourceFiles),sequenceObserver.current().owned)){
             sequenceFailure={reason:"Source-File inventory changed without native node reset",actual:Object.fromEntries(Player.sourceFiles)};
             stopAt=(Date.now()-started)/1000;
             console.log("NATIVE_SEQUENCE_FAILURE "+JSON.stringify(sequenceFailure));
         }
-        if(nodeTransition||sequenceFailure){trace.push({seconds:(Date.now()-started)/1000,cycles:cycleCount,nodeTransition,sequenceFailure,postTransition:true});return;}
+        if(nodeTransition||sequenceFailure||terminalNativeError){trace.push({seconds:(Date.now()-started)/1000,cycles:cycleCount,nodeTransition,sequenceFailure,terminalNativeError,postTransition:!!nodeTransition,postError:!!terminalNativeError});return;}
         // Bound diagnostic memory over multi-day game horizons. Keep only the
         // latest 40 worker logs; the gameplay and transition journal remains.
         for(const key of Object.keys(workerLog))delete workerLog[Number(key)];
@@ -641,7 +656,7 @@ test("Native BitNode sequence pilot: exact earned SF inventory and continuous ga
             }
             if(process.env.HACK_REQUIRE_HACKING_INCOME==="1")expect(Player.moneySourceA.hacking).toBeGreaterThan(0);
             if(process.env.HACK_REQUIRE_GANG==="1")expect(trace.some(t=>(t.gang?.members??0)>0)).toBe(true);
-            expect(sequenceFailure).toBeNull();
+            expect(sequenceFailure).toBeNull();expect(terminalNativeError).toBeNull();
             expect(sequenceTransitions.every(e=>e.verified)).toBe(true);
             expect(trace.some(s=>s.sequence?.selection?.name===sequenceName)).toBe(true);
             if(nodeTransition){
@@ -658,9 +673,14 @@ test("Native BitNode sequence pilot: exact earned SF inventory and continuous ga
         await stopProfile();
         if(perfDir)writeFileSync(resolve(perfDir,"module-origins.json"),JSON.stringify(moduleOrigins));
         startupDiagnostic("cleanup:begin");
-        clearInterval(cycle);observe();
-        startupDiagnostic("cleanup:observed",{seconds:trace.at(-1).seconds});
-        const result={mode,node,sequenceName,sequenceExpected,sequenceTransitions,sequenceFailure,terminalPersistent,
+        clearInterval(cycle);
+        const rawSeconds=(Date.now()-started)/1000,cycleEquivalentSeconds=cycleCount/5;
+        const cleanupClock={rawSeconds,cycleEquivalentSeconds,valid:Number.isFinite(rawSeconds)&&rawSeconds>=0&&rawSeconds<=duration&&Math.abs(rawSeconds-cycleEquivalentSeconds)<=0.201,
+            lastValidSampleSeconds:[...trace].reverse().find(s=>s.nodeProgress&&!s.postTransition&&!s.postError)?.seconds??null};
+        if(cleanupClock.valid)observe();
+        else console.log("NATIVE_CLEANUP_CLOCK_REJECTED "+JSON.stringify(cleanupClock));
+        startupDiagnostic("cleanup:observed",{seconds:trace.at(-1).seconds,cleanupClock});
+        const result={mode,node,sequenceName,sequenceExpected,sequenceTransitions,sequenceFailure,terminalPersistent,terminalNativeError,cleanupClock,workerMapRealm:process.env.HACK_WORKER_MAP_REALM==="1",
             commonGoal:sequenceApi.TIER1_COMMON,verifiedCommonGoal:!!nodeTransition?.verified&&!sequenceFailure,
             finalSourceFiles:Object.fromEntries(Player.sourceFiles),gameTimeAtCommonGoal:nodeTransition?.seconds??null,
             moduleAdapter:esmDir?"file-esm":"data-url",workerClock:"virtual Date/new Date/performance.now/seeded Math.random",initialSeed:(12345678+Number(process.env.HACK_SEED||0))>>>0,seed:currentSeed(),preimportRng:!!boot,sourceSha:sha,nativeHome,startingHome,startingCash,startingHack,startingProfile,fixture,milestones,firstPurchaseAt,firstPurchaseNames,firstResetAt,firstResetSnapshot,resetHistory,targetResets,ramCatalog,launch,duration,cycleCount,trace,workers:workerLog,errors,consoleErrors,nativeErrors:ErrorState.Errors.map(x=>({script:x.scriptName,message:x.message.slice(0,500)})),nodeTransition,ending:{cash:Player.money,hack:Player.skills.hacking,corporation:!!Player.corporation}};
