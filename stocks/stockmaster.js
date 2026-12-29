@@ -1,4 +1,4 @@
-import { corporateRequestPath, parseCashRequest, liquidationCommand, guardedBuyCommand, guardedAccessCommand } from '../corp/liquidity.js';
+import { corporateRequestPath, parseCashRequest, liquidationCommand, guardedBuyCommand, guardedAccessCommand, guardedAccessSaleCommand } from '../corp/liquidity.js';
 import {
     freeHomeRam, stockRam, helperRam,
     instanceCount, getConfiguration, getNsDataThroughFile, runCommand, getActiveSourceFiles, tryGetBitNodeMultipliers,
@@ -606,20 +606,37 @@ function doStatusUpdate(ns, stocks, myStocks, hudElement = null) {
 }
 
 /** @param {NS} ns **/
-async function liquidate(ns) {
+async function liquidate(ns, forAccess=false) {
     allStockSymbols ??= await getStockSymbols(ns);
     if (allStockSymbols == null) return; // Nothing to liquidate, no API Access
     let totalStocks = 0, totalSharesLong = 0, totalSharesShort = 0, totalRevenue = 0;
     const dictPositions = mock ? null : await getStockInfoDict(ns, 'getPosition');
+    const sell=async (sym,shares,action)=>{
+        if(forAccess && options?.['corp-liquidity-pilot']){
+            const need=helperRam(ns,'getResetInfo','isRunning','stock.'+action);
+            if(freeHomeRam(ns)+1e-9<need) return -1;
+            return await getNsDataThroughFile(ns,guardedAccessSaleCommand(action),'/Temp/corp-access-'+action+'.txt',[sym,shares]);
+        }
+        return await transactStock(ns,sym,shares,action);
+    };
     for (const sym of allStockSymbols) {
         var [sharesLong, , sharesShort, avgShortCost] = dictPositions[sym];
         if (sharesLong + sharesShort == 0) continue;
         totalStocks++, totalSharesLong += sharesLong, totalSharesShort += sharesShort;
-        if (sharesLong > 0) totalRevenue += (await sellStockWrapper(ns, sym, sharesLong)) * sharesLong - commission;
-        if (sharesShort > 0) totalRevenue += (2 * avgShortCost - (await sellShortWrapper(ns, sym, sharesShort))) * sharesShort - commission;
+        if (sharesLong > 0) {
+            const price=await sell(sym,sharesLong,'sellStock');
+            if(forAccess && price<=0) return false;
+            totalRevenue+=price*sharesLong-commission;
+        }
+        if (sharesShort > 0) {
+            const price=await sell(sym,sharesShort,'sellShort');
+            if(forAccess && price<=0) return false;
+            totalRevenue+=(2*avgShortCost-price)*sharesShort-commission;
+        }
     }
     log(ns, `Sold ${totalSharesLong.toLocaleString('en')} long shares and ${totalSharesShort.toLocaleString('en')} short shares ` +
         `in ${totalStocks} stocks for ${formatMoney(totalRevenue, 3)}`, true, 'success');
+    return true;
 }
 
 /** @param {NS} ns
@@ -635,13 +652,9 @@ async function tryGet4SApi(ns, playerMoney, budget) {
         return false;
     const request=readCorporateRequest(ns);
     if(request && playerMoney-totalCost<request.floor) return false;
-    // While the pilot is enabled, never liquidate the whole portfolio for an
-    // optional 4S purchase: a corporate lease could activate during the sales.
-    // Wait for organically available cash instead; off-mode retains old behavior.
-    if (playerMoney < totalCost) {
-        if(options?.['corp-liquidity-pilot']) return false;
-        await liquidate(ns);
-    }
+    // Existing 4S funding behavior is retained when no corporate lease is
+    // active; each sale rechecks if a new lease begins during liquidation.
+    if (playerMoney < totalCost && !(await liquidate(ns,true))) return false;
     if (!has4S) {
         if (await tryBuy(ns, 'purchase4SMarketData', cost4sData))
             log(ns, `SUCCESS: Purchased 4SMarketData for ${formatMoney(cost4sData)} ` +
