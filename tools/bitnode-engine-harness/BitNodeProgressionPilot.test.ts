@@ -349,7 +349,57 @@ test("BitNode progression pilot: native autopilot, worker scheduling, and game e
     let priorInstalled=new Map(Player.augmentations.map(a=>[a.name,a.level]));
     const tickSnapshot=()=>({seconds:(Date.now()-started)/1000,cash:Player.money,hack:Player.skills.hacking,homeRam:home.maxRam,gangMembers:Player.gang?.members.length??0,cycleHacking:Player.moneySourceA.hacking,nodeHacking:Player.moneySourceB.hacking,nodeTotal:Player.moneySourceB.total});
     let lastTick=observeResets?tickSnapshot():null;
+    // Observation only: no configuration, purchase, runtime or native API writes.
+    // Read existing real autopilot logs on the native tick to recover parsed
+    // settings and available policy reasons; logs can roll over, so this is
+    // not a complete decision trace. No new game callbacks or RNG draws.
+    const augTimingPath=process.env.HACK_AUG_TIMING_TRACE_JSONL;
+    const augTimingLast=new Map<number,string>(),augTimingSeen=new Map<number,Set<string>>();
+    let lastPersistentLength=0;
+    const timingJournal=(x:any)=>{
+        if(augTimingPath)appendFileSync(augTimingPath,JSON.stringify({seconds:(Date.now()-started)/1000,cycle:cycleCount,...x})+"\n");
+    };
+    const captureAugTiming=()=>{
+        if(!augTimingPath||cycleCount%5!==0)return;
+        const currentHome=Player.getHomeComputer();
+        // All actual initial and augmentation-restart autopilot launches have
+        // bare args []; native map keyed by path*JSON(args), not a global worker scan.
+        const procs=currentHome.runningScriptMap.get("autopilot.js*[]" as any);
+        for(const [pid,script] of procs??[]){
+            const logs=script.logs??[];
+            const last=String(logs.at(-1)??"");
+            if(augTimingLast.get(pid)===last)continue;
+            augTimingLast.set(pid,last);
+            let seen=augTimingSeen.get(pid);
+            if(!seen){seen=new Set<string>();augTimingSeen.set(pid,seen);}
+            for(const entry of logs){
+                const raw=String(entry);
+                const config=raw.match(/--install-at-aug-plus-nf-count\s*=\s*(\d+)/);
+                const waiting=raw.match(/Waiting for (\d+) new augs \(or (\d+) including NeuroFlux levels\)/);
+                const summary=raw.match(/(\d+) of (\d+) remaining augmentations(?:\s*\+\s*(\d+) levels of NeuroFlux)?/);
+                const kind=config?"parsed-config":/Invoking ascend\.js/.test(raw)?"invoke":/Resetting the timer before we install augmentations/.test(raw)?"extension":/quick reset immediately/.test(raw)?"quick":/enough reputation with Daedalus to unlock donations/.test(raw)?"favor":/Reserving .* to install/.test(raw)?"reserving":waiting?"waiting":null;
+                if(!kind||seen.has(raw))continue;
+                seen.add(raw);
+                timingJournal({kind,pid,ageMs:Date.now()-Player.lastAugReset,
+                    parsedTotal:config?Number(config[1]):null,
+                    parsedUnique:config?Number(raw.match(/--install-at-aug-count\s*=\s*(\d+)/)?.[1]??-1):null,
+                    parsedCountdown:config?Number(raw.match(/--install-countdown\s*=\s*(\d+)/)?.[1]??-1):null,
+                    waitingUnique:waiting?Number(waiting[1]):null,waitingTotal:waiting?Number(waiting[2]):null,
+                    ordinary:summary?Number(summary[1]):null,pendingNF:summary?Number(summary[3]??0):null,
+                    message:config?raw.split("\n").filter(x=>/--install-at-aug|--install-countdown|--reduced-aug-requirement|--early-aug-budget/.test(x)).join("\n"):raw.slice(0,1800)});
+            }
+        }
+        // Existing actual persistent invocation log can survive augmentation
+        // resets, but final node transition may remove it. Capture deltas only.
+        const persistent=currentHome.textFiles.get("log.autopilot.txt" as TextFilePath)?.text??"";
+        if(persistent.length<lastPersistentLength)lastPersistentLength=0;
+        if(persistent.length>lastPersistentLength){
+            const delta=persistent.slice(lastPersistentLength);lastPersistentLength=persistent.length;
+            for(const line of delta.split("\n"))if(/Invoking ascend\.js/.test(line))timingJournal({kind:"persistent-invoke",message:line.slice(0,1800)});
+        }
+    };
     const cycle=setInterval(()=>{
+        captureAugTiming();
         captureNodeTransition();captureNativeError();
         if(nodeTransition||terminalNativeError){cycleCount++;return;}
         const gangMembersBefore=Player.gang?.members.length??0;
