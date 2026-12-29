@@ -1,4 +1,4 @@
-name: Modeled UI cash worker-only native validation and default-off replay
+name: Modeled UI cash worker-only native validation corrected parser
 on:
   push:
     branches: [bitnode-ui-cash-model-pilot]
