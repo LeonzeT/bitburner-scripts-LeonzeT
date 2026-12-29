@@ -304,9 +304,22 @@ export async function main(ns) {
         await checkOnDaedalusStatus(ns, player, stocksValue);
         await checkIfBnIsComplete(ns, player);
         await maybeAcceptStaneksGift(ns, player);
-        await checkOnRunningScripts(ns, player);
-        await maybeInstallAugmentations(ns, player);
-        if (liquidityEnabled()) await publishCorporateLiquidity(player, stocksValue);
+        if (liquidityEnabled()) {
+            // Complete existing augmentation/Daedalus/casino decisions FIRST.
+            // If sufficient wealth and actual launch RAM already exist, let the
+            // stockmaster hand off cash before admitting new optional workers.
+            // This does not kill or stop existing income workers and is capped.
+            await maybeInstallAugmentations(ns, player);
+            const lease = await publishCorporateLiquidity(player, stocksValue);
+            if (lease?.state === 'active' && lease.cash < lease.floor) {
+                if (corporateHandoffStart === null) corporateHandoffStart=Date.now();
+                if (Date.now()-corporateHandoffStart < 5000) return shouldWeKeepRunning(ns);
+            }
+            await checkOnRunningScripts(ns, player);
+        } else {
+            await checkOnRunningScripts(ns, player);
+            await maybeInstallAugmentations(ns, player);
+        }
         return shouldWeKeepRunning(ns); // Return false to shut down autopilot.js if we installed augs, or don't have enough home RAM
     }
     /** Ram-dodge getting player info.
@@ -689,14 +702,27 @@ export async function main(ns) {
         if (r.owner === ns.pid && r.state === 'active')
             ns.write(corporateRequestPath, JSON.stringify({...r,state:'hold'}), 'w');
     }
-    let corporateSnapshot = null;
+    let corporateSnapshot = null, corporateHandoffStart = null;
     async function publishCorporateLiquidity(player, stocks) {
         const snap = corporateSnapshot;
-        if (!snap || reservedPurchase || reservingMoneyForDaedalus || seedActive ||
+        if (reservedPurchase || reservingMoneyForDaedalus || seedActive ||
             (!ranCasino && !options['disable-casino']) || prioritizeHackForWd ||
             safe(()=>ns.corporation.hasCorporation(),false) ||
             !safe(()=>ns.corporation.canCreateCorporation(true)==='Success',false)) {
             invalidateCorporateLiquidity('inactive or higher priority');
+            return;
+        }
+        if(!snap) {
+            // A transient drop in free RAM must not immediately reinvest a
+            // freshly raised cash floor. Retain the prior hold ONLY until its
+            // original expiry, never renew it without actual launch admission.
+            let prior;
+            try { prior=JSON.parse(ns.read(corporateRequestPath)||'{}'); } catch {}
+            if(prior?.owner===ns.pid && prior?.state==='hold' && prior.node===resetInfo.currentNode &&
+                prior.aug===resetInfo.lastAugReset && prior.nodeReset===resetInfo.lastNodeReset &&
+                Date.now()>=prior.now && Date.now()-prior.now<=15000 &&
+                ns.getServerMaxRam('home')>=prior.needed) return prior;
+            if(ns.read(corporateRequestPath))ns.write(corporateRequestPath,'','w');
             return;
         }
         const running = await getRunningScripts(ns);
@@ -711,9 +737,11 @@ export async function main(ns) {
             if (ns.read(corporateRequestPath)) ns.write(corporateRequestPath,'','w');
             return;
         }
-        ns.write(corporateRequestPath,JSON.stringify({version:1,mode:'self',owner:ns.pid,stockPid:stock.pid,
+        const lease={version:1,mode:'self',owner:ns.pid,stockPid:stock.pid,
             node:resetInfo.currentNode,aug:resetInfo.lastAugReset,nodeReset:resetInfo.lastNodeReset,now:Date.now(),
-            protectedCash:snap.protectedCash,floor,needed,state:creation?'hold':'active'}),'w');
+            protectedCash:snap.protectedCash,floor,needed,state:creation?'hold':'active'};
+        ns.write(corporateRequestPath,JSON.stringify(lease),'w');
+        return {...lease,cash};
     }
     function corporationBudget(player, stocks, floor) {
         if (safe(() => ns.corporation.hasCorporation(), false)) {
