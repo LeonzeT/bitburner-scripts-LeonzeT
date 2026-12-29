@@ -33,6 +33,18 @@ JS
 if [[ "${HACK_TIMER_SINGLE_SCAN:-0}" == 1 ]]; then
   node "$here/patch-timer-single-scan.cjs"
 fi
+# Separate default-off exact indexed runner port. No native sequence/API change.
+if [[ "${HACK_TIMER_INDEXED_QUEUE:-0}" == 1 ]]; then
+  [[ "${HACK_HOST_YIELD_IMMEDIATE:-0}" == 1 && "${HACK_TIMER_SINGLE_SCAN:-0}" == 1 && "${HACK_TIMER_SCAN_COUNTERS:-0}" == 0 ]]
+  if grep -REn '\b(clock|_clock|fakeTimers)\.timers\b|\.clock\.timers\b' src test/jest node_modules/@jest/fake-timers/build; then
+    echo "Unexpected external raw fake timer table access; indexed runner not admitted" >&2
+    exit 1
+  else
+    [[ "$?" == 1 ]] || exit 1
+  fi
+  echo "INDEX_RAW_TABLE_AUDIT no direct raw clock.timers access in pinned engine/Jest adapter"
+  node "$here/patch-timer-indexed-queue.cjs"
+fi
 cp "$here/$file" "$here/RunnerSeedBootstrap.cjs" test/jest/
 cp "$root/bitnode-sequence-pilot.js" test/jest/SequencePlanUnderTest.js
 cp "$here/sequence-observer.js" test/jest/SequenceObserverUnderTest.js
