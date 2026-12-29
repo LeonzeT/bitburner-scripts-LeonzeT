@@ -61,38 +61,36 @@ jobs:
               assert a['id']==aid and a['name']==name and a['workflow_run']['id']==rid and a['digest']=='sha256:'+sha and not a['expired']
               print('R3_ARTIFACT_PROVENANCE',aid,rid,a['digest'])
           PY
-      - uses: actions/download-artifact@v4
-        with:
-          name: frontload-frontload
-          run-id: 52574465392
-          github-token: ${{ github.token }}
-          path: historical/frontload-frontload
-      - uses: actions/download-artifact@v4
-        with:
-          name: frontload-completion-summary
-          run-id: 52574465392
-          github-token: ${{ github.token }}
-          path: historical-summary
-      - uses: actions/download-artifact@v4
-        with:
-          name: frontload-frontload
-          run-id: 52572170409
-          github-token: ${{ github.token }}
-          path: startup-proof/frontload-frontload
-      - uses: actions/download-artifact@v4
-        with:
-          name: frontload-startup-summary
-          run-id: 52572170409
-          github-token: ${{ github.token }}
-          path: startup-summary
+      - name: Bounded REST download exact historical artifact zip bytes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          fetch() {
+            local id="$1" digest="$2" dest="$3" zip="$RUNNER_TEMP/r3-artifact-$1.zip"
+            curl --fail --silent --show-error --location --retry 4 --retry-all-errors --retry-delay 2 --max-time 120 \
+              -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+              "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" -o "$zip"
+            echo "$digest  $zip" | sha256sum -c -
+            mkdir -p "$dest"; unzip -q "$zip" -d "$dest"
+          }
+          fetch 18168597840 96bed93bc3ec593e51d1370ec15aebddfd2b90c43bead03acfe0f6f81163ccf5 historical/frontload-frontload
+          fetch 18168327690 18f4f4e5461288d8961466c7a2e58ef9fcad6517213da7356a1799d69c87e7e8 historical-summary
+          fetch 18166761462 8af7fef70a0f11408bc1514e3b108e78ca0dc00ab134560a210ba699a8697222 startup-proof/frontload-frontload
+          fetch 18165074354 238777060143b7706cb9293ba978e023ced57157c959985bf9617a0cadf37606 startup-summary
       - name: Verify immutable historical raw and startup evidence
         run: python3 tools/bitnode-sequence-harness/verify-r3-window.py preflight
-      - uses: actions/download-artifact@v4
-        with:
-          name: r3-window-startup-gate
-          run-id: 52592510694
-          github-token: ${{ github.token }}
-          path: frontload-results/frontload
+      - name: Bounded REST download exact already-executed startup artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          zip="$RUNNER_TEMP/actual-r3-gate.zip"
+          curl --fail --silent --show-error --location --retry 4 --retry-all-errors --retry-delay 2 --max-time 120 \
+            -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/18175046588/zip" -o "$zip"
+          echo "71a8aa043599ef77ef205bbda5241a1e5fa6a4cdc1d46f5c199c465c88adc9dd  $zip" | sha256sum -c -
+          mkdir -p frontload-results/frontload; unzip -q "$zip" -d frontload-results/frontload
       - name: Read-only re-audit exact already-executed 8100 native startup artifact
         run: python3 tools/bitnode-sequence-harness/verify-r3-window.py gate
       - uses: actions/upload-artifact@v4
@@ -111,30 +109,23 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-      - uses: actions/download-artifact@v4
-        with:
-          name: frontload-frontload
-          run-id: 52574465392
-          github-token: ${{ github.token }}
-          path: historical/frontload-frontload
-      - uses: actions/download-artifact@v4
-        with:
-          name: frontload-completion-summary
-          run-id: 52574465392
-          github-token: ${{ github.token }}
-          path: historical-summary
-      - uses: actions/download-artifact@v4
-        with:
-          name: frontload-frontload
-          run-id: 52572170409
-          github-token: ${{ github.token }}
-          path: startup-proof/frontload-frontload
-      - uses: actions/download-artifact@v4
-        with:
-          name: frontload-startup-summary
-          run-id: 52572170409
-          github-token: ${{ github.token }}
-          path: startup-summary
+      - name: Bounded REST download exact historical artifact zip bytes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          fetch() {
+            local id="$1" digest="$2" dest="$3" zip="$RUNNER_TEMP/r3-artifact-$1.zip"
+            curl --fail --silent --show-error --location --retry 4 --retry-all-errors --retry-delay 2 --max-time 120 \
+              -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+              "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" -o "$zip"
+            echo "$digest  $zip" | sha256sum -c -
+            mkdir -p "$dest"; unzip -q "$zip" -d "$dest"
+          }
+          fetch 18168597840 96bed93bc3ec593e51d1370ec15aebddfd2b90c43bead03acfe0f6f81163ccf5 historical/frontload-frontload
+          fetch 18168327690 18f4f4e5461288d8961466c7a2e58ef9fcad6517213da7356a1799d69c87e7e8 historical-summary
+          fetch 18166761462 8af7fef70a0f11408bc1514e3b108e78ca0dc00ab134560a210ba699a8697222 startup-proof/frontload-frontload
+          fetch 18165074354 238777060143b7706cb9293ba978e023ced57157c959985bf9617a0cadf37606 startup-summary
       - name: Verify same historical native baseline
         run: python3 tools/bitnode-sequence-harness/verify-r3-window.py preflight
       - name: One actual native fresh candidate, 120h or native first credit
@@ -154,3 +145,5 @@ jobs:
 # Retry preflight only: historical audit rawSha is canonical valid-row JSON hash.
 
 # Actual 8100 native gate already passed raw prefix/Jest in run52592510694; only old summary path was wrong. Reuse the immutable produced artifact, never rerun startup.
+
+# Prior read-only workflow got GitHub artifact server error before audit; bounded exact-ID ZIP retries only.
