@@ -450,7 +450,11 @@ export async function main(ns) {
         return C.ROUND1_ROUTE_SMART_STORAGE_TARGET;
     }
     function getRound1WarehouseTarget() {
-        return C.ROUND1_ROUTE_WAREHOUSE_TARGET;
+        // Zero valuation-backed debt lane: defer the last two warehouse
+        // levels, retaining all facilities and space for real input/boost buys.
+        // Ordinary later cash-backed reinvestment still may raise them to 6.
+        return Number.isFinite(policy.value) && policy.value > 0 &&
+            policy.value <= 100e9/435e9 ? Math.min(4,C.ROUND1_ROUTE_WAREHOUSE_TARGET) : C.ROUND1_ROUTE_WAREHOUSE_TARGET;
     }
     function getRound1AdvertTarget() {
         return C.ROUND1_ROUTE_ADVERT_TARGET;
@@ -3923,8 +3927,8 @@ export async function main(ns) {
         }
         expandToCities(C.DIV_AGRI);
         ns.tprint(`INFO: Round1 expanded ${C.DIV_AGRI} to cities`);
-        log(ns, `INFO: Round-1 route pre-boost warehouse step - raising Agriculture warehouses to ${C.ROUND1_ROUTE_PREBOOST_WAREHOUSE} during initial setup.`, true, 'info');
-        bulkUpgradeWarehousesToLevel(C.DIV_AGRI, C.ROUND1_ROUTE_PREBOOST_WAREHOUSE);
+        log(ns, `INFO: Round-1 route pre-boost warehouse step - raising Agriculture warehouses to ${phase1Round1WarehouseTarget} during initial setup.`, true, 'info');
+        bulkUpgradeWarehousesToLevel(C.DIV_AGRI, phase1Round1WarehouseTarget);
         // Docs: "Upgrade from 3 to 4. Set 4 employees to R&D and wait until RP  55.
         // Switch to Ops(1)+Eng(1)+Biz(1)+Mgmt(1) before buying boost materials."
         for (const city of C.CITIES)
@@ -3950,7 +3954,7 @@ export async function main(ns) {
         // Wait for RP 55 before buying boost materials (docs requirement).
         log(ns, 'INFO: Waiting for Agriculture RP  55 before buying boost materials...', true);
         while (c.getDivision(C.DIV_AGRI).researchPoints < 55) {
-            bulkUpgradeWarehousesToLevel(C.DIV_AGRI, C.ROUND1_ROUTE_PREBOOST_WAREHOUSE);
+            bulkUpgradeWarehousesToLevel(C.DIV_AGRI, phase1Round1WarehouseTarget);
             advanceRound1Prep(phase1Round1SmartStorageTarget, phase1Round1WarehouseTarget, phase1Round1AdvertTarget);
             const surplus = tryExperimentalRound1PreBoostSurplusSpend();
             if (surplus?.actions?.length) {
