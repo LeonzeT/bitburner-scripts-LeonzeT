@@ -36,38 +36,41 @@ jobs:
           gh api repos/${{ github.repository }}/actions/artifacts/18186619141/zip > /tmp/control-0-3-fresh.zip
           echo 'f1a28898d432251a471e4f1f2f87efffe60dd3f7108b55a7454f8a893bcdecb8  /tmp/control-0-3-fresh.zip' | sha256sum -c
           python - <<'PY'
-          import json,zipfile
+          import json,zipfile,math
           def load(p):
-           z=zipfile.ZipFile(p);return json.loads(z.read(next(n for n in z.namelist() if n.endswith('.json'))))
-          def diff(a,b,p=''):
-           if type(a)!=type(b):return [(p,a,b)]
-           if isinstance(a,dict):
-            out=[]
-            for k in sorted(a.keys()|b.keys()):
-             if k not in a or k not in b:out.append((p+'/'+k,a.get(k),b.get(k)))
-             else:out+=diff(a[k],b[k],p+'/'+k)
-            return out
-           if isinstance(a,list):
-            out=[]
-            if len(a)!=len(b):out.append((p+'/length',len(a),len(b)))
-            for i,(x,y) in enumerate(zip(a,b)):out+=diff(x,y,p+'/'+str(i))
-            return out
-           return [] if a==b else [(p,a,b)]
+            z=zipfile.ZipFile(p);return json.loads(z.read(next(n for n in z.namelist() if n.endswith('.json'))))
+          out=[]
           for trial in ['0-3-fresh','42-3-fresh','0-5-fresh','42-5-fresh','0-9-fresh']:
-           c=load('/tmp/control-'+trial+'.zip');t=load('/tmp/candidate-'+trial+'.zip')
-           cr,tr=c['result'],t['result']
-           first=next((x for x in t['logJournal'] if 'guarded factory flow upgrade ' in x['line']),None)
-           print('FACTORY_FIRST_RECEIPT',trial,first)
-           for k,x,y in [('rows',c['rows'],t['rows']),('cash',cr['cashEvents'],tr['cashEvents']),('workers',cr['workers'],tr['workers']),('log',c['logJournal'],t['logJournal'])]:
-            for i,(u,v) in enumerate(zip(x,y)):
-             if u!=v:
-              print('FACTORY_FIRST_DIFF',trial,k,i,'times',u.get('at',u.get('seconds')),v.get('at',v.get('seconds')),json.dumps(diff(u,v)[:12]))
-              if k!='rows': print('VALUES',json.dumps(u)[:1000],json.dumps(v)[:1000])
-              if k=='cash':
-               earliest=min(u['at'],v['at'])
-               for arm,d in [('control',c),('candidate',t)]:
-                entries=[e for e in d['logJournal'] if earliest-180<=e['at']<=earliest+180 and ('dynamic late' in e['line'] or 'guarded factory' in e['line'])]
-                print('CONTEXT',trial,arm,json.dumps(entries)[:4000])
-              break
-          
+            c=load('/tmp/control-'+trial+'.zip');t=load('/tmp/candidate-'+trial+'.zip')
+            cr,tr=c['result'],t['result']
+            mismatch=next(((i,u,v) for i,(u,v) in enumerate(zip(c['logJournal'],t['logJournal'])) if u!=v),None)
+            if trial=='0-9-fresh':
+              assert not mismatch and c['logJournal']==t['logJournal'] and c['rows']==t['rows'] and c['last']==t['last']
+              assert all(cr[k]==tr[k] for k in ['cashEvents','events','workers','spend','terminal','bestByRound','dividendEvents'])
+              print('FACTORY_CLASSIC_EXACT',trial,len(c['rows']));continue
+            i,u,v=mismatch
+            assert u['at']==v['at'] and 'dynamic late waiting - best next option' in u['line'] and 'dynamic late waiting - best next option Smart Factories' in v['line']
+            assert 'Smart Factories' not in u['line']
+            # Native worker decision is issued before the next 200ms observation.
+            cutoff=math.floor(v['at'])
+            def prefix(d,k,time='at'):
+              return [e for e in d[k] if e[time]<cutoff]
+            rows=prefix(c,'rows','seconds'); assert rows==prefix(t,'rows','seconds')
+            ev={k:prefix(cr,k)==prefix(tr,k) for k in ['cashEvents','workers']}
+            ev['events']=[e for e in cr['events'] if e['current']['seconds']<cutoff]==[e for e in tr['events'] if e['current']['seconds']<cutoff]
+            ev['dividendEvents']=cr['dividendEvents']==tr['dividendEvents']==0
+            assert all(ev.values()) and i>0
+            receipts=[]
+            for e in t['logJournal']:
+              if 'guarded factory flow upgrade ' not in e['line']:continue
+              data=json.loads(e['line'].split('guarded factory flow upgrade ',1)[1])
+              native=next(q for q in tr['cashEvents'] if q['source']=='upgrades' and abs(q['at']-e['at'])<1 and abs(q['delta']+data['cost'])<1)
+              assert data['afterLevel']==data['level']+1 and 12<=data['level']<16
+              assert data['before']-data['cost']>=data['floor'] and abs(data['before']-data['after']-data['cost'])<1
+              assert data['sold']>=data['production']*.92 and data['peak']<.85 and native['before']==data['before'] and native['after']==data['after']
+              receipts.append({'at':native['at'],**data})
+            assert receipts and not cr['errors'] and not tr['errors'] and not cr['consoleErrors'] and not tr['consoleErrors']
+            z={'trial':trial,'decisionAt':v['at'],'nativeCutoff':cutoff,'preRows':len(rows),'preLogs':i,'preCash':len(prefix(cr,'cashEvents')),'preNativeEvents':ev,'receipts':receipts}
+            print('FACTORY_CORRECTED_GATE',json.dumps(z));out.append(z)
+          assert len(out)==4
           PY
