@@ -1,0 +1,96 @@
+name: Actual modeled BN3 frontload home startup matched proof
+on:
+  push:
+    branches: [bitnode-frontload-home-pilot]
+    paths: ['.github/workflows/frontload-home-startup.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: |
+          git diff --exit-code 406129cd604c815e1ecfb601cb22a570614e225b HEAD -- . ':!autopilot.js' ':!policies/frontload-home.js' ':!tools/bitnode-sequence-harness/BitNodeSequencePilot.test.ts' ':!tools/bitnode-sequence-harness/run-ui-model-shared-ram-startup.sh' ':!.github/workflows/ui-cash-shared-ram-startup.yml' ':!tools/bitnode-sequence-harness/frontload-home-policy.test.mjs' ':!tools/bitnode-sequence-harness/run-frontload-comparison.sh' ':!tools/bitnode-sequence-harness/summarize-frontload-comparison.py' ':!tools/bitnode-sequence-harness/FRONTLOAD-HOME-BN3-20261230.md' ':!.github/workflows/frontload-home-startup.yml'
+          test "$(git hash-object daemon/daemon.js)" = 0987dc7b4c0e7f12ae556db36a785b63fbdbf962
+          test "$(git hash-object gangs/handoff-ram.js)" = bdba078ef2f0ae38c8710d31b357ace13fa28171
+          test "$(git hash-object hacking/hwgw-batcher.js)" = 353d20d35c65c3cb3916260ae6e65cf5aa9280d6
+          test "$(git hash-object hacking/hwgw-prep.js)" = 494226b981e4f3d7086213eb5ab57af7ca39b13c
+          python3 - <<'PY'
+          import pathlib,subprocess,re
+          old=subprocess.check_output(['git','show','406129cd604c815e1ecfb601cb22a570614e225b:autopilot.js']).decode()
+          now=pathlib.Path('autopilot.js').read_text()
+          now=now.replace('import { frontloadHomeBootstrap } from "./policies/frontload-home.js";\n','').replace("    ['frontload-home-pilot', false], // BN3 isolated: native casino RAM purchases, one soft reset, second core\n",'')
+          now,n=re.subn(r'        if \(options\[\'frontload-home-pilot\'\] && await frontloadHomeBootstrap\(ns, \{\n.*?\n        \}\)\) return true;\n','',now,flags=re.S)
+          assert n==1 and now==old,'unexpected actual autopilot gameplay modifications'
+          PY
+          node tools/bitnode-sequence-harness/frontload-home-policy.test.mjs
+          bash -n tools/bitnode-sequence-harness/run-frontload-comparison.sh
+          python3 -m py_compile tools/bitnode-sequence-harness/summarize-frontload-comparison.py
+      - uses: actions/download-artifact@v4
+        with:
+          name: ui-shared-ram-natural-on
+          run-id: 52571355845
+          github-token: ${{ github.token }}
+          path: prior-shared
+      - run: |
+          python3 - <<'PY'
+          import json,pathlib
+          r=json.loads(next(pathlib.Path('prior-shared').rglob('workload.json')).read_text())
+          assert r['duration']==8100 and r['cleanupClock']['valid'] and r['cleanupClock']['rawSeconds']==8100 and not any(r[k] for k in ('errors','nativeErrors','consoleErrors'))
+          assert len([e for e in r['uiCashModel']['events'] if e['kind']=='casino' and e['event']=='finish'])==2
+          print('FRONTLOAD_PREFLIGHT exact shared source and verified ordinary natural model startup')
+          PY
+  pair:
+    needs: gate
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        lane: [control,frontload]
+    name: frontload-startup-${{ matrix.lane }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: bash tools/bitnode-sequence-harness/run-frontload-comparison.sh "${{ matrix.lane }}" gate
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: frontload-${{ matrix.lane }}
+          path: frontload-results/${{ matrix.lane }}/
+          retention-days: 7
+  summary:
+    needs: [gate,pair]
+    if: always() && needs.gate.result=='success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: frontload-*
+          path: arms
+      - uses: actions/download-artifact@v4
+        with:
+          name: ui-shared-ram-natural-on
+          run-id: 52571355845
+          github-token: ${{ github.token }}
+          path: prior-shared
+      - run: python3 tools/bitnode-sequence-harness/summarize-frontload-comparison.py arms gate
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: frontload-startup-summary
+          path: arms/frontload-summary.json
+          retention-days: 7
