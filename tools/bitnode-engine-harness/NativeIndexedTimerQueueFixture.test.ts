@@ -67,6 +67,7 @@ const counters=()=>({scans:0,visits:0,eligible:0,comparisons:0,maxVisited:0,fire
 const out=process.env.HACK_QUEUE_OUT!;
 const size=Number(process.env.HACK_QUEUE_WORKERS??128);
 const stress=process.env.HACK_QUEUE_PRESSURE==="1";
+const pressureBurst=stress?Math.min(size,Number(process.env.HACK_QUEUE_PRESSURE_BURST||1024)):0;
 const instrument=process.env.HACK_TIMER_SCAN_COUNTERS==="1";
 const profile=process.env.HACK_QUEUE_PROFILE==="1";
 const singleScan=process.env.HACK_TIMER_SINGLE_SCAN==="1";
@@ -79,6 +80,7 @@ test("actual compiled HWGW worker queue fixture",async()=>{
     expect([128,1024,6144,12288]).toContain(size);
     expect(singleScan).toBe(true);
     expect(size%4).toBe(0);
+    if(stress)expect([128,256,1024]).toContain(pressureBurst);
     expect(out).toBeTruthy();
     expect(process.env.HACK_WORKER_MAP_REALM).toBe("1");
     mkdirSync(out,{recursive:true});
@@ -136,14 +138,14 @@ test("actual compiled HWGW worker queue fixture",async()=>{
         // At very high worker count pressure is a bounded 1024-producer burst
         // within the full native pending queue, not an unbounded all-port storm.
         const offsetFor=(i:number)=>!stress?Math.floor(i/targets.length)*200:size<=1024?Math.floor(i/targets.length)*20:
-            i<256?Math.floor(i/targets.length)*20:1000+Math.floor((i-256)/targets.length)*200;
+            i<pressureBurst/4?Math.floor(i/targets.length)*20:1000+Math.floor((i-pressureBurst/4)/targets.length)*200;
         const maxAction=Math.max(...targets.flatMap(t=>roles.map(role=>time(t,role))));
         const base=Math.ceil(maxAction)+1000;
         const lastOffset=offsetFor(size/4-1)+150;
         const totalMs=Math.ceil((base+lastOffset+3400)/100)*100;
         expect(totalMs).toBeLessThanOrEqual(durationCapMs);
         const targetState=()=>targets.map(t=>({host:t.hostname,money:t.moneyAvailable,maxMoney:t.moneyMax,security:t.hackDifficulty,minSecurity:t.minDifficulty}));
-        const initial={seed,size,stress,pressureBurstWorkers:stress?Math.min(1024,size):0,nativeNode:Player.bitNodeN,nodeReset:Player.lastNodeReset,sources:[...Player.sourceFiles],
+        const initial={seed,size,stress,pressureBurstWorkers:pressureBurst,nativeNode:Player.bitNodeN,nodeReset:Player.lastNodeReset,sources:[...Player.sourceFiles],
             playerHack:Player.skills.hacking,playerExp:{...Player.exp},cash:Player.money,homeRam:home.maxRam,start,base,totalMs,targets:targetState()};
         // Exact actual worker Map events, delegated untouched. Measurement
         // instrumentation is enabled only in the counted (not speed) lane.
