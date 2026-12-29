@@ -30,9 +30,13 @@ for seed in (0,126):
                 try: rows.append(json.loads(line))
                 except json.JSONDecodeError: pass
         result=json.loads((d/"workload.json").read_text()) if (d/"workload.json").exists() else None
-        if result and result.get("trace"): rows=result["trace"]
+        # Durable samples are primary; cleanup trace is supplemental only.
         manifest=dict(l.split("=",1) for l in (d/"manifest.txt").read_text().splitlines() if "=" in l) if (d/"manifest.txt").exists() else {}
-        native_rows=[s for s in rows if not s.get("postTransition") and s.get("nodeProgress")]
+        def valid_clock(s):
+            t=s.get("seconds");c=s.get("cycles")
+            return isinstance(t,(int,float)) and isinstance(c,(int,float)) and 0<=t<=172800 and abs(t-c/5)<1e-6
+        native_rows=[s for s in rows if valid_clock(s) and not s.get("postTransition") and not s.get("postError") and s.get("nodeProgress")]
+        invalid_rows=[s for s in rows if not valid_clock(s)]
         last=native_rows[-1] if native_rows else {}
         history=(result or {}).get("resetHistory",last.get("resetHistory") or [])
         transition=(result or {}).get("nodeTransition") or next((s["nodeTransition"] for s in rows if s.get("nodeTransition")),None)
@@ -71,9 +75,10 @@ for seed in (0,126):
                          "disable-casino":True,"disable-casino-crimes":True,"disable-auto-destroy-bn":False,"no-tail-windows":True,
                          "corp-mode":"off","disable-bladeburner":True,"next-bn":1,"early-aug-budget-pilot":policy=="on"}
         setup_ok=(config==expected_config and manifest.get("seed_preimport")=="1" and manifest.get("host_yield_immediate")=="1"
+                  and manifest.get("worker_map_realm")=="1" and manifest.get("stop_on_native_error")=="1"
                   and manifest.get("seed")==str(seed) and manifest.get("policy")==policy and horizon==172800
                   and manifest.get("jest_wall_timeout_ms")=="9000000" and manifest.get("shell_wall_limit")=="155m")
-        clean=rc=="0" and result is not None and all(v==0 for v in errors.values()) and result.get("preimportRng") is True
+        clean=rc=="0" and result is not None and all(v==0 for v in errors.values()) and not native_markers and not invalid_rows and result.get("preimportRng") is True and result.get("workerMapRealm") is True and not result.get("terminalNativeError")
         if not setup_ok: terminal="setup_unverified"
         elif confirmed and clean: terminal="verified_completion"
         elif confirmed: terminal="verified_transition_in_incomplete_or_error_run"
@@ -98,7 +103,10 @@ for seed in (0,126):
                         verifiedCompletion=bool(confirmed and clean and setup_ok),verifiedTransitionObserved=confirmed,nodeTransition=transition,
                         hostTiming=dict(chunks=len(timing),gameSeconds=timed_game,wallMs=wall,
                                         gamePerWallSecond=timed_game/(wall/1000) if wall else None),
-                        nativeErrorMarkers=native_markers,resets=history,last=compact(last),milestones=milestones,errorCounts=errors,
+                        nativeErrorMarkers=native_markers,timeoutAlsoObserved=timeout,invalidJournalClockRows=len(invalid_rows),
+                        cleanupClock=(result or {}).get("cleanupClock"),terminalNativeError=(result or {}).get("terminalNativeError"),
+                        cycleEquivalentSeconds=(result or {}).get("cycleCount",0)/5 if isinstance((result or {}).get("cycleCount"),(int,float)) else None,
+                        resets=history,last=compact(last),milestones=milestones,errorCounts=errors,
                         firstErrors={k:v[:3] if isinstance(v,list) else None for k,v in e.items()})
         observations[name]={s["seconds"]:compact(s) for s in native_rows}
 matched={}
