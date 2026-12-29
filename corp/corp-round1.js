@@ -1,3 +1,4 @@
+import { resolveStrategy, planJointCityBoost } from '/corp/r1-strategy-screen.js';
 import { corporateRequestPath, corporatePrice } from '/corp/liquidity.js';
 import { readProfile, privateLimit, target as offerGoal, accept as confirmOffer } from '/corp/economics.js';
 /**
@@ -18,7 +19,7 @@ import { PRIVATE_STAGE_TARGETS, PRIVATE_STAGE_STRETCH_TARGETS, clamp, formatEta,
 import { COMMON as C, ROUND1_CONSTANTS as R1} from '/corp/corp-constants.js';
 // Names
 function parseOptions(ns) {
-    const defaults = Object.fromEntries(R1.argsSchema);
+    const defaults = Object.fromEntries([...R1.argsSchema,['round1-strategy','baseline']]);
     const opts = { ...defaults };
     for (let i = 0; i < ns.args.length; i++) {
         const arg = ns.args[i];
@@ -40,12 +41,15 @@ function parseOptions(ns) {
 }
 export async function main(ns) {
     const opts = parseOptions(ns);
+    const strategyName=String(opts['round1-strategy']);
+    const strategy=resolveStrategy(strategyName);
     ns.disableLog('ALL');
     ns.clearLog();
     ns.ui.openTail();
     ns.tprint(`INFO: Round1 startup - args=${JSON.stringify(ns.args)}`);
     const c = ns.corporation;
     const policy = readProfile(ns);
+    if (strategy) ns.tprint('R1_STRATEGY_ACTIVE '+JSON.stringify({name:strategyName,valuation:policy.value,settings:strategy}));
     let bn3HighBudgetRound2Locked = false;
     let bn3HighBudgetRound2StartFunds = 0;
     function log(ns, message, _terminal = false, _level = 'info') {
@@ -447,14 +451,15 @@ export async function main(ns) {
         return C.ROUND1_ROUTE_STAGNATION_LIMIT;
     }
     function getRound1SmartStorageTarget() {
-        return C.ROUND1_ROUTE_SMART_STORAGE_TARGET;
+        return strategy?.storage ?? C.ROUND1_ROUTE_SMART_STORAGE_TARGET;
     }
     function getRound1WarehouseTarget() {
-        return C.ROUND1_ROUTE_WAREHOUSE_TARGET;
+        return strategy?.warehouse ?? C.ROUND1_ROUTE_WAREHOUSE_TARGET;
     }
     function getRound1AdvertTarget() {
-        return C.ROUND1_ROUTE_ADVERT_TARGET;
+        return strategy?.advert ?? C.ROUND1_ROUTE_ADVERT_TARGET;
     }
+    function round1OfferGate(base) { return strategy ? base*(getRound1Target()/C.ROUND1_ROUTE_TARGET) : base; }
     function getRound1FreezeRatio() {
         return C.ROUND1_ROUTE_FREEZE_RATIO;
     }
@@ -885,6 +890,7 @@ export async function main(ns) {
     const round1ExperimentalBoostTrimMode = {};
     const round1ExperimentalBoostTrimSellRates = {};
     const round1InputReliefOrders = new Map();
+    const jointBoostOrders = [];
     const teaCooldownByOffice = {};
     const partyCooldownByOffice = {};
     //  Lock
@@ -921,6 +927,7 @@ export async function main(ns) {
     }
     ns.tprint(`INFO: Round1 lock acquired - pid=${ns.pid}`);
     ns.atExit(() => { try {
+        if(strategy)clearJointBoostOrders();
         clearRound1InputRelief();
         ns.rm(WORKER_LOCK, 'home');
     }
@@ -1701,9 +1708,114 @@ export async function main(ns) {
         };
     }
     // Also called when resuming an old Phase 2 save with empty boost inventories.
+    // All non-baseline policies use one actual native PURCHASE pass, one
+    // settlement, and a quoted aggregate budget. Explicit experimental
+    // working-credit caps are real native corporation debt, not gifts. The
+    // original native offer and post-settlement capital gate are unchanged.
+    function jointDebtCap(offer) {
+        return strategy ? Math.min(strategy.maxDebt,Math.max(strategy.minDebt,privateLimit(policy,1,offer,strategy.maxDebt))) : 0;
+    }
+    function jointOperatingReserve() {
+        let pending=0;
+        for (const city of C.CITIES) {
+            if (!c.hasWarehouse(C.DIV_AGRI,city)) continue;
+            for (const mat of Object.keys(ROUND1_AGRI_REQUIRED)) {
+                const m=c.getMaterial(C.DIV_AGRI,city,mat),rate=Number(m.buyAmount),price=Number(m.marketPrice);
+                if (!Number.isFinite(rate)||!Number.isFinite(price)||rate<0||price<0) return Infinity;
+                pending+=rate*C.CYCLE_SECS*price;
+            }
+        }
+        const corp=c.getCorporation();
+        return Math.max(C.ROUND1_ROUTE_PREP_RESERVE_BUFFER,getExperimentalRound1PrepCashReserve())+
+            Math.max(pending,Math.max(0,Number(corp.expenses??0))*C.CYCLE_SECS);
+    }
+    function clearJointBoostOrders() {
+        for (const [city,mat] of jointBoostOrders.splice(0)) {
+            try { c.buyMaterial(C.DIV_AGRI,city,mat,0); } catch { }
+        }
+    }
+    async function runJointBoostFill(cities, initial=false, minimumReserve=0) {
+        if (!strategy) return null;
+        const offer=c.getInvestmentOffer();
+        const pre=c.getCorporation().funds;
+        if (offer.round!==1 || offer.funds>=getRound1Target() ||
+            !(pre+jointDebtCap(offer)>Math.max(minimumReserve,jointOperatingReserve()))) return null;
+        if (getCorpStateName()==='START') {
+            if (await c.nextUpdate()!=='START') return null;
+        } else if (getCorpStateName()!=='PURCHASE') {
+            while (await c.nextUpdate()!=='START') { /* fresh native market quotes */ }
+        }
+        if (getCorpStateName()!=='PURCHASE') return null;
+        const live=c.getInvestmentOffer(), funds=Number(c.getCorporation().funds);
+        if (live.round!==1 || live.funds>=getRound1Target()) return null;
+        const debt=jointDebtCap(live), reserve=Math.max(minimumReserve,jointOperatingReserve());
+        const budget=Math.max(0,funds+debt-reserve);
+        if (!(Number.isFinite(budget)&&budget>0)) return null;
+        const work=[];
+        for (const city of cities) {
+            if (!c.hasWarehouse(C.DIV_AGRI,city)||round1ExperimentalBoostTrimActive[city]) continue;
+            const wh=c.getWarehouse(C.DIV_AGRI,city), pressure=getExperimentalRound1AgriPressureMetrics(city,initial?'initial':'dynamic');
+            const rows=AGRI_BOOST.mats.map((mat,index)=>{
+                const info=c.getMaterial(C.DIV_AGRI,city,mat);
+                return {mat,stored:Number(info.stored),price:Number(info.marketPrice),size:getPhysicalMaterialSize(mat,AGRI_BOOST.sizes[index]),factor:Number(AGRI_BOOST.factors[index])};
+            });
+            if (rows.some(m=>![m.stored,m.price,m.size,m.factor].every(Number.isFinite))) continue;
+            const usedBoost=rows.reduce((s,m)=>s+m.stored*m.size,0);
+            const room=Math.max(0,Math.min(wh.size*strategy.boostSpace-usedBoost,
+                pressure.boostSpace-usedBoost,wh.size-wh.sizeUsed-pressure.inputCatchupSpace-pressure.productSpikeSpace-pressure.safetySpace));
+            if(room>0)work.push({city,rows,room});
+        }
+        if(!work.length)return null;
+        // Equal initial city budgets, then redistribute unused cash among
+        // remaining headroom; native sum of city log production is a useful
+        // per-city objective, not a claim of global stage optimum.
+        let remaining=budget;
+        const planned=[];
+        for(let pass=0;pass<2;pass++){
+            for(let i=0;i<work.length;i++){
+                const w=work[i];
+                const share=remaining/Math.max(1,work.length-i);
+                const plan=planJointCityBoost(w.rows,share,w.room);
+                remaining=Math.max(0,remaining-plan.cost);w.room=Math.max(0,w.room-plan.space);
+                for(const o of plan.orders){
+                    let row=planned.find(x=>x.city===w.city&&x.mat===o.mat);
+                    if(!row){row={...o,city:w.city,units:0};planned.push(row);}
+                    row.units+=o.units;
+                    w.rows.find(x=>x.mat===o.mat).stored+=o.units;
+                }
+            }
+        }
+        if(!planned.length)return null;
+        let quote=0,actual=0,units=0;
+        try{
+            for(const o of planned){
+                quote+=o.units*o.price;
+                if(quote>budget+Math.max(.01,budget*1e-12)) throw Error('R1 joint boost aggregate native budget exceeded');
+                jointBoostOrders.push([o.city,o.mat]);
+                c.buyMaterial(C.DIV_AGRI,o.city,o.mat,o.units/C.CYCLE_SECS);
+            }
+            if(await c.nextUpdate()!=='PURCHASE')throw Error('R1 joint boost missed actual native PURCHASE');
+            for(const o of planned){
+                const delta=Math.max(0,Number(c.getMaterial(C.DIV_AGRI,o.city,o.mat).stored)-o.stored);
+                actual+=delta*o.price;units+=delta;
+            }
+        }finally{clearJointBoostOrders();}
+        while(await c.nextUpdate()!=='START'){/* native settlement */}
+        const mix=Object.fromEntries(AGRI_BOOST.mats.map(mat=>[mat,planned.filter(o=>o.mat===mat).reduce((s,o)=>s+o.units,0)]));
+        const msg='R1_JOINT_BOOST '+JSON.stringify({strategy:strategyName,initial,at:Date.now(),offer:live.funds,fundsBefore:funds,fundsAfter:c.getCorporation().funds,debtCap:debt,reserve,budget,quoted:quote,actualQuoted:actual,actualUnits:units,mix});
+        log(ns,msg);return msg;
+    }
     async function fillPrivateAgriculture(reason) {
         const offer = c.getInvestmentOffer();
         if (offer.round !== 1 || offer.funds >= getRound1SoftFloor()) return false;
+        if (strategy) {
+            let passes=0;
+            for(let i=0;i<C.ROUND1_ROUTE_INITIAL_BOOST_MAX_PASSES;i++){
+                if(!await runJointBoostFill(C.CITIES,true))break;
+                passes++;
+            }
+            return passes>0;
+        }
         const funds = c.getCorporation().funds;
         const cap = privateLimit(policy,1,offer,C.ROUND1_ROUTE_INITIAL_BOOST_DEBT);
         if (funds <= -cap) return false;
@@ -1752,6 +1864,7 @@ export async function main(ns) {
         }
     }
     function tryExperimentalRound1PreBoostSurplusSpend() {
+        if (strategy?.deferSurplus) return null;
         if (!useRound1Route() || !hasDiv(C.DIV_AGRI))
             return null;
         const prep = getRound1PrepStatus();
@@ -2010,7 +2123,8 @@ export async function main(ns) {
     }
     // Re-apply boosts whenever warehouse capacity changes from level, Smart Storage, or research.
     const prevWHCapacity = {};
-    async function refreshBoosts(div, factors, sizes, mats) {
+    async function refreshBoosts(div, factors, sizes, mats, minimumReserve=0) {
+        const jointCities=[];
         for (const city of C.CITIES) {
             try {
                 const key = `${div}|${city}`;
@@ -2025,11 +2139,13 @@ export async function main(ns) {
                     const targets = useRound1Route() && div === C.DIV_AGRI
                         ? getExperimentalRound1AgriBoostTargets(city)
                         : getBoostTargets(div, city, factors, sizes, mats);
-                    await applyBoostMaterials(div, city, targets);
+                    if(strategy && div===C.DIV_AGRI)jointCities.push(city);
+                    else await applyBoostMaterials(div, city, targets);
                 }
             }
             catch { }
         }
+        if(jointCities.length)await runJointBoostFill(jointCities,false,minimumReserve);
     }
     //  Division helpers 
     function getRound1HighReinvestRealEstatePushPlan(materialFloor, usagePct = C.ROUND1_RE_PUSH_USAGE_PCT, maxSpendCap = Infinity) {
@@ -2249,6 +2365,7 @@ export async function main(ns) {
         const events = [];
         const corpState = String(c.getCorporation().nextState ?? '');
         const preserveOffer = shouldPreserveExperimentalRound1Offer(bestOffer, currentOffer, stagnantChecks);
+        const jointCities=[];
         const cityStates = [];
         for (const city of C.CITIES) {
             try {
@@ -2370,7 +2487,14 @@ export async function main(ns) {
                     }
                     continue;
                 }
-                if (shouldRefill) {
+                if (shouldRefill && (!strategy || !active)) {
+                    if(strategy){
+                        for(const mat of C.ROUND1_ROUTE_BOOST_TRIM_ORDER){
+                            c.buyMaterial(C.DIV_AGRI,city,mat,0);c.sellMaterial(C.DIV_AGRI,city,mat,'0','MP');
+                            round1ExperimentalBoostTrimSellRates[city]??={};round1ExperimentalBoostTrimSellRates[city][mat]=0;
+                        }
+                        jointCities.push(city);continue;
+                    }
                     const flow = getAgriCityFlowNumbers(city);
                     const productSpikeSpace = ((flow.foodProduction * ROUND1_AGRI_PRODUCT_MAT_SIZES.Food) +
                         (flow.plantsProduction * ROUND1_AGRI_PRODUCT_MAT_SIZES.Plants)) *
@@ -2510,6 +2634,7 @@ export async function main(ns) {
             }
             catch { }
         }
+        if(jointCities.length)return runJointBoostFill(jointCities,false).then(receipt=>{if(receipt)events.push(receipt);return events.length?events:null;});
         return events.length > 0 ? events : null;
     }
     function expandIndustryCost(industry) {
@@ -2647,8 +2772,8 @@ export async function main(ns) {
     // deadlock production even with ample inputs. Scope this experiment to
     // the low-valuation R1 lane and retain the original inventory target.
     function useRound1InputHeadroom() {
-        return useRound1Route() && Number.isFinite(policy.value) && policy.value > 0 &&
-            policy.value <= 100e9/435e9;
+        return useRound1Route() && (!!strategy || (Number.isFinite(policy.value) && policy.value > 0 &&
+            policy.value <= 100e9/435e9));
     }
     function clearRound1InputRelief(city = null) {
         // A prior interrupted R1 process may have left an exact bounded
@@ -3344,11 +3469,12 @@ export async function main(ns) {
     function shouldUseRound1Stretch(bestOffer, stagnantChecks) {
         if (!useRound1Route())
             return false;
-        return bestOffer >= C.ROUND1_REINVEST_STRETCH_TRIGGER ||
+        return bestOffer >= round1OfferGate(C.ROUND1_REINVEST_STRETCH_TRIGGER) ||
             stagnantChecks >= C.ROUND1_REINVEST_STRETCH_STAGNATION;
     }
     function getRound1ReinvestReserve(bestOffer) {
         const funds = Math.max(0, Number(c.getCorporation().funds ?? 0));
+        if(strategy?.cashReserve)return Math.max(jointOperatingReserve(),funds*.25);
         const progress = clamp(bestOffer / Math.max(getRound1Target(), 1), 0, 1.25);
         if (progress >= getRound1FreezeRatio())
             return Math.max(24e9, funds * 0.72);
@@ -3389,12 +3515,12 @@ export async function main(ns) {
         return isRound1PrepBuiltOut();
     }
     async function investInAgricultureForRound1(bestOffer, stagnantChecks, currentOffer = bestOffer) {
-        if (bestOffer < C.ROUND1_REINVEST_TRIGGER &&
+        if (bestOffer < round1OfferGate(C.ROUND1_REINVEST_TRIGGER) &&
             stagnantChecks < C.ROUND1_REINVEST_TRIGGER_STAGNATION) {
             return {
                 status: 'trigger-wait',
                 message: `Round-1 route waiting for reinvest trigger - best ${formatMoney(bestOffer)} / stagnant ${stagnantChecks}, ` +
-                    `needs ${formatMoney(C.ROUND1_REINVEST_TRIGGER)} or stagnation ${C.ROUND1_REINVEST_TRIGGER_STAGNATION}.`,
+                    `needs ${formatMoney(round1OfferGate(C.ROUND1_REINVEST_TRIGGER))} or stagnation ${C.ROUND1_REINVEST_TRIGGER_STAGNATION}.`,
             };
         }
         const stretch = shouldUseRound1Stretch(bestOffer, stagnantChecks);
@@ -3491,17 +3617,17 @@ export async function main(ns) {
             }
         }
         catch { }
-        await refreshBoosts(C.DIV_AGRI, AGRI_BOOST.factors, AGRI_BOOST.sizes, AGRI_BOOST.mats);
-        if (actionsTaken < C.ROUND1_REINVEST_MAX_ACTIONS) {
+        await refreshBoosts(C.DIV_AGRI, AGRI_BOOST.factors, AGRI_BOOST.sizes, AGRI_BOOST.mats, strategy?reserve:0);
+        if (!strategy && actionsTaken < C.ROUND1_REINVEST_MAX_ACTIONS) {
             const usage = getAgriWarehouseUsageSummary();
-            const topUpWindowOpen = (bestOffer >= C.ROUND1_REINVEST_BOOST_TOPUP_TRIGGER &&
+            const topUpWindowOpen = (bestOffer >= round1OfferGate(C.ROUND1_REINVEST_BOOST_TOPUP_TRIGGER) &&
                 stagnantChecks >= R1.ROUND1_REINVEST_BOOST_TOPUP_MIN_STAGNATION) ||
                 (stagnantChecks >= C.ROUND1_REINVEST_BOOST_TOPUP_STAGNATION &&
-                    bestOffer >= C.ROUND1_REINVEST_BOOST_TOPUP_TRIGGER *
+                    bestOffer >= round1OfferGate(C.ROUND1_REINVEST_BOOST_TOPUP_TRIGGER) *
                         C.ROUND1_REINVEST_BOOST_TOPUP_STAGNATION_TRIGGER_PCT);
             const bridgeTopUpWindowOpen = !topUpWindowOpen &&
                 stagnantChecks >= R1.ROUND1_REINVEST_BRIDGE_TOPUP_MIN_STAGNATION &&
-                bestOffer >= C.ROUND1_REINVEST_BRIDGE_TOPUP_TRIGGER &&
+                bestOffer >= round1OfferGate(C.ROUND1_REINVEST_BRIDGE_TOPUP_TRIGGER) &&
                 currentOffer >= bestOffer * C.ROUND1_REINVEST_BRIDGE_TOPUP_NEAR_BEST_PCT &&
                 usage.avg <= C.ROUND1_REINVEST_BRIDGE_TOPUP_MAX_USAGE_PCT &&
                 usage.peak <= C.ROUND1_REINVEST_BRIDGE_TOPUP_MAX_PEAK_PCT;
@@ -3535,13 +3661,13 @@ export async function main(ns) {
                     debtPushGateReason = 'no bridge boost top-up room or debt budget';
                 }
             }
-            else if (bestOffer >= C.ROUND1_REINVEST_BOOST_TOPUP_TRIGGER &&
+            else if (bestOffer >= round1OfferGate(C.ROUND1_REINVEST_BOOST_TOPUP_TRIGGER) &&
                 stagnantChecks < R1.ROUND1_REINVEST_BOOST_TOPUP_MIN_STAGNATION) {
                 debtPushGateReason =
                     `offer still rising, waiting for stagnation before top-up ` +
                         `(${stagnantChecks}/${C.ROUND1_REINVEST_BOOST_TOPUP_MIN_STAGNATION})`;
             }
-            else if (bestOffer >= C.ROUND1_REINVEST_BRIDGE_TOPUP_TRIGGER &&
+            else if (bestOffer >= round1OfferGate(C.ROUND1_REINVEST_BRIDGE_TOPUP_TRIGGER) &&
                 stagnantChecks < R1.ROUND1_REINVEST_BRIDGE_TOPUP_MIN_STAGNATION) {
                 debtPushGateReason =
                     `offer still rising, waiting for stagnation before bridge top-up ` +
@@ -3550,7 +3676,7 @@ export async function main(ns) {
             else if (!topUpWindowOpen) {
                 debtPushGateReason =
                     `waiting for late boost top-up window (${formatMoney(bestOffer)} vs trigger ` +
-                        `${formatMoney(C.ROUND1_REINVEST_BOOST_TOPUP_TRIGGER)})`;
+                        `${formatMoney(round1OfferGate(C.ROUND1_REINVEST_BOOST_TOPUP_TRIGGER))})`;
             }
             else {
                 debtPushGateReason = 'bridge top-up blocked by warehouse headroom';
@@ -3907,8 +4033,8 @@ export async function main(ns) {
         }
         expandToCities(C.DIV_AGRI);
         ns.tprint(`INFO: Round1 expanded ${C.DIV_AGRI} to cities`);
-        log(ns, `INFO: Round-1 route pre-boost warehouse step - raising Agriculture warehouses to ${C.ROUND1_ROUTE_PREBOOST_WAREHOUSE} during initial setup.`, true, 'info');
-        bulkUpgradeWarehousesToLevel(C.DIV_AGRI, C.ROUND1_ROUTE_PREBOOST_WAREHOUSE);
+        log(ns, `INFO: Round-1 route pre-boost warehouse step - raising Agriculture warehouses to ${phase1Round1WarehouseTarget} during initial setup.`, true, 'info');
+        bulkUpgradeWarehousesToLevel(C.DIV_AGRI, phase1Round1WarehouseTarget);
         // Docs: "Upgrade from 3 to 4. Set 4 employees to R&D and wait until RP  55.
         // Switch to Ops(1)+Eng(1)+Biz(1)+Mgmt(1) before buying boost materials."
         for (const city of C.CITIES)
@@ -3934,7 +4060,7 @@ export async function main(ns) {
         // Wait for RP 55 before buying boost materials (docs requirement).
         log(ns, 'INFO: Waiting for Agriculture RP  55 before buying boost materials...', true);
         while (c.getDivision(C.DIV_AGRI).researchPoints < 55) {
-            bulkUpgradeWarehousesToLevel(C.DIV_AGRI, C.ROUND1_ROUTE_PREBOOST_WAREHOUSE);
+            bulkUpgradeWarehousesToLevel(C.DIV_AGRI, phase1Round1WarehouseTarget);
             advanceRound1Prep(phase1Round1SmartStorageTarget, phase1Round1WarehouseTarget, phase1Round1AdvertTarget);
             const surplus = tryExperimentalRound1PreBoostSurplusSpend();
             if (surplus?.actions?.length) {
@@ -3998,7 +4124,7 @@ export async function main(ns) {
                 bestOffer >= round1SoftFloor * C.ROUND1_ROUTE_LATE_WINDOW_SOFT_FLOOR_PCT;
             await waitCycles(lateRound1Window ? 1 : 2);
             let round1ActionState = '';
-            const startupSupplyProfile = !spendingFrozen && bestOffer < C.ROUND1_REINVEST_TRIGGER
+            const startupSupplyProfile = !spendingFrozen && bestOffer < round1OfferGate(C.ROUND1_REINVEST_TRIGGER)
                 ? 'startup'
                 : 'dynamic';
             // Keep Agriculture selling and jobs assigned no office expansion yet.
@@ -4075,7 +4201,8 @@ export async function main(ns) {
                 // Freeze optional investment, not essential warehouse pressure relief.
                 // Once the live quote falls below the floor, use only existing bounded trim;
                 // forbid refills and keep the original near-best protection and release gates.
-                const pressureEvents = manageExperimentalRound1BoostTrim(bestOffer, offer.funds ?? 0, stagnantChecks, spendingFrozen);
+                let pressureEvents = manageExperimentalRound1BoostTrim(bestOffer, offer.funds ?? 0, stagnantChecks, spendingFrozen);
+                if(pressureEvents&&typeof pressureEvents.then==='function')pressureEvents=await pressureEvents;
                 if (pressureEvents?.length) {
                     noteRound1Gate('round1-pressure', `Round-1 route pressure relief: ${pressureEvents.join(', ')}`);
                 }
