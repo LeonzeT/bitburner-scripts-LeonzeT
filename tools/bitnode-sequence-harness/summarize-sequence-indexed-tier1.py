@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Compare cumulative time to identical *earned* inventory; preserve censored arms."""
-import json,re,sys
+import json,re,sys,hashlib
 from pathlib import Path
 root,out=map(Path,sys.argv[1:3])
 out.mkdir(parents=True,exist_ok=True)
@@ -89,6 +89,23 @@ for seed in (0,):
         # result may add no unobserved event. If last file line was interrupted,
         # prefer a longer log only when the common events match exactly.
         if len(log_events)>len(events) and log_events[:len(events)]==events:events=log_events
+        # Reconfirm the known exact high-worker prefix on this fresh longer replay
+        # when it is reached; no reliance on a wall-censored terminal RNG.
+        prefix_verified=None
+        if order=="reordered" and last.get("seconds",0)>=121500:
+            def sha(v):return hashlib.sha256(json.dumps(v,sort_keys=True,separators=(",",":"),ensure_ascii=False).encode()).hexdigest()
+            prefix=[v for v in native if 180<=v["seconds"]<=121500]
+            resets=[]
+            for line in log.splitlines():
+                if "NATIVE_AUG_RESET " in line:
+                    try:
+                        v=json.loads(line.split("NATIVE_AUG_RESET ",1)[1])
+                        if v["gameResetAt"]<=121500:resets.append(v)
+                    except (json.JSONDecodeError,KeyError):pass
+            prefix_verified=(len(prefix)==675 and sha(prefix)=="2988b6c45037f30d0aadc80c311ee16c2545339f76d9be4ef217a4e0d43dff14"
+                             and len(resets)==17 and sha(resets)=="b36a3bf241db18759d4512a23fb5cf1ebc81f955a757f2fde8a1f37eb3c90854"
+                             and sha([v for v in events if v.get("seconds",float("inf"))<=121500])=="668503248fbdd1a00f1436170956b03587a59960b65544b9772ec6e79b39025f")
+            valid_setup=valid_setup and prefix_verified
         verified=check_events(events,order)
         goal_event=verified[-1] if len(verified)==5 and len(events)==5 and verified[-1].get("goalReached") else None
         e={k:len(result[k]) if isinstance(result.get(k),list) else None for k in ("errors","consoleErrors","nativeErrors")}
@@ -120,7 +137,7 @@ for seed in (0,):
         wall=sum(sum(t[k] for k in ("advanceMs","observeMs","journalMs")) for t in timing)
         timed=sum(t["gameSeconds"] for t in timing)
         arm={"name":name,"seed":seed,"order":order,"terminal":terminal,"setupVerified":valid_setup,
-             "nativeInitialEvidence":initial,"verifiedCommonGoal":terminal=="verified_common_inventory","elapsedToCommonSeconds":time,
+             "nativeInitialEvidence":initial,"historicalIndexedPrefixVerified":prefix_verified,"verifiedCommonGoal":terminal=="verified_common_inventory","elapsedToCommonSeconds":time,
              "lastVerifiedClock":censored,"last":compact(last),"verifiedCredits":len(verified),
              "transitions":verified,"observedTransitions":len(events),"corpObservedByStep":corp,
              "timing":{"chunks":len(timing),"gameSeconds":timed,"hostMs":wall,"gamePerWallSecond":timed/(wall/1000) if wall else None},
