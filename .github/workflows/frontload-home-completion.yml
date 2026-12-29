@@ -1,0 +1,94 @@
+name: Actual modeled BN3 matched first-credit time control vs frontload
+on:
+  push:
+    branches: [bitnode-frontload-home-completion-pilot]
+    paths: ['.github/workflows/frontload-home-completion.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - run: |
+          git diff --exit-code c83723faa50fd3d8cfb17c7f45584568bbf0444e HEAD -- . ':!tools/bitnode-sequence-harness/BitNodeSequencePilot.test.ts' ':!tools/bitnode-sequence-harness/summarize-frontload-comparison.py' ':!.github/workflows/frontload-home-completion.yml'
+          python3 - <<'PY'
+          import pathlib,subprocess
+          p='tools/bitnode-sequence-harness/BitNodeSequencePilot.test.ts'
+          old=subprocess.check_output(['git','show','c83723faa50fd3d8cfb17c7f45584568bbf0444e:'+p]).decode()
+          now=pathlib.Path(p).read_text()
+          now=now.replace('    let frontloadPrefixRng:number|null=null;\n','').replace('            if(firstCreditStopEnabled&&trace.at(-1)?.seconds===8100&&!trace.at(-1)?.postError&&!trace.at(-1)?.postTransition){\n                frontloadPrefixRng=currentSeed();console.log("FRONTLOAD_PREFIX_RNG "+JSON.stringify({seconds:8100,seed:frontloadPrefixRng}));\n            }\n','').replace('frontloadRecords,firstCreditStop,frontloadPrefixRng,frontloadFinal','frontloadRecords,firstCreditStop,frontloadFinal')
+          assert now==old,'unexpected native harness difference beyond prefix RNG observation'
+          PY
+          bash -n tools/bitnode-sequence-harness/run-frontload-comparison.sh
+          python3 -m py_compile tools/bitnode-sequence-harness/summarize-frontload-comparison.py
+      - uses: actions/download-artifact@v4
+        with:
+          name: frontload-startup-summary
+          run-id: 52572170409
+          github-token: ${{ github.token }}
+          path: startup-summary
+      - run: |
+          python3 - <<'PY'
+          import pathlib,json
+          r=json.loads(next(pathlib.Path('startup-summary').rglob('frontload-summary.json')).read_text())
+          assert r['pair']['bothVerified'] and r['pair']['configDiff']==['frontload-home-pilot']
+          for lane,arm in r['arms'].items(): assert arm['terminal']=='clean_startup' and arm['clean'] and arm['nativeRows']==45 and arm['lastValidSeconds']==8100 and arm['productive'] and not any(arm['errorCounts'].values())
+          print('FRONTLOAD_FULL_PREFLIGHT exact same native gameplay candidate and both matched no-gift startup gates')
+          PY
+  pair:
+    needs: gate
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        lane: [control,frontload]
+    name: frontload-first-credit-${{ matrix.lane }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 170
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: bash tools/bitnode-sequence-harness/run-frontload-comparison.sh "${{ matrix.lane }}" tier1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: frontload-${{ matrix.lane }}
+          path: frontload-results/${{ matrix.lane }}/
+          retention-days: 7
+  summary:
+    needs: [gate,pair]
+    if: always() && needs.gate.result=='success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: frontload-*
+          path: arms
+      - uses: actions/download-artifact@v4
+        with:
+          name: frontload-control
+          run-id: 52572170409
+          github-token: ${{ github.token }}
+          path: startup-proof/frontload-control
+      - uses: actions/download-artifact@v4
+        with:
+          name: frontload-frontload
+          run-id: 52572170409
+          github-token: ${{ github.token }}
+          path: startup-proof/frontload-frontload
+      - run: python3 tools/bitnode-sequence-harness/summarize-frontload-comparison.py arms tier1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: frontload-completion-summary
+          path: arms/frontload-summary.json
+          retention-days: 7
