@@ -182,7 +182,7 @@ function snapshot(div:any,city:string){
 function noErrors(){expect(ErrorState.Errors.map(x=>({script:x.scriptName,message:x.message}))).toEqual([])}
 // Bind the host monotonic clock before Jest installs fake game time.
 const hostHrtime=process.hrtime.bigint.bind(process.hrtime);
-const cases:[number,string][]=[[3,"fresh"],[5,"fresh"],[5,"seller"],[6,"fresh"],[9,"fresh"],[11,"fresh"]];
+const cases:[number,string][]=[[3,"fresh"],[5,"fresh"],[5,"seller"],[6,"fresh"],[9,"fresh"],[10,"fresh"],[11,"fresh"]];
 const selected=cases.filter(([n,s])=>process.env.CORP_CASE===n+"-"+s);
 if(selected.length!==1)throw Error("One independent CORP_CASE required per process");
 test.each(selected)("native staged corporation BN%s %s",async(node,scenario)=>{
