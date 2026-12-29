@@ -216,3 +216,15 @@ export function frontloadAfterCasinoPass(ns,c,{ranCasino,seedActive,money,goal})
         return abortRecord(ns,r,"ordinary casino/seed path not eligible; resume normal startup",c.report);
     return true; // bounded: defer only new optional controllers while real seed is actively earned
 }
+
+// Any failed native query, helper launch or interrupted policy pass must stop
+// the optional transaction; never retry hardware or reset. Preserve malformed
+// records byte-for-byte, and never write an unrelated node's record.
+export function frontloadFail(ns,c,reason) {
+    const {ok,value:r}=readRecord(ns);
+    if(!ok){c.report("invalid record; skip");return false;}
+    if(r?.nodeReset===c.resetInfo.lastNodeReset&&activeStage(r))return abortRecord(ns,r,reason,c.report);
+    if(!r&&c.enabled&&c.resetInfo.currentNode===3)
+        return abortRecord(ns,{version:1,nodeReset:c.resetInfo.lastNodeReset,firstEpoch:c.resetInfo.lastAugReset},reason,c.report);
+    return false;
+}
