@@ -109,11 +109,11 @@ export async function main(ns){
     for(const sym of ns.stock.getSymbols()){
         const money=ns.getServerMoneyAvailable('home');
         if(money<=65e9)break;
-        const side=ns.args[0]==='short'?'Short':'Long';
+        const side=ns.args[0]==='short'?'S':'L';
         let lo=0,hi=ns.stock.getMaxShares(sym);
         while(lo<hi){const mid=Math.ceil((lo+hi)/2);if(ns.stock.getPurchaseCost(sym,mid,side)<=money-65e9)lo=mid;else hi=mid-1}
         if(!lo)continue;
-        const price=side==='Long'?ns.stock.buyStock(sym,lo):ns.stock.buyShort(sym,lo);
+        const price=side==='L'?ns.stock.buyStock(sym,lo):ns.stock.buyShort(sym,lo);
         if(!price)throw Error('seed purchase '+sym);
         rows.push({sym,side,shares:lo,price,gain:ns.stock.getSaleGain(sym,lo,side)});
     }
