@@ -13,6 +13,7 @@ concurrency:
 env:
   HACK_SEED_PREIMPORT: '1'
   HACK_HOST_YIELD_IMMEDIATE: '1'
+  HACK_WORKER_MAP_REALM: '1'
 jobs:
   static:
     runs-on: ubuntu-latest
@@ -91,10 +92,11 @@ jobs:
           assert p["homeRam"]==32 and p["nativeHome"]==32 and p["skills"]["hacking"]==1 and p["cash"]==1262
           assert not p["sleeves"] and p["karma"]==0 and not p["factions"]
           assert r["node"]==(3 if o=="legacy" else 2) and r["cycleCount"]==3000 and r["trace"][-1]["seconds"]==600
-          assert r["sequenceName"]==o and r["preimportRng"] is True and r["sequenceFailure"] is None
+          assert r["sequenceName"]==o and r["preimportRng"] is True and r["workerMapRealm"] is True and r["sequenceFailure"] is None and r["terminalNativeError"] is None
           assert r["sequenceTransitions"]==[] and not r["verifiedCommonGoal"]
           observed=[s["sequence"]["selection"] for s in r["trace"] if s.get("sequence",{}).get("selection")]
           assert observed and all(x["name"]==o and x["next"]["node"]==(3 if o=="legacy" else 1) and x["owned"]==expected for x in observed)
+          assert r["cleanupClock"]["valid"] is True
           assert not any(r[k] for k in ("errors","consoleErrors","nativeErrors"))
           print("NATIVE_SEQUENCE_START_GATE",o,"actual common inventory, native starting conditions, selector and 3000 cycles passed")
           PY
