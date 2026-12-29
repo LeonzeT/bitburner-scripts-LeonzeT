@@ -15,6 +15,8 @@ import { formatMoney } from '/helpers.js';
 import { PRIVATE_STAGE_TARGETS, PRIVATE_STAGE_STRETCH_TARGETS, clamp, formatEta, estimateFundsWaitSeconds, combineRelativeGains, getPrivateOfferThreshold, optimalBoosts, parseOptions, getBoostConfig, getRequiredMaterialsConfig, makeMaterialHelpers, makeCorpHelpers, } from '/corp/corp-optimizer-shared.js';
 import { makeWarehouseReliefFunctions } from '/corp/corp-warehouse-relief.js';
 import { COMMON as C, ROUND2_WAIT_CONSTANTS as R2W} from '/corp/corp-constants.js';
+import { getR2AdaptiveProfile } from '/corp/r2-adaptive-policy.js';
+import { main as adaptiveR2Main } from '/corp/corp-round2-wait-adaptive.js';
 function resolveRuntimePath(ns, key, fallbackFile) {
     try {
         const p = JSON.parse(ns.read('/script-paths.json') || '{}');
@@ -25,6 +27,8 @@ function resolveRuntimePath(ns, key, fallbackFile) {
     return `corp/${fallbackFile}`;
 }
 export async function main(ns) {
+    const adaptiveProfile = getR2AdaptiveProfile(ns);
+    if (adaptiveProfile) return adaptiveR2Main(ns, adaptiveProfile);
     const opts = parseOptions(ns, R2W.argsSchema, R2W.ARG_ALIASES);
     ns.disableLog('ALL');
     ns.clearLog();
