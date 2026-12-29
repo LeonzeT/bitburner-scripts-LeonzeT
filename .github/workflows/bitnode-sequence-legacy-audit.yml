@@ -1,0 +1,42 @@
+name: Read-only audit of completed accelerated legacy sequence artifact
+on:
+  push:
+    branches: [bitnode-sequence-accelerated-pilot]
+    paths: ['.github/workflows/bitnode-sequence-legacy-audit.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 4a7b0ab7ebd752c1c3b4b5474f96ce6a4e7e95ef
+      - uses: actions/download-artifact@v4
+        with:
+          name: sequence-seed-0-legacy
+          run-id: 52453115931
+          github-token: ${{ github.token }}
+          path: arms/sequence-seed-0-legacy
+      - name: Verify earned credits and exact native/host timestamps
+        run: |
+          python3 tools/bitnode-sequence-harness/summarize-sequence-accelerated-tier1.py arms audit > audit.log
+          python3 - <<'PY'
+          import json,pathlib,hashlib
+          p=pathlib.Path('arms/sequence-seed-0-legacy')
+          a=json.loads(pathlib.Path('audit/sequence-summary.json').read_text())['arms']['sequence-seed-0-legacy']
+          r=json.loads((p/'workload.json').read_text())
+          samples=[json.loads(l) for l in (p/'samples.jsonl').read_text().splitlines() if l.strip()]
+          events=[json.loads(l) for l in (p/'transitions.jsonl').read_text().splitlines() if l.strip()] if (p/'transitions.jsonl').exists() else []
+          timing=[json.loads(l) for l in (p/'host-timing.jsonl').read_text().splitlines() if l.strip()]
+          def sha(x):return hashlib.sha256(json.dumps(x,sort_keys=True,separators=(',',':'),ensure_ascii=False).encode()).hexdigest()
+          assert events==r['sequenceTransitions'] and a['transitions']==events
+          print('LEGACY_SEQUENCE_AUDIT '+json.dumps({'terminal':a['terminal'],'setupVerified':a['setupVerified'],'verifiedCommonGoal':a['verifiedCommonGoal'],
+            'elapsedToCommonSeconds':a['elapsedToCommonSeconds'],'lastVerifiedClock':a['lastVerifiedClock'],'verifiedCredits':a['verifiedCredits'],'transitions':events,
+            'goalPersistent':a['goalPersistent'],'last':a['last'],'timing':a['timing'],'cleanupClock':a['cleanupClock'],'errors':a['errorCounts'],
+            'resetCount':len(r['resetHistory']),'resetCountsByNode':{str(n):sum(e.get('node')==n for e in r['resetHistory']) for n in (1,2,3)},
+            'finalRng':r['seed'],'sampleRows':len(samples),'sampleSha256':sha(samples),'transitionSha256':sha(events),'resetSha256':sha(r['resetHistory']),
+            'manifest':(p/'manifest.txt').read_text(),'lastPerfChunk':timing[-1] if timing else None},separators=(',',':')))
+          PY
