@@ -1,0 +1,51 @@
+name: Read-only sequence legacy and model startup terminal audit
+on:
+  push:
+    branches: [bitnode-sequence-failure-audit]
+    paths: ['.github/workflows/sequence-legacy-terminal-audit.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: sequence-seed-0-legacy
+          run-id: 52543963513
+          github-token: ${{ github.token }}
+          path: arms/sequence-seed-0-legacy
+      - uses: actions/download-artifact@v4
+        with:
+          name: ui-model-on
+          run-id: 52552872903
+          github-token: ${{ github.token }}
+          path: model
+      - name: Audit immutable prior actual records
+        run: |
+          GITHUB_SHA=a3f6c12f38266dbe113df4a6b910e172055fa9be python3 tools/bitnode-sequence-harness/summarize-sequence-indexed-tier1.py arms audit
+          python3 - <<'PY'
+          import json,pathlib,hashlib
+          p=pathlib.Path('arms/sequence-seed-0-legacy')
+          def read(p):return json.loads(p.read_text())
+          def rows(p):return [json.loads(l) for l in p.read_text().splitlines() if l.strip()] if p.exists() else []
+          r=read(p/'workload.json'); raw=rows(p/'samples.jsonl'); events=rows(p/'transitions.jsonl'); errors=rows(p/'terminal-errors.jsonl')
+          valid=[x for x in raw if x.get('sequence') and not x.get('postError') and not x.get('postTransition') and 0<=x['seconds']<=1296000 and abs(x['seconds']-x['cycles']/5)<1e-6]
+          log=(p/'runner.log').read_text(errors='replace')
+          def marker(tag):return [json.loads(l.split(tag+' ',1)[1]) for l in log.splitlines() if tag+' ' in l]
+          assert valid==[x for x in marker('HACK_SAMPLE') if x.get('sequence') and not x.get('postError') and not x.get('postTransition') and 0<=x['seconds']<=1296000 and abs(x['seconds']-x['cycles']/5)<1e-6]
+          assert events==r['sequenceTransitions']==marker('NATIVE_SEQUENCE_TRANSITION')
+          assert r['resetHistory']==marker('NATIVE_AUG_RESET')
+          last=valid[-1]
+          print('LEGACY_TERMINAL_AUDIT '+json.dumps({'rawRows':len(raw),'validRows':len(valid),'validSha256':hashlib.sha256(json.dumps(valid,sort_keys=True,separators=(',',':'),ensure_ascii=False).encode()).hexdigest(),'last':{k:last.get(k) for k in ('seconds','cycles','cash','hack','homeRam','homeUsed','nodeIncome','nodeProgress','sequence','running')},'terminalErrors':errors,'cleanup':r['cleanupClock'],'seedAtCleanup':r['seed'],'errors':r['errors'],'nativeErrors':r['nativeErrors'],'consoleErrors':r['consoleErrors'],'sequenceFailure':r['sequenceFailure'],'resets':len(r['resetHistory']),'credits':events,'countsByStep':{str(i):sum(x['sequence']['step']==i for x in valid) for i in range(1,6)}}))
+          p=pathlib.Path('model');r=read(p/'workload.json')
+          print('MODEL_TERMINAL_AUDIT '+json.dumps({'terminal':r['terminalNativeError'],'trace':r['trace'],'workers':r['workers'],'errors':r['errors'],'nativeErrors':r['nativeErrors'],'events':r['uiCashModel']['events'],'cleanup':r['cleanupClock']}))
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: legacy-terminal-audit
+          path: audit/
+          retention-days: 7
