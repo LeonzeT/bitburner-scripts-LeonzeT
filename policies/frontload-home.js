@@ -10,10 +10,11 @@ const RESET_FUNCTIONS=['getResetInfo','getMoneySources','singularity.getOwnedAug
 const args=(info)=>[info.lastNodeReset,info.lastAugReset];
 const commonCheck=`
 const r=ns.getResetInfo();
-const owned=ns.singularity.getOwnedAugmentations(true);
+const installed=ns.singularity.getOwnedAugmentations(false);
+const queuedCount=ns.singularity.getOwnedAugmentations(true).length-installed.length;
 const casino=ns.getMoneySources().sinceInstall.casino;
-if(r.currentNode!==3||r.lastNodeReset!==ns.args[0]||r.lastAugReset!==ns.args[1]||owned.length!==0||casino<10000000000)
-return {ok:false,reason:"native fresh epoch / casino / augmentation guard",owned,casino,epoch:r.lastAugReset};
+if(r.currentNode!==3||r.lastNodeReset!==ns.args[0]||r.lastAugReset!==ns.args[1]||queuedCount!==0||casino<10000000000)
+return {ok:false,reason:"native fresh epoch / casino / augmentation guard",installed,queuedCount,casino,epoch:r.lastAugReset};
 `;
 const ramCommand=`(()=>{
 ${commonCheck}
@@ -27,21 +28,22 @@ for(let i=0;i<16&&ns.getServerMaxRam("home")<2048;i++){
     if(after!==before*2)break;
 }
 const end=ns.getServerMaxRam("home");
-return {ok:end>=2048,reason:end>=2048?"target":"next native RAM upgrade unaffordable or refused",start,end,cashBefore,cashAfter:ns.getServerMoneyAvailable("home"),receipts,ownedCount:owned.length,casino,epoch:r.lastAugReset};
+return {ok:end>=2048,reason:end>=2048?"target":"next native RAM upgrade unaffordable or refused",start,end,cashBefore,cashAfter:ns.getServerMoneyAvailable("home"),receipts,installed,queuedCount,casino,epoch:r.lastAugReset};
 })()`;
 const coreCommand=`(()=>{
 ${commonCheck}
 const before=ns.getServer("home").cpuCores,ram=ns.getServer("home").maxRam,cashBefore=ns.getServerMoneyAvailable("home"),cost=ns.singularity.getUpgradeHomeCoresCost();
 if(ram<2048||before!==1||!Number.isFinite(cost)||cost<=0||cashBefore<cost)
-return {ok:false,reason:"native core target/affordability guard",before,ram,cost,cashBefore,ownedCount:owned.length,casino,epoch:r.lastAugReset};
+return {ok:false,reason:"native core target/affordability guard",before,ram,cost,cashBefore,installed,queuedCount,casino,epoch:r.lastAugReset};
 const success=ns.singularity.upgradeHomeCores(),after=ns.getServer("home").cpuCores;
-return {ok:success&&after===2,reason:success?"target":"native core purchase refused",before,after,ram,cost,cashBefore,cashAfter:ns.getServerMoneyAvailable("home"),ownedCount:owned.length,casino,epoch:r.lastAugReset};
+return {ok:success&&after===2,reason:success?"target":"native core purchase refused",before,after,ram,cost,cashBefore,cashAfter:ns.getServerMoneyAvailable("home"),installed,queuedCount,casino,epoch:r.lastAugReset};
 })()`;
 const resetCommand=`
 const r=ns.getResetInfo();
 if(r.currentNode===3&&r.lastNodeReset===ns.args[1]&&r.lastAugReset===ns.args[2]&&
    ns.getMoneySources().sinceInstall.casino>=10000000000&&ns.getServerMaxRam("home")>=2048&&
-   ns.singularity.getOwnedAugmentations(true).length===0)
+   ns.singularity.getOwnedAugmentations(true).length===ns.singularity.getOwnedAugmentations(false).length&&
+   JSON.stringify(ns.singularity.getOwnedAugmentations(false).sort())===ns.args[3])
     ns.singularity.softReset(ns.args[0]);
 `;
 
@@ -69,10 +71,10 @@ export async function frontloadHomeBootstrap(ns,{enabled,resetInfo,ranCasino,que
         if(freeRam()<helperRam(...RAM_FUNCTIONS))return abort("insufficient actual RAM for native RAM quotation/purchases");
         save({stage:"ram-pending",firstEpoch:augReset});
         const receipt=await query(ramCommand,"/Temp/frontload-home-ram-purchase.txt",args(resetInfo));
-        if(!receipt?.ok||receipt.ownedCount!==0||receipt.end<FRONTLOAD_RAM_TARGET)return abort("RAM target not reached; do not reset",{ram:receipt??null});
+        if(!receipt?.ok||receipt.queuedCount!==0||receipt.end<FRONTLOAD_RAM_TARGET)return abort("RAM target not reached; do not reset",{ram:receipt??null});
         if(freeRam()<helperRam(...RESET_FUNCTIONS))return abort("insufficient real RAM for native reset helper",{ram:receipt});
         save({...previous,stage:"reset-pending",ram:receipt,firstEpoch:augReset});
-        const pid=await run(resetCommand,"/Temp/frontload-home-soft-reset.js",[ns.getScriptName(),nodeReset,augReset]);
+        const pid=await run(resetCommand,"/Temp/frontload-home-soft-reset.js",[ns.getScriptName(),nodeReset,augReset,JSON.stringify([...receipt.installed].sort())]);
         if(!pid)return abort("native soft reset launch refused");
         await wait(pid);
         // Native successful soft reset kills this script. If it returns, abort.
@@ -82,7 +84,7 @@ export async function frontloadHomeBootstrap(ns,{enabled,resetInfo,ranCasino,que
     if(freeRam()<helperRam(...CORE_FUNCTIONS))return abort("insufficient actual RAM for native core quote/purchase");
     save({...previous,stage:"core-pending",secondEpoch:augReset});
     const receipt=await query(coreCommand,"/Temp/frontload-home-core-purchase.txt",args(resetInfo));
-    if(!receipt?.ok||receipt.ownedCount!==0||receipt.after!==FRONTLOAD_CORE_TARGET)return abort("core target not affordable or refused",{core:receipt??null});
+    if(!receipt?.ok||receipt.queuedCount!==0||receipt.after!==FRONTLOAD_CORE_TARGET||JSON.stringify([...receipt.installed].sort())!==JSON.stringify([...previous.ram.installed].sort()))return abort("core target not affordable or refused",{core:receipt??null});
     save({...previous,stage:"done",secondEpoch:augReset,core:receipt});
     return false;
 }
