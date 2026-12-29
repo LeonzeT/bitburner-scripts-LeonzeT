@@ -1,0 +1,88 @@
+name: Native sequence runner single-scan port exact bounded parity
+on:
+  push:
+    branches: [bitnode-sequence-accelerated-pilot]
+    paths: ['.github/workflows/bitnode-sequence-accelerated-parity.yml']
+permissions:
+  contents: read
+env:
+  HACK_SEED_PREIMPORT: '1'
+  HACK_HOST_YIELD_IMMEDIATE: '1'
+  HACK_WORKER_MAP_REALM: '1'
+jobs:
+  fixture:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Exact pinned patch and no new gameplay edits
+        run: |
+          git diff --exit-code 2560a9f5433f40007a1e5633121aaff056194855 HEAD -- . ':!tools/bitnode-sequence-harness/patch-timer-single-scan.cjs' ':!tools/bitnode-sequence-harness/run-sequence-native.sh' ':!tools/bitnode-sequence-harness/run-sequence-accel-ci.sh' ':!tools/bitnode-sequence-harness/summarize-sequence-accel.py' ':!tools/bitnode-sequence-harness/SEQUENCE-ACCEL-PLAN-20261229.md' ':!.github/workflows/bitnode-sequence-accelerated-parity.yml'
+          test "$(git hash-object tools/bitnode-sequence-harness/patch-timer-single-scan.cjs)" = 0db5f6118553c5d42b7c1917024b2f57905971ae
+          node tests/bitnode-sequence-pilot.test.mjs
+          bash -n tools/bitnode-sequence-harness/run-sequence-native.sh tools/bitnode-sequence-harness/run-sequence-accel-ci.sh
+      - name: Actual compiled worker native same-node/cross-node transition fixture
+        env:
+          HACK_TIMER_SINGLE_SCAN: '1'
+        run: |
+          mkdir -p fixture
+          timeout --kill-after=15s 10m bash tools/bitnode-sequence-harness/run-sequence-native.sh fixture 2>&1 | tee fixture/native-transition.log
+          grep -q 'NATIVE_SEQUENCE_FIXTURE_GATE legacy' fixture/native-transition.log
+          grep -q 'NATIVE_SEQUENCE_FIXTURE_GATE reordered' fixture/native-transition.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: sequence-accel-transition-fixture
+          path: fixture/
+          retention-days: 7
+  startup:
+    needs: fixture
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Sequential matched native no-gift BN3 and BN2 startup
+        run: |
+          for order in legacy reordered; do
+            for variant in 0 1; do
+              bash tools/bitnode-sequence-harness/run-sequence-accel-ci.sh gate "$order" 0 "$variant"
+            done
+          done
+          python3 tools/bitnode-sequence-harness/summarize-sequence-accel.py sequence-accel-results gate | tee sequence-accel-results/gate.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: sequence-accel-startup
+          path: sequence-accel-results/
+          retention-days: 7
+  parity:
+    needs: startup
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Sequential matched 8100s native BN3 seed0 and42, bootstrap active both
+        run: |
+          for seed in 0 42; do
+            for variant in 0 1; do
+              bash tools/bitnode-sequence-harness/run-sequence-accel-ci.sh parity legacy "$seed" "$variant"
+            done
+          done
+          python3 tools/bitnode-sequence-harness/summarize-sequence-accel.py sequence-accel-results parity | tee sequence-accel-results/gate.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: sequence-accel-parity
+          path: sequence-accel-results/
+          retention-days: 7
