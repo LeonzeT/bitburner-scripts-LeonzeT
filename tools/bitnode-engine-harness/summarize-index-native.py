@@ -48,7 +48,7 @@ if lane=='small':
     expected=[(n,s,0,1,0,1) for n in (128,1024) for s in (0,42)]+[(1024,0,0,0,0,0)]+[(1024,s,1,1,0,1) for s in (0,42)]
 elif lane in ('high6144','high12288'):
     n=int(lane[4:]);expected=[(n,s,0,1,0,512) for s in (0,42)]+[(n,0,0,0,0,0),(n,0,0,0,1,0)]
-elif lane=='pressure':
+elif lane in ('pressure','pressure256'):
     expected=[(12288,0,1,1,0,512),(12288,0,1,0,0,0)]
 else:raise ValueError(lane)
 seen={}
@@ -64,6 +64,9 @@ for n,s,p,c,r,shadow in expected:
             for phase in ('startup','advance'):emit('INDEX_NATIVE_PROFILE',{'case':d.name,'phase':phase,**profile(d/(phase+'.cpuprofile'))})
         cases.append(x)
     a,b=cases
+    if lane=='pressure256':
+        assert a['state']['initial']['pressureBurstWorkers']==256
+        assert n-len(a['state']['killed'])-len(a['state']['events'])==0,'unexpected missing completion beyond native cancellation'
     assert a['state']==b['state'],('state mismatch',n,s,p,c,r,diff(a['state'],b['state']))
     assert a['workerTickVisits']==b['workerTickVisits'] and a['pendingAtStart']==b['pendingAtStart']
     assert a['workerEvents']==b['workerEvents']
