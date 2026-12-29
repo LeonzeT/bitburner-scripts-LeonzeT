@@ -6367,6 +6367,42 @@ export async function main(ns) {
                 return { mode: 'bundle', packageNow, bestBlocked, bestAffordable };
             return { mode: 'buy', candidate: bestAffordable, packageNow, bestBlocked };
         }
+        // Experimental expanded-route throughput lane: only allow the next small
+        // Smart Factories increment when real recent output is being realized.
+        // Plants may be exported before SALE; require a conservative actual
+        // gross sell ratio as well as low inventories, never count configured
+        // export orders as completed sales.
+        let factoryFlowChecks = 0, factoryFlowLastAt = -Infinity;
+        function readFactoryFlowHeadroom() {
+            try {
+                let production = 0, sold = 0, stored = 0, peak = 0;
+                for (const city of C.CITIES) {
+                    const wh = c.getWarehouse(C.DIV_AGRI, city);
+                    const use = Number(wh.sizeUsed) / Number(wh.size);
+                    if (!Number.isFinite(use) || use >= 0.85) return null;
+                    peak = Math.max(peak, use);
+                    for (const mat of ['Food', 'Plants']) {
+                        const m = c.getMaterial(C.DIV_AGRI, city, mat);
+                        const p = Number(m.productionAmount), q = Number(m.actualSellAmount), inv = Number(m.stored);
+                        if (![p,q,inv].every(Number.isFinite) || p <= 0 ||
+                            q < p * (mat === 'Food' ? 0.98 : 0.85) ||
+                            inv > Math.max(10, p * C.CYCLE_SECS)) return null;
+                        production += p; sold += q; stored += inv;
+                    }
+                }
+                if (sold < production * 0.92) return null;
+                return {production,sold,stored,peak};
+            } catch { return null; }
+        }
+        function sustainedFactoryFlowHeadroom() {
+            if (!readFactoryFlowHeadroom()) { factoryFlowChecks = 0; factoryFlowLastAt = -Infinity; return false; }
+            const now = Date.now();
+            if (now - factoryFlowLastAt >= C.CYCLE_SECS * 1000) {
+                factoryFlowLastAt = now;
+                factoryFlowChecks++;
+            }
+            return factoryFlowChecks >= 3;
+        }
         function getBn3DynamicLateCandidates(reserve, bestOffer, materialFilled, stagnantChecks) {
             if (!isBn3LateValuationSpendReady(bestOffer, materialFilled, stagnantChecks))
                 return [];
@@ -6438,7 +6474,9 @@ export async function main(ns) {
             catch { }
             try {
                 const level = c.getUpgradeLevel('Smart Factories');
-                if (level < R2W.ROUND2_BN3_LATE_SMART_FACTORIES_TARGET) {
+                const baseTarget = R2W.ROUND2_BN3_LATE_SMART_FACTORIES_TARGET;
+                const extraFactory = level >= baseTarget && level < 16 && sustainedFactoryFlowHeadroom();
+                if (level < baseTarget || extraFactory) {
                     const cost = c.getUpgradeLevelCost('Smart Factories');
                     const floor = reserve + productGuard;
                     const candidate = buildBn3DynamicLateCandidate({
@@ -6451,8 +6489,16 @@ export async function main(ns) {
                         perform: () => {
                             if (!canSpend(cost, floor))
                                 return null;
+                            const flow = extraFactory ? readFactoryFlowHeadroom() : null;
+                            if (extraFactory && (!flow || c.getUpgradeLevel('Smart Factories') !== level || c.getUpgradeLevelCost('Smart Factories') !== cost)) return null;
+                            const before = Number(c.getCorporation().funds);
                             c.levelUpgrade('Smart Factories');
-                            return `Smart Factories -> ${c.getUpgradeLevel('Smart Factories')}`;
+                            const afterLevel = c.getUpgradeLevel('Smart Factories');
+                            if (extraFactory && afterLevel === level + 1) {
+                                factoryFlowChecks = 0; factoryFlowLastAt = -Infinity;
+                                log(ns,'INFO: guarded factory flow upgrade ' + JSON.stringify({level,afterLevel,cost,floor,before,after:Number(c.getCorporation().funds),...flow}));
+                            }
+                            return `Smart Factories -> ${afterLevel}`;
                         },
                     });
                     if (candidate)
