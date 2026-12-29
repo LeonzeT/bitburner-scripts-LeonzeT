@@ -1,0 +1,57 @@
+name: Read-only audit of indexed BN2 victory and historical reordered prefix
+on:
+  push:
+    branches: [bitnode-runner-indexed-queue-pilot]
+    paths: ['.github/workflows/bitnode-index-full-prefix-audit.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: index-full-bn2-candidate
+          run-id: 52506280889
+          github-token: ${{ github.token }}
+          path: indexed
+      - uses: actions/download-artifact@v4
+        with:
+          name: sequence-seed-0-reordered
+          run-id: 52453115931
+          github-token: ${{ github.token }}
+          path: reordered
+      - run: |
+          python3 - <<'PY'
+          import pathlib,json,hashlib
+          def sha(x):return hashlib.sha256(json.dumps(x,sort_keys=True,separators=(',',':'),ensure_ascii=False).encode()).hexdigest()
+          def records(log,tag):return [json.loads(l.split(tag+' ',1)[1]) for l in log.splitlines() if tag+' {' in l]
+          def journal(p):return [json.loads(l) for l in p.read_text().splitlines() if l.strip()]
+          p=pathlib.Path('indexed');r=json.loads((p/'workload.json').read_text());log=(p/'runner.log').read_text()
+          samples=journal(p/'samples.jsonl');reset=records(log,'NATIVE_AUG_RESET');trans=records(log,'NATIVE_NODE_TRANSITION')
+          assert samples==records(log,'HACK_SAMPLE') and len(samples)==453 and sha(samples)=='f490a1d2249b287457fbe31a29b0ffcbdaeb8c568c187e02d8f49c3465984170'
+          assert reset==r['resetHistory'] and len(reset)==15 and sha(reset)=='29ac54fb8b1af732687d98bcb17bbc325df8193925754fb69904c089e2ef207a'
+          assert trans==[r['nodeTransition']] and trans[0]['verified'] and trans[0]['from']==2 and trans[0]['to']==1 and trans[0]['sourceLevel']==1 and trans[0]['startingNodeSourceLevel']==0 and trans[0]['seconds']==81531.2 and trans[0]['actualNodeReset']==1767307131176 and r['seed']==2761249103
+          assert not any(r[k] for k in ('errors','consoleErrors','nativeErrors'))
+          perf=records(log,'PERF_TIMING');wall=sum(x['advanceMs']+x['observeMs']+x['journalMs'] for x in perf)/1000
+          pair=records((p/'index-full-comparison.log').read_text(),'QUEUE_COMPLETION_PAIR')
+          assert len(pair)==1 and pair[0]['exact'] and abs(pair[0]['candidateHostSeconds']-wall)<1e-6
+          print('INDEX_FULL_AUDIT '+json.dumps({'transition':trans[0],'sampleRows':len(samples),'sampleSha256':sha(samples),'resetCount':len(reset),'resetSha256':sha(reset),'resetSeconds':[x['gameResetAt'] for x in reset],'rng':r['seed'],'cleanupClock':r['cleanupClock'],'timingChunks':len(perf),'timedGameSeconds':sum(x['gameSeconds'] for x in perf),'measuredHostSeconds':wall,'historicalHostSeconds':pair[0]['baselineHostSeconds'],'speedup':pair[0]['speedup'],'peakWorkers':max(max(x['workersBefore'],x['workersAfter']) for x in perf),'cpuSeconds':sum(x['cpuMs'] for x in perf)/1000,'errorCounts':{k:len(r[k]) for k in ('errors','consoleErrors','nativeErrors')}},separators=(',',':')))
+          p=pathlib.Path('reordered');r=json.loads((p/'workload.json').read_text());log=(p/'runner.log').read_text()
+          valid=[x for x in journal(p/'samples.jsonl') if x.get('sequence') and x.get('nodeProgress') and not x.get('postTransition') and not x.get('postError') and 0<=x['seconds']<=121500 and x.get('cycles')==5*x['seconds']]
+          assert len(valid)==675 and [x['seconds'] for x in valid]==list(range(180,121501,180))
+          assert valid==[x for x in records(log,'HACK_SAMPLE') if x.get('sequence') and x.get('nodeProgress') and 0<=x['seconds']<=121500 and x.get('cycles')==5*x['seconds']]
+          transitions=journal(p/'transitions.jsonl');assert transitions==r['sequenceTransitions'] and transitions==records(log,'NATIVE_SEQUENCE_TRANSITION')
+          assert len(transitions)==1 and transitions[0]['verified'] and transitions[0]['credit']=='2.1' and transitions[0]['seconds']==86506.12
+          reset=[x for x in records(log,'NATIVE_AUG_RESET') if x['gameResetAt']<=121500]
+          assert reset==[x for x in r['resetHistory'] if x['gameResetAt']<=121500]
+          perf=[x for x in journal(p/'host-timing.jsonl') if x['to']<=121500]
+          assert len(perf)==675 and sum(x['gameSeconds'] for x in perf)==121500
+          def stats(rows):
+              return {'chunks':len(rows),'gameSeconds':sum(x['gameSeconds'] for x in rows),'hostSeconds':sum(x['advanceMs']+x['observeMs']+x['journalMs'] for x in rows)/1000,'cpuSeconds':sum(x['cpuMs'] for x in rows)/1000,'peakWorkers':max(max(x['workersBefore'],x['workersAfter']) for x in rows),'maxAdvanceMs':max(x['advanceMs'] for x in rows)}
+          cut=transitions[0]['seconds']
+          phases={'BN2':stats([x for x in perf if x['to']<=cut]),'crossing':stats([x for x in perf if x['from']<cut<x['to']]),'BN1':stats([x for x in perf if x['from']>=cut])}
+          print('SEQUENCE_PREFIX_AUDIT '+json.dumps({'validRows':len(valid),'sampleSha256':sha(valid),'resetCount':len(reset),'resetSha256':sha(reset),'resetSeconds':[x['gameResetAt'] for x in reset],'transitionSha256':sha(transitions),'transition':transitions[0],'timing':stats(perf),'phases':phases,'cleanupClock':r['cleanupClock'],'last':{k:valid[-1][k] for k in ('seconds','cash','hack','homeRam','sequence','nodeProgress')},'errorCounts':{k:len(r[k]) for k in ('errors','consoleErrors','nativeErrors')},'manifest':(p/'manifest.txt').read_text()},separators=(',',':')))
+          PY
