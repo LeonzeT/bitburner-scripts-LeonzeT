@@ -181,7 +181,7 @@ function runNative(name:string,args:(number|string|boolean)[]=[]){
 }
 test("Bounded native BN3 contractor recovery diagnostic (not progression evidence)",async()=>{
     const diagnosticLane=process.env.HACK_CONTRACTOR_DIAG_LANE;
-    expect(["natural","release","hold","bootstrap"]).toContain(diagnosticLane);
+    expect(["natural","release","hold","bootstrap","baseline"]).toContain(diagnosticLane);
     expect(process.env.HACK_NODE).toBe("3");
     // This real progression lane must never enable unrelated gifted fixtures,
     // serialized player restores, or diagnostic changes to native game APIs.
@@ -376,7 +376,7 @@ test("Bounded native BN3 contractor recovery diagnostic (not progression evidenc
     };
     const exactAdmission=(e:any)=>e.scriptName==="Tasks/contractor.js"&&String(e.message).includes("The temp script was not run (likely due to insufficient RAM).")&&String(e.message).includes("/Temp/scanAllServers.txt.js")&&String(e.message).includes("scanAllServers(ns)")&&String(e.message).includes("Args:    []")&&String(e.message).includes("Unexpected type of error thrown.");
     const beginOccupancy=()=>{
-        if(diagnosticLane==="natural"||diagnosticLane==="bootstrap")return;
+        if(diagnosticLane==="natural"||diagnosticLane==="bootstrap"||diagnosticLane==="baseline")return;
         const name="contractor-diagnostic-blocker.js" as ScriptFilePath;
         home.writeToScriptFile(name,'export async function main(ns){await ns.sleep(300000);}');
         const f=home.scripts.get(name)!;const ram=f.getRamUsage(home.scripts)!;
@@ -694,7 +694,8 @@ test("Bounded native BN3 contractor recovery diagnostic (not progression evidenc
             console.log("NATIVE_WORKER_CLOCK_PROBE "+JSON.stringify(probe));
         }
         else{
-            expect(consoleErrors.filter(e=>/Error occurred while attempting to compile|Unexpected error|Script crashed/.test(e))).toEqual([]);
+            const exactConsole=(e:string)=>e.startsWith("Unexpected error: Error: The temp script was not run (likely due to insufficient RAM).")&&e.includes("/Temp/scanAllServers.txt.js")&&e.includes("Args:    []")&&e.includes("scanAllServers(ns)");
+            expect(consoleErrors.filter(e=>/Error occurred while attempting to compile|Unexpected error|Script crashed/.test(e)&&!(diagnosticLane==="baseline"&&exactConsole(e)))).toEqual([]);
             if(process.env.HACK_ANALYZER_PROBE){
                 const result=JSON.parse(home.textFiles.get("Temp/analyze-hack.txt" as TextFilePath)?.text??"null");
                 expect(Array.isArray(result)).toBe(true);
@@ -726,6 +727,12 @@ test("Bounded native BN3 contractor recovery diagnostic (not progression evidenc
                 const income=["hacking","codingcontract","crime","work","corporation","hacknet"].some(k=>Number((earned as any)[k])>0);
                 expect(income).toBe(true);
                 expect(trace.some(t=>t.seconds<=duration&&(t.cash>1262||t.homeRam>32||(t.nodeIncome?.codingcontract??0)>0))).toBe(true);
+                const managed=(t:any)=>t.running?.some((w:any)=>w.name==="hacking/hwgw-manager.js");
+                expect(trace.some(t=>t.homeRam<64&&managed(t))).toBe(false);
+                if(trace.some(t=>t.homeRam>=64&&t.seconds<=duration-180))expect(trace.some(t=>t.homeRam>=64&&managed(t))).toBe(true);
+            }else if(diagnosticLane==="baseline"){
+                // Observe exact known admission errors without removing or mislabelling them.
+                expect(consoleErrors.filter(e=>!exactConsole(e))).toEqual([]);
             }else{
                 expect(firstFailureAt).not.toBeNull();
                 expect((Date.now()-started)/1000-firstFailureAt!).toBeGreaterThanOrEqual(81);
