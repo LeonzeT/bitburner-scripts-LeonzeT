@@ -64,7 +64,7 @@ async function installWorkerClock(){
 
 const KEY="install-at-aug-plus-nf-count";
 const CONFIG="autopilot.js.config.txt" as TextFilePath;
-const retained={"corp-mode":"off","disable-auto-destroy-bn":true,"install-at-aug-count":9,"reduced-aug-requirement-per-hour":0.25};
+const retained={"corp-mode":"off","disable-casino-crimes":true,"disable-auto-destroy-bn":true,"install-at-aug-count":9,"reduced-aug-requirement-per-hour":0.25};
 const noLoadDirs=new Set([".git","node_modules","tests","docs","analysis","deploy","tools","Temp",".github"]);
 function installRepo() {
     const root=process.env.HACK_SCRIPTS!;
@@ -169,6 +169,9 @@ test.each(cases)("actual autopilot configuration and native callback: $name",asy
                 Player.skills.hacking=wd.requiredHackingSkill;wd.hasAdminRights=true;
                 const from=Player.bitNodeN,oldReset=Player.lastNodeReset,sf=Player.sourceFiles.get(from)??0;
                 await jest.advanceTimersByTimeAsync(200);Player.lastUpdate=Date.now();
+                // Only the synthetic eligibility destroy helper exceeds natural 32GB. Initial and callback
+                // autopilot admission is observed at native RAM; gift helper RAM immediately before destroy.
+                Player.getHomeComputer().setMaxRam(128);
                 launch("fixture-destroy.js",[dest]);
                 const wanted=c.explicit?c.wanted:(dest===2?16:12);
                 await waitThreshold(wanted,c.explicit,dest,c.name+":node callback "+from+"→"+dest,[]);
