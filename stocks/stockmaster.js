@@ -1,3 +1,4 @@
+import { corporateRequestPath, parseCashRequest, liquidationCommand, guardedBuyCommand, guardedAccessCommand, guardedAccessSaleCommand, noLeaseCommand } from '../corp/liquidity.js';
 import {
     freeHomeRam, stockRam, helperRam,
     instanceCount, getConfiguration, getNsDataThroughFile, runCommand, getActiveSourceFiles, tryGetBitNodeMultipliers,
@@ -40,6 +41,7 @@ const argsSchema = [
     ['mock', false], // If set to true, will "mock" buy/sell but not actually buy/sell anything
     ['noisy', false], // If set to true, tprints and announces each time stocks are bought/sold
     ['disable-shorts', false], // If set to true, will not short any stocks. Will be set depending on having SF8.2 by default.
+    ['corp-liquidity-pilot', false], // Only autopilot's explicit self-funding mode enables this
     ['reserve', null], // A fixed amount of money to not spend
     ['fracB', 0.05], // Fraction of assets to have as liquid before we consider buying more stock (was 0.4 — left 40%+ idle; post-4S 5% is plenty)
     ['fracH', 0.05], // Fraction of assets to retain as cash in hand when buying (was 0.2 — now keep only 5% reserve post-4S)
@@ -125,7 +127,7 @@ export async function main(ns) {
         do {
             await ns.sleep(sleepInterval);
             try {
-                const reserve = options['reserve'] != null ? options['reserve'] : Number(ns.read("reserve.txt") || 0);
+                const reserve = effectiveStockReserve(ns);
                 player = await getPlayerInfo(ns);
                 success = await tryGetStockMarketAccess(ns, player.money - reserve);
             } catch (err) {
@@ -160,7 +162,7 @@ export async function main(ns) {
     let pre4s = true;
     while (true) {
         try {
-            const reserve = options['reserve'] != null ? options['reserve'] : Number(ns.read("reserve.txt") || 0);
+            const reserve = effectiveStockReserve(ns);
             if (freeHomeRam(ns) + 1e-9 < stockRam(ns)) {
                 await ns.sleep(sleepInterval);
                 continue;
@@ -174,6 +176,29 @@ export async function main(ns) {
                 continue;
             }
             const { holdings, playerMoney } = snapshot;
+            // Do this even while pre-4S is still learning market history. A
+            // native helper revalidates the live request and actual positions.
+            const request = readCorporateRequest(ns);
+            if (request?.state === 'active' && !mock && playerMoney < request.floor) {
+                const need=helperRam(ns,'getResetInfo','isRunning','getServerMoneyAvailable','corporation.hasCorporation',
+                    'corporation.canCreateCorporation','getServerMaxRam','getServerUsedRam','getScriptRam','getScriptName',
+                    'stock.getSymbols','stock.getPosition','stock.getSaleGain','stock.sellStock','stock.sellShort');
+                if (freeHomeRam(ns)+1e-9 >= need) {
+                    const order=allStocks.slice().sort((a,b)=>a.absReturn()-b.absReturn()).map(s=>s.sym);
+                    const result=await getNsDataThroughFile(ns,liquidationCommand(),'/Temp/corp-stock-sale.txt',
+                        [ns.pid,JSON.stringify(order)],false,1,50,true);
+                    if (result?.status==='sold') {
+                        log(ns,'CORP_LIQUIDITY_SALE '+JSON.stringify(result),true,'info');
+                        await ns.sleep(sleepInterval);
+                        continue; // Fresh live position + cash snapshot before further sale.
+                    }
+                    if (result?.status==='failed') {
+                        log(ns,'WARNING: Corporation liquidity sale rejected: '+JSON.stringify(result),true,'warning');
+                        await ns.sleep(sleepInterval);
+                        continue;
+                    }
+                }
+            }
             const corpus = holdings + playerMoney; // Corpus means total stocks + cash
             const maxHoldings = (1 - fracH) * corpus; // The largest value of stock we could hold without violating fracH
             if (pre4s && !mock && await tryGet4SApi(ns, playerMoney, corpus * (options['buy-4s-budget'] - fracH) - reserve))
@@ -212,7 +237,7 @@ export async function main(ns) {
             // BUT may mean we miss striking while the iron is hot while waiting to build up more funds.
             if (playerMoney / corpus > fracB) {
                 // Compute the cash we have to spend (such that spending it all on stock would bring us down to a liquidity of fracH)
-                let cash = Math.min(playerMoney - reserve, maxHoldings - holdings);
+                let cash = Math.min(playerMoney - effectiveStockReserve(ns), maxHoldings - holdings);
                 // If we haven't detected the market cycle (or haven't detected it reliably), assume it might be quite soon and restrict bets to those that can turn a profit in the very-near term.
                 const estTick = Math.max(detectedCycleTick, marketCycleLength - (!marketCycleDetected ? 10 : inversionAgreementThreshold <= 8 ? 20 : inversionAgreementThreshold <= 10 ? 30 : marketCycleLength));
                 // Post-4S: sort by pure absReturn (highest ER first). Pre-4S: spread-coverage-time first to break even quickly under uncertainty.
@@ -476,8 +501,26 @@ let buyStockWrapper = async (ns, sym, numShares) => await transactStock(ns, sym,
 let buyShortWrapper = async (ns, sym, numShares) => await transactStock(ns, sym, numShares, 'buyShort'); // ns.stock.buyShort(sym, numShares);
 let sellStockWrapper = async (ns, sym, numShares) => await transactStock(ns, sym, numShares, 'sellStock'); // ns.stock.sellStock(sym, numShares);
 let sellShortWrapper = async (ns, sym, numShares) => await transactStock(ns, sym, numShares, 'sellShort'); // ns.stock.sellShort(sym, numShares);
-let transactStock = async (ns, sym, numShares, action) =>
-    await getNsDataThroughFile(ns, `ns.stock.${action}(ns.args[0], ns.args[1])`, null, [sym, numShares]);
+function readCorporateRequest(ns) {
+    if (!options?.['corp-liquidity-pilot'] || mock || !resetInfo) return null;
+    // The local view is only a conservative budgeting hint. Actual actions
+    // have a native owner/epoch/clock/price/wallet guard.
+    const r=parseCashRequest(ns.read(corporateRequestPath),resetInfo,Date.now(),()=>true);
+    return r?.stockPid===ns.pid ? r : null;
+}
+function effectiveStockReserve(ns) {
+    const base=options['reserve'] != null ? options['reserve'] : Number(ns.read("reserve.txt") || 0);
+    return Math.max(base,readCorporateRequest(ns)?.floor || 0);
+}
+let transactStock = async (ns, sym, numShares, action) => {
+    if (options?.['corp-liquidity-pilot'] && !mock && ['buyStock','buyShort'].includes(action)) {
+        if(!readCorporateRequest(ns)) return await getNsDataThroughFile(ns,noLeaseCommand(action),'/Temp/corp-no-lease-'+action+'.txt',[sym,numShares,JSON.stringify(resetInfo)]);
+        const need=helperRam(ns,'getResetInfo','isRunning','getServerMoneyAvailable','stock.getPurchaseCost','stock.'+action);
+        if(freeHomeRam(ns)+1e-9<need) return -1;
+        return await getNsDataThroughFile(ns,guardedBuyCommand(action),'/Temp/corp-guard-'+action+'.txt',[sym,numShares]);
+    }
+    return await getNsDataThroughFile(ns, `ns.stock.${action}(ns.args[0], ns.args[1])`, null, [sym, numShares]);
+};
 
 /** @param {NS} ns
  * Automatically buys either a short or long position depending on the outlook of the stock. */
@@ -494,6 +537,7 @@ async function doBuy(ns, stk, sharesToBuy) {
         `ER:${formatBP(stk.expectedReturn()).padStart(8)}) Ticks to Profit: ${stk.timeToCoverTheSpread().toFixed(2)}`, noisy, 'info');
     let price = mock ? expectedPrice : Number(await transactStock(ns, stk.sym, sharesToBuy, long ? 'buyStock' : 'buyShort'));
     // The rest of this work is for troubleshooting / mock-mode purposes
+    if (price === -1) { if(stk.owned())totalProfit+=commission; return 0; } // Native protected floor / helper admission rejected this buy.
     if (price == 0) {
         const playerMoney = (await getPlayerInfo(ns)).money;
         if (playerMoney < sharesToBuy * expectedPrice)
@@ -563,20 +607,38 @@ function doStatusUpdate(ns, stocks, myStocks, hudElement = null) {
 }
 
 /** @param {NS} ns **/
-async function liquidate(ns) {
+async function liquidate(ns, forAccess=false) {
     allStockSymbols ??= await getStockSymbols(ns);
     if (allStockSymbols == null) return; // Nothing to liquidate, no API Access
     let totalStocks = 0, totalSharesLong = 0, totalSharesShort = 0, totalRevenue = 0;
     const dictPositions = mock ? null : await getStockInfoDict(ns, 'getPosition');
+    const sell=async (sym,shares,action)=>{
+        if(forAccess && options?.['corp-liquidity-pilot']){
+            if(!readCorporateRequest(ns))return await getNsDataThroughFile(ns,noLeaseCommand(action),'/Temp/corp-no-lease-'+action+'.txt',[sym,shares,JSON.stringify(resetInfo)]);
+            const need=helperRam(ns,'getResetInfo','isRunning','stock.'+action);
+            if(freeHomeRam(ns)+1e-9<need) return -1;
+            return await getNsDataThroughFile(ns,guardedAccessSaleCommand(action),'/Temp/corp-access-'+action+'.txt',[sym,shares]);
+        }
+        return await transactStock(ns,sym,shares,action);
+    };
     for (const sym of allStockSymbols) {
         var [sharesLong, , sharesShort, avgShortCost] = dictPositions[sym];
         if (sharesLong + sharesShort == 0) continue;
         totalStocks++, totalSharesLong += sharesLong, totalSharesShort += sharesShort;
-        if (sharesLong > 0) totalRevenue += (await sellStockWrapper(ns, sym, sharesLong)) * sharesLong - commission;
-        if (sharesShort > 0) totalRevenue += (2 * avgShortCost - (await sellShortWrapper(ns, sym, sharesShort))) * sharesShort - commission;
+        if (sharesLong > 0) {
+            const price=await sell(sym,sharesLong,'sellStock');
+            if(forAccess && price<=0) return false;
+            totalRevenue+=price*sharesLong-commission;
+        }
+        if (sharesShort > 0) {
+            const price=await sell(sym,sharesShort,'sellShort');
+            if(forAccess && price<=0) return false;
+            totalRevenue+=(2*avgShortCost-price)*sharesShort-commission;
+        }
     }
     log(ns, `Sold ${totalSharesLong.toLocaleString('en')} long shares and ${totalSharesShort.toLocaleString('en')} short shares ` +
         `in ${totalStocks} stocks for ${formatMoney(totalRevenue, 3)}`, true, 'success');
+    return true;
 }
 
 /** @param {NS} ns
@@ -590,16 +652,19 @@ async function tryGet4SApi(ns, playerMoney, budget) {
     const totalCost = (has4S ? 0 : cost4sData) + cost4sApi;
     if (totalCost > budget) /* Need to reserve some money to invest */
         return false;
-    if (playerMoney < totalCost)
-        await liquidate(ns);
+    const request=readCorporateRequest(ns);
+    if(request && playerMoney-totalCost<request.floor) return false;
+    // Existing 4S funding behavior is retained when no corporate lease is
+    // active; each sale rechecks if a new lease begins during liquidation.
+    if (playerMoney < totalCost && !(await liquidate(ns,true))) return false;
     if (!has4S) {
-        if (await tryBuy(ns, 'purchase4SMarketData'))
+        if (await tryBuy(ns, 'purchase4SMarketData', cost4sData))
             log(ns, `SUCCESS: Purchased 4SMarketData for ${formatMoney(cost4sData)} ` +
                 `(At ${formatDuration(getTimeInBitnode())} into BitNode)`, true, 'success');
         else
             log(ns, 'ERROR attempting to purchase 4SMarketData!', false, 'error');
     }
-    if (await tryBuy(ns, 'purchase4SMarketDataTixApi')) {
+    if (await tryBuy(ns, 'purchase4SMarketDataTixApi', cost4sApi)) {
         log(ns, `SUCCESS: Purchased 4SMarketDataTixApi for ${formatMoney(cost4sApi)} ` +
             `(At ${formatDuration(getTimeInBitnode())} into BitNode)`, true, 'success');
         return true;
@@ -619,7 +684,13 @@ async function checkAccess(ns, stockFn) {
 /** @param {NS} ns
  * @param {"purchaseWseAccount"|"purchaseTixApi"|"purchase4SMarketData"|"purchase4SMarketDataTixApi"} stockFn
  * Helper to try and buy a stock access. Yes, the code is the same as above, but I wanted to be explicit. */
-async function tryBuy(ns, stockFn) {
+async function tryBuy(ns, stockFn, cost) {
+    if (options?.['corp-liquidity-pilot'] && !mock) {
+        if(!readCorporateRequest(ns))return await getNsDataThroughFile(ns,noLeaseCommand(stockFn,true),'/Temp/corp-no-lease-'+stockFn+'.txt',[cost,JSON.stringify(resetInfo)]);
+        const need=helperRam(ns,'getResetInfo','isRunning','getServerMoneyAvailable','stock.'+stockFn);
+        if(freeHomeRam(ns)+1e-9<need) return false;
+        return await getNsDataThroughFile(ns,guardedAccessCommand(stockFn),'/Temp/corp-guard-'+stockFn+'.txt',[cost]);
+    }
     return await getNsDataThroughFile(ns, `ns.stock.${stockFn}()`)
 }
 
@@ -634,13 +705,13 @@ async function tryGetStockMarketAccess(ns, budget) {
     const totalCost = (hasWSE ? 0 : costWseAccount) + costTixApi;
     if (totalCost > budget) return false;
     if (!hasWSE) {
-        if (await tryBuy(ns, 'purchaseWseAccount'))
+        if (await tryBuy(ns, 'purchaseWseAccount', costWseAccount))
             log(ns, `SUCCESS: Purchased a WSE (stockmarket) account for ${formatMoney(costWseAccount)} ` +
                 `(At ${formatDuration(getTimeInBitnode())} into BitNode)`, true, 'success');
         else
             log(ns, 'ERROR attempting to purchase WSE account!', false, 'error');
     }
-    if (await tryBuy(ns, 'purchaseTixApi')) {
+    if (await tryBuy(ns, 'purchaseTixApi', costTixApi)) {
         log(ns, `SUCCESS: Purchased Tix (stockmarket) Api access for ${formatMoney(costTixApi)} ` +
             `(At ${formatDuration(getTimeInBitnode())} into BitNode)`, true, 'success');
         return true;
