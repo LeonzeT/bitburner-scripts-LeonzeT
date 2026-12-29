@@ -1,0 +1,53 @@
+name: Native BN3 opt-in bootstrap bounded replay
+on:
+  push:
+    branches: [bitnode-sequence-bn3-bootstrap-pilot]
+    paths: ['.github/workflows/bitnode-bn3-bootstrap-pilot.yml']
+permissions:
+  contents: read
+jobs:
+  candidate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Verify only the intended runtime strategy change
+        run: |
+          git diff --exit-code 7e42d96f506fdf2c36c08035c8bf5da18868178f HEAD -- . ':!autopilot.js' ':!tools/bitnode-sequence-harness/ContractorRecoveryDiagnostic.test.ts' ':!tools/bitnode-sequence-harness/run-contractor-diagnostic-ci.sh' ':!tools/bitnode-sequence-harness/BN3-CONTRACTOR-DIAGNOSTIC-20261229.md' ':!.github/workflows/bitnode-bn3-bootstrap-pilot.yml'
+          git diff 7e42d96f506fdf2c36c08035c8bf5da18868178f HEAD -- autopilot.js
+          node --check autopilot.js
+          bash -n tools/bitnode-sequence-harness/run-contractor-diagnostic-ci.sh
+      - name: Actual no-gift BN3 same-seed bootstrap candidate
+        run: bash tools/bitnode-sequence-harness/run-contractor-diagnostic-ci.sh bootstrap
+      - name: Report native outcomes even if failed
+        if: always()
+        run: |
+          python3 - <<'PY'
+          import pathlib,json
+          d=pathlib.Path('contractor-diagnostic-results/bootstrap')
+          p=d/'workload.json'
+          r=json.loads(p.read_text()) if p.exists() else {}
+          rows=[s for s in r.get('trace',[]) if s.get('nodeProgress')]
+          last=rows[-1] if rows else {}
+          logs=[e for e in r.get('diagEvents',[]) if e['kind']=='contractor-log']
+          scans=[e for e in logs if 'Searching for contracts on each' in e['line']]
+          enumerations=[e for e in logs if 'Found no contracts to solve' in e['line'] or 'contracts to solve.' in e['line']]
+          collections=[e for e in logs if 'contracts for solving' in e['line']]
+          result={'clock':r.get('cleanupClock'),'generatedHelperRam':r.get('generatedHelperRam'),'errorCounts':{k:len(r.get(k,[])) for k in ('errors','consoleErrors','nativeErrors')},'terminal':r.get('terminalNativeError'),
+             'contractorScans':len(scans),'enumerations':len(enumerations),'collections':len(collections),'firstScan':scans[0] if scans else None,'firstEnumeration':enumerations[0] if enumerations else None,'firstCollection':collections[0] if collections else None,
+             'last':{k:last.get(k) for k in ('seconds','cash','hack','homeRam','homeUsed','nodeIncome','workDetail','running')},'ramCatalog':r.get('ramCatalog'),
+             'firstIncome':next(({k:s.get(k) for k in ('seconds','cash','hack','homeRam','nodeIncome')} for s in rows if any((s.get('nodeIncome') or {}).get(k,0)>0 for k in ('hacking','codingcontract','crime','work','corporation','hacknet'))),None),
+             'firstHomeUpgrade':next(({'seconds':s['seconds'],'homeRam':s['homeRam']} for s in rows if s.get('homeRam',0)>32),None)}
+          print('BN3_BOOTSTRAP_RESULT '+json.dumps(result,separators=(',',':')))
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bn3-bootstrap-candidate
+          path: contractor-diagnostic-results/bootstrap/
+          retention-days: 7
