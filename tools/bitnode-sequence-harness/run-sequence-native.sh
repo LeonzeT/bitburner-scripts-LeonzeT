@@ -46,6 +46,8 @@ if [[ "${HACK_TIMER_INDEXED_QUEUE:-0}" == 1 ]]; then
   node "$here/patch-timer-indexed-queue.cjs"
 fi
 cp "$here/$file" "$here/RunnerSeedBootstrap.cjs" test/jest/
+cp "$here/UiCashModel.ts" test/jest/
+cp "$here/ui-cash-model-policy.js" test/jest/UiCashModelPolicy.js
 cp "$root/bitnode-sequence-pilot.js" test/jest/SequencePlanUnderTest.js
 cp "$here/sequence-observer.js" test/jest/SequenceObserverUnderTest.js
 cp "$here/jest.runner-rng.config.cjs" .
