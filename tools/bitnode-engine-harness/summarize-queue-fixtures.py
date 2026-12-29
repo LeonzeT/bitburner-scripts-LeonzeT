@@ -7,6 +7,7 @@ def emit(tag,x): print(tag,json.dumps(x,separators=(',',':'),sort_keys=True),flu
 def digest(x): return hashlib.sha256(json.dumps(x,sort_keys=True,separators=(',',':')).encode()).hexdigest()
 def compare_stats(a,b):
     for k in ('fired','adds','hostYields'): assert a[k]==b[k],(k,a[k],b[k])
+    assert a.get('delay25Adds',0)==b.get('delay25Adds',0),('25ms retry timers',a,b)
     for k in ('scans','visits'): assert b[k]<a[k],(k,a[k],b[k])
 def diff(a,b):
     if a==b:return []
@@ -54,7 +55,9 @@ if lane=='semantics':
         emit('QUEUE_SEMANTICS_PARITY',{'seed':x['seed'],'stress':x['stress'],'events':len(x['events']),'digest':digest(aa),'baseline':x['stats'],'candidate':y['stats']})
     sys.exit(0)
 expected=([(n,s,0,1,0) for n in (128,1024) for s in (0,42)]+[(1024,0,0,0,0)] if lane=='small' else [(6144,s,0,1,0) for s in (0,42)]+[(6144,0,1,1,0),(6144,0,0,0,0),(6144,0,0,0,1)])
-assert lane in ('small','high')
+if lane=='high-plain':expected=[(6144,0,0,1,0),(6144,0,0,0,0),(6144,0,0,0,1)]
+if lane=='pressure':expected=[(1024,s,1,1,0) for s in (0,42)]
+assert lane in ('small','high','high-plain','pressure')
 seen={}
 for n,s,p,c,r in expected:
     cases=[]
@@ -74,10 +77,12 @@ for n,s,p,c,r in expected:
     key=(n,s,p)
     if key in seen:assert seen[key]==a['state'],('measurement changed state',key,diff(seen[key],a['state']))
     seen[key]=a['state']
-    if c:compare_stats(a['timerStats'],b['timerStats'])
+    if c:
+        compare_stats(a['timerStats'],b['timerStats'])
+        if p:assert a['timerStats'].get('delay25Adds',0)>0,'pressure lane did not cause actual 25ms timers'
     fields=('startupMs','startupCpuMs','startupCompiled','startupStats','pendingAtStart','advanceMs','advanceCpuMs','advanceCompiled','workerTickVisits','engineMs','timerStats','hostImmediateCreated','hostImmediateFired')
     emit('QUEUE_FIXTURE_PAIR',{'size':n,'seed':s,'pressure':p,'counted':c,'profiled':r,'stateDigest':digest(a['state']),
-       'eventCount':len(a['state']['events']),'killed':len(a['state']['killed']),'gameMs':a['gameMs'],
+       'eventCount':len(a['state']['events']),'killed':len(a['state']['killed']),'missingCompletions':n-len(a['state']['killed'])-len(a['state']['events']),'gameMs':a['gameMs'],
        'timingKind':'plain' if not(c or r) else 'instrumented-only',
        'plainSpeedup':a['advanceMs']/b['advanceMs'] if not(c or r) else None,
        'baseline':{k:a[k] for k in fields},'candidate':{k:b[k] for k in fields}})
