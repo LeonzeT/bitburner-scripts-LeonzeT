@@ -1,0 +1,23 @@
+# Native R2 12-hour baseline: classic idle slots versus expanded quality holds
+
+[52621373516/job162837436161](https://github.com/LeonzeT/bitburner-scripts-LeonzeT/actions/runs/52621373516/job/162837436161) all three independent fresh BN3/5/9 seed0 native cases succeeded, actual prior R1 credit/funds exact, all R2 censored43200s with no native/console errors, all phase4. Source c9780c0 exact verified safety. Native real host27.223/34.471/17.661s respectively, corrected monotonic host clock; previous preflight fake timing excluded. No post-start money or material intervention.
+
+| Profile | R1 actual transaction | R1 settled | R2 last live/best offer | R2 native cash at12h | Native sampled operating net/s |
+|---|---:|---:|---:|---:|---:|
+| BN3 |1038.0s $428.75244B|390.984869B|3.738417T / 4.245921T|9.214509B|14.484M|
+| BN5 |913.0s $324.635445B|285.342172B|2.762640T / 2.900372T|6.900445B|13.732M|
+| BN9 |1122.0s $214.9275B|175.512114B|1.809877T / 1.846031T|114.770597B|12.610M|
+
+No R2 accepted equity or R3 handoff. Current round2 targets5T/3.75T/2.5T, unchanged. Native first product first finished sample5410s BN3/5,5950s BN9. BN3 v2 observed31510s complete35110s, v3 complete38710s, v4 complete42310s, v5 developing; two finished products last (retirement normal existing logic). BN5 one finished product only, last rating314.40, revenue0.420M/s; BN9 one finished product only, rating286.0, revenue0.219M/s. Agriculture dominates current revenue. No TA2 unlocked. Baseline spend and actual financing artifacts retained.
+
+## Actual read-only long R2 controller audit
+
+[52622538620/job162840451108](https://github.com/LeonzeT/bitburner-scripts-LeonzeT/actions/runs/52622538620/job/162840451108) verified exact artifact ZIP SHAs for BN3(18186569521 SHA7468b3...), BN5(18187995148 SHA9adb55...), BN9(18187526828 SHAabfea9...). BN9 controller first material fill=yes18695.2s, then classic wait with no dynamic late evaluations, no product-cycle/quality holds, no new product starts throughout12h. Actual source `useBn3ExpandedTobaccoRound2=policy.expanded` false for BN9, so `manageBn3Round2Scaling` never calls ongoing product creation and dynamic late spend early returns. The existing first product came from phase3/initial buildout. Idle remaining open native product slots and more than $114B cash suggest a bounded hypothesis.
+
+BN5 first finished product controller observed5258.2s. Actual 685 quality hold log records, early HQ18/24,18/54 alternating, late HQ24/54 and Ishima3/12 alternating. No product-cycle hold logs; no v2 start. BN3 481 quality holds, eventually 4 starts. That is a separate expanded-path moving staffing target issue, not classic branch. Native product development/rating calculation uses creator-city Operations/Engineering/Management production and accumulated creator-city job factors, support office staffing only indirect division research and product production/sale. Potential future one-factor expanded candidate: free slots only require staffed HQ at existing post-v1 minimum, retain strict dynamic HQ/all-support gate for retirement/replacement/late spike and preserve existing product cycle/financial admission; do not combine with classic free-slot change. Needs actual controlled proof.
+
+## Classic material-filled free-slot experiment
+
+Root-approved isolated candidate eadcb0b71b0857961cfd1ac07bad8853f1865e7d on bb-r2-classic-free-slot-pilot, base c9780c0. Only corpse-round2-wait.js existing `ensureTobaccoProduct` gains optional freeSlotsOnly argument (default false for unchanged expanded callers). New classic branch after actual materialFilled and at least one finished Tobacco product, open native capacity, calls original one-active-development check and existing native investment/cash/reserve logic. Free-slot path never retires old product or delegates fallback product worker. No new target/cash source, no broad expanded route activation, no R1 change, no forced acceptance.
+
+[52622659619](https://github.com/LeonzeT/bitburner-scripts-LeonzeT/actions/runs/52622659619) seven independent native arms through43200s. Candidate BN3/5/9 seed0 reuse exact SHA-verified existing baseline source/profile/seed/harness; paired new native BN9 seed42 and BN10 seed0 classic-profile. BN10 actual fresh native founding included as second classic valuation profile; if R1 censored, do not claim R2 comparison. Compare all raw pre-first classic v2 rows, whole-state exact expanded controls, native actual R2 credit/handoff or censor, actual product development/rating/sales and rolling spend-ledger operating net minus tea/parties, actual remaining funds. No release without actual meaningful gains and no severe regression, no fabricated success. No main/stable changes or private save.
