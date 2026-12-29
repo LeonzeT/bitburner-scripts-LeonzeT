@@ -1,0 +1,79 @@
+name: Modeled UI cash native validation only
+on:
+  push:
+    branches: [bitnode-ui-cash-model-pilot]
+    paths: ['.github/workflows/bitnode-ui-cash-model.yml']
+permissions:
+  contents: read
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: |
+          git diff --exit-code 9feb228e34148b5eeac5f35c270da3fd4639cedb HEAD -- . ':!tools/bitnode-sequence-harness/UiCashModel.ts' ':!tools/bitnode-sequence-harness/ui-cash-model-policy.js' ':!tools/bitnode-sequence-harness/ui-cash-model-policy.test.mjs' ':!tools/bitnode-sequence-harness/BitNodeSequencePilot.test.ts' ':!tools/bitnode-sequence-harness/run-sequence-native.sh' ':!tools/bitnode-sequence-harness/run-ui-model-validation.sh' ':!.github/workflows/bitnode-ui-cash-model.yml'
+          node tools/bitnode-sequence-harness/ui-cash-model-policy.test.mjs
+          bash -n tools/bitnode-sequence-harness/run-ui-model-validation.sh tools/bitnode-sequence-harness/run-sequence-native.sh
+  native:
+    needs: gate
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        lane: [reference,off,on,reset]
+    name: ui-model-${{ matrix.lane }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 16
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Native source reference
+        if: matrix.lane == 'reference'
+        run: git show 9feb228e34148b5eeac5f35c270da3fd4639cedb:tools/bitnode-sequence-harness/BitNodeSequencePilot.test.ts > tools/bitnode-sequence-harness/BitNodeSequencePilot.test.ts
+      - run: bash tools/bitnode-sequence-harness/run-ui-model-validation.sh "${{ matrix.lane }}"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ui-model-${{ matrix.lane }}
+          path: ui-model-results/${{ matrix.lane }}/
+          retention-days: 7
+  summary:
+    needs: [gate,native]
+    if: always() && needs.gate.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: ui-model-*
+          path: results
+      - run: |
+          python3 - <<'PY'
+          import pathlib,json
+          def load(k):
+            p=pathlib.Path('results/ui-model-'+k)
+            r=json.loads((p/'workload.json').read_text());m=dict(x.split('=',1) for x in (p/'manifest.txt').read_text().splitlines() if '=' in x)
+            assert m['exit_code']=='0' and r['cleanupClock']['valid'] and not any(r[x] for x in ('errors','nativeErrors','consoleErrors'))
+            samples=[json.loads(x) for x in (p/'samples.jsonl').read_text().splitlines() if x.strip()]
+            return r,m,samples
+          a,am,ar=load('reference');b,bm,br=load('off')
+          assert ar==br and a['seed']==b['seed'] and a['resetHistory']==b['resetHistory'] and a['sequenceTransitions']==b['sequenceTransitions']
+          assert 'uiCashModel' not in b and a['duration']==b['duration']==600
+          print('MODELED_UI_OFF_EXACT '+json.dumps({'rows':len(ar),'rng':a['seed']}))
+          for k,n in [('on',1),('reset',2)]:
+            r,m,s=load(k);v=r['uiCashModel'];p=[x for x in v['events'] if x['kind']=='casino' and x['event']=='finish']
+            assert len(p)==n and len({(x['nodeReset'],x['augReset']) for x in p})==n and all(x['sourceAfter']==1e10 for x in p)
+            assert len([x for x in v['events'] if x['kind']=='casino' and x['event']=='restart'])==n
+            print('MODELED_UI_VALIDATION '+json.dumps({'lane':k,'duration':r['duration'],'rng':r['seed'],'events':v['events'],'resetFixture':v['resetFixture'],'resetCount':len(r['resetHistory'])}))
+          print('MODELED_UI_NATIVE_GATE default-off exact; native payout, restart, epoch and clock verified; model not UI fidelity')
+          PY
