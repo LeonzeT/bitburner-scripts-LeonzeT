@@ -155,6 +155,13 @@ async function waitCasino(obs:any,n:number){
     expect(x.record.nodeReset).toBe(Player.lastNodeReset);
     return x;
 }
+async function verifyCasinoArgs(c:any){
+    root().writeToScriptFile('fixture-casino-args.js' as ScriptFilePath,`import {getConfiguration} from '/helpers.js'; export async function main(ns){const o=getConfiguration(ns,[['kill-all-scripts',false],['on-completion-script',null],['on-completion-script-args',[]]]);ns.write('fixture-casino-args.txt',JSON.stringify(o),'w')}`);
+    launch('fixture-casino-args.js',c.args);
+    expect(await until(()=>!!root().textFiles.get('fixture-casino-args.txt' as TextFilePath)?.text,5000)).toBe(true);
+    const o=JSON.parse(root().textFiles.get('fixture-casino-args.txt' as TextFilePath)!.text);
+    expect(o['kill-all-scripts']).toBe(true);expect(o['on-completion-script']).toBe('/policies/frontload-casino-return.js');expect(o['on-completion-script-args']).toEqual([c.record.token]);
+}
 function payAndCallback(c:any,spend=0,token=c.record.token){
     // Native ledger credit exclusively in this test fixture, never in shipped
     // AP/callback/policy. The actual casino UI is NOT tested headlessly.
@@ -168,7 +175,7 @@ test("native real AP launch/callback, two synthetic ledger payouts, six native R
         await init();expect(root().maxRam).toBe(32);expect(root().cpuCores).toBe(1);
         const firstEpoch=Player.lastAugReset,nodeReset=Player.lastNodeReset;
         obs=capture();launch("autopilot.js",pilotArgs);
-        const first=await waitCasino(obs,1);payAndCallback(first);
+        const first=await waitCasino(obs,1);await verifyCasinoArgs(first);payAndCallback(first);
         if(!(await until(()=>Player.lastAugReset>firstEpoch,20000)))throw Error("actual soft reset missing "+JSON.stringify(diagnostics(obs)));
         expect(Player.lastNodeReset).toBe(nodeReset);expect(Player.bitNodeN).toBe(3);
         expect(root().maxRam).toBe(2048);expect(root().cpuCores).toBe(1);
