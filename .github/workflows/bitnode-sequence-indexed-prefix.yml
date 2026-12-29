@@ -1,0 +1,79 @@
+name: Indexed native reordered exact 121500-second historical prefix
+on:
+  push:
+    branches: [bitnode-sequence-indexed-prefix-pilot]
+    paths: ['.github/workflows/bitnode-sequence-indexed-prefix.yml']
+permissions:
+  contents: read
+  actions: read
+env:
+  HACK_SEED_PREIMPORT: '1'
+  HACK_HOST_YIELD_IMMEDIATE: '1'
+  HACK_WORKER_MAP_REALM: '1'
+  HACK_TIMER_SINGLE_SCAN: '1'
+  HACK_TIMER_INDEXED_QUEUE: '1'
+jobs:
+  prefix:
+    runs-on: ubuntu-latest
+    timeout-minutes: 320
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Frozen actual sequence and exact validated indexed source
+        run: |
+          git diff --exit-code 4a7b0ab7ebd752c1c3b4b5474f96ce6a4e7e95ef HEAD -- . ':!tools/bitnode-sequence-harness/run-sequence-native.sh' ':!tools/bitnode-sequence-harness/run-sequence-indexed-prefix.sh' ':!tools/bitnode-sequence-harness/runner-timer-index-source.js' ':!tools/bitnode-sequence-harness/patch-timer-indexed-queue.cjs' ':!tools/bitnode-sequence-harness/summarize-sequence-indexed-prefix.py' ':!tools/bitnode-sequence-harness/INDEXED-SEQUENCE-PREFIX-PLAN-20261229.md' ':!.github/workflows/bitnode-sequence-indexed-prefix.yml'
+          test "$(git hash-object tools/bitnode-sequence-harness/runner-timer-index-source.js)" = 2c5f4c40c873e901b98406b1c8cc50456a1106c2
+          test "$(git hash-object tools/bitnode-sequence-harness/patch-timer-indexed-queue.cjs)" = 1e2e04b9f8de24430e950d26e0b9483b6eac988e
+          test "$(git hash-object tools/bitnode-sequence-harness/patch-timer-single-scan.cjs)" = 0db5f6118553c5d42b7c1917024b2f57905971ae
+          bash -n tools/bitnode-sequence-harness/run-sequence-native.sh tools/bitnode-sequence-harness/run-sequence-indexed-prefix.sh
+          node tests/bitnode-sequence-pilot.test.mjs
+      - uses: actions/download-artifact@v4
+        with:
+          name: index-full-bn2-candidate
+          run-id: 52506280889
+          github-token: ${{ github.token }}
+          path: full-proof
+      - uses: actions/download-artifact@v4
+        with:
+          name: sequence-seed-0-reordered
+          run-id: 52453115931
+          github-token: ${{ github.token }}
+          path: historical
+      - name: Reverify actual indexed full victory and exact historical prefix
+        run: |
+          grep -F 'INDEX_FULL_GATE exact actual native full BN2 victory, all prior checkpoints/resets/transition/RNG' full-proof/index-full-comparison.log
+          python3 - <<'PY'
+          import json,hashlib,pathlib
+          p=pathlib.Path('full-proof')
+          r=json.loads((p/'workload.json').read_text())
+          samples=[json.loads(l) for l in (p/'samples.jsonl').read_text().splitlines() if l.strip()]
+          def sha(x):return hashlib.sha256(json.dumps(x,sort_keys=True,separators=(',',':'),ensure_ascii=False).encode()).hexdigest()
+          assert len(samples)==453 and sha(samples)=='f490a1d2249b287457fbe31a29b0ffcbdaeb8c568c187e02d8f49c3465984170'
+          assert len(r['resetHistory'])==15 and sha(r['resetHistory'])=='29ac54fb8b1af732687d98bcb17bbc325df8193925754fb69904c089e2ef207a'
+          assert r['seed']==2761249103 and r['nodeTransition']['verified'] and r['nodeTransition']['seconds']==81531.2
+          assert not any(r[k] for k in ('errors','consoleErrors','nativeErrors'))
+          PY
+          python3 tools/bitnode-sequence-harness/summarize-sequence-indexed-prefix.py historical historical
+      - name: Actual compiled native indexed transition fixture (not competitive progression)
+        run: |
+          mkdir -p sequence-prefix-fixture
+          timeout --kill-after=15s 10m bash tools/bitnode-sequence-harness/run-sequence-native.sh fixture 2>&1 | tee sequence-prefix-fixture/native-transition.log
+          grep -q 'NATIVE_SEQUENCE_FIXTURE_GATE legacy' sequence-prefix-fixture/native-transition.log
+          grep -q 'NATIVE_SEQUENCE_FIXTURE_GATE reordered' sequence-prefix-fixture/native-transition.log
+      - name: Fresh actual reordered seed0 native prefix only, fixed 121500s
+        run: bash tools/bitnode-sequence-harness/run-sequence-indexed-prefix.sh
+      - name: Exact valid historical prefix, actual earned transitions, no terminal historical RNG claim
+        if: always()
+        run: python3 tools/bitnode-sequence-harness/summarize-sequence-indexed-prefix.py compare historical sequence-prefix-results | tee sequence-prefix-results/prefix-comparison.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: indexed-sequence-prefix
+          path: |
+            sequence-prefix-results/
+            sequence-prefix-fixture/
+          retention-days: 7
