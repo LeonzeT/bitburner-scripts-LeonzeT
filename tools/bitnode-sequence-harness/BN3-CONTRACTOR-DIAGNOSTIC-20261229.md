@@ -41,3 +41,21 @@ Next: seed42 same fresh actual baseline/candidate holdout, identical frozen cand
 Holdout workflow [55aa35c](https://github.com/LeonzeT/bitburner-scripts-LeonzeT/commit/55aa35c83269ec9d48352e0f95236d133ffc2cf9) runs fresh seed42 baseline (flag default false) and candidate (true), one hosted runner at a time. Runtime source diff must match proven seed0 candidate commit except diagnostic harness/report/workflow. Same exact sequence prefix/config, 8,100 native seconds, original immediate-only host runner to isolate new policy. Baseline records known exact contractor admission and matching console signature only, retains native ErrorState, no occupancy/resource grants; all unrelated errors terminal. Candidate strict no errors, actual scan/enumeration plus earned income. Assert no manager observed below64GB, and if >=64GB achieved at least180s from horizon, actual manager observed at eligible RAM. Compare config diff exactly one field, full clock/horizon, actual collection and income, manager first observation and home RAM. If one seed stalls or fails, do not conclude universal policy. Seed126 optional only if seed42 exposes meaningful uncertainty.
 
 For a subsequent isolated sequence runner adaptation (not enabled here), copy exact proven pinned fake-timers10.3.0 single-scan source patch by hash from timer queue branch; apply in disposable `run-sequence-native.sh` only when explicit HACK_TIMER_SINGLE_SCAN=1 alongside host immediate. Record flag in manifest; default remains off, no game code changes. Keep native Map boundary and clock guard, native sequence observer and common inventory credit logic unchanged. Re-run compiled actual transition fixture (including same-node credit/callback and negative gate), same exact no-gift startup gates for BN3 and BN2, and a matched seed0/42 bounded 8,100s BN3 replay with flag0/1 and bootstrap both equal: verify every full HACK_SAMPLE row, actual reset sequence, RNG, inventory and worker event semantics; distinguish timing from instrumentation. Optionally use a short native BN2 startup or 3.5h sequence entry parity if same branch scripts differ materially from original validated completion route. Never count synthetic transition fixture victory as competitive sequence progress. Only after runner parity and bootstrap holdout prove successful, propose a fair both-order long sequence run with same policy and runner flags and same no-gift common inventory/horizon; neither old censored order is a winner. No full five-node run launched.
+
+## Seed42 holdout: same bounded native bootstrap improvement
+
+[52446522626](https://github.com/LeonzeT/bitburner-scripts-LeonzeT/actions/runs/52446522626), summary162243761404 reports bothFullHorizon=true and singleConfigChange=true. Same frozen actual scripts and no-gift seed42 SF prefix, 8,100s valid native clocks, baseline only observed narrowly matched native admission fault; treatment strict error-free.
+
+| Seed42 at 8100s | Baseline | Bootstrap |
+|---|---:|---:|
+| Cash | 1,262 | 364,424,397.48 |
+| Hacking | 113 | 263 |
+| Home RAM | 32GB | 128GB |
+| Console errors | 10 matching | 0 |
+| Native errors | 1 deduplicated exact admission | 0 |
+| Successful complete contract collections | 0 | 97 observed collection logs |
+| Cumulative coding contract income | 0 | 350,000,000 |
+| Cumulative hacking income | 0 | 213,760,000 (rounded) |
+| Cumulative darknet income | 0 | 38,189,000 (rounded) |
+
+Candidate 297 actual scans/enum, first sampled home>=64GB5,040s, first sampled HWGW manager5,220s on home128GB, zero manager-below64 samples. This reproduces both early bootstrap improvement and intended return to mature HWGW scheduling across seeds0 and42. Baseline's repeated failure and zero income are not described as clean success; raw error evidence is preserved. No eventual BN3 victory yet. Port verification next is runner-only and holds bootstrap active in both arms; no five-credit order experiment until its gates pass and user/root review.
