@@ -1,0 +1,28 @@
+name: Read-only actual BN3 legacy trajectory audit
+on:
+  push:
+    branches: [bitnode-bn3-diagnosis-pilot]
+    paths: ['.github/workflows/bn3-history-audit.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: sequence-seed-0-legacy
+          run-id: 52453115931
+          github-token: ${{ github.token }}
+          path: legacy
+      - run: |
+          python3 tools/bitnode-sequence-harness/audit-bn3-history.py legacy | tee bn3-history-audit.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bn3-history-audit
+          path: bn3-history-audit.log
+          retention-days: 7
