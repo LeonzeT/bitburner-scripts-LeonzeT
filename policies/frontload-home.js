@@ -107,7 +107,17 @@ export function nativeResetCommand() {
     return `${snapshotBody}${cleanBody}
     let config;try{config=JSON.parse(ns.read("autopilot.js.config.txt")||"[]")}catch{}
     const persisted=Array.isArray(config)?config.some(p=>Array.isArray(p)&&p[0]==="frontload-home-pilot"&&p[1]===true):config?.["frontload-home-pilot"]===true;
-    const receipt=record?.ram,steps=receipt?.receipts;\n    const exactReceipt=Array.isArray(steps)&&steps.length===6&&steps.every((p,i)=>p.before===32*2**i&&p.after===64*2**i&&\n        Number.isFinite(p.quote)&&p.quote>0&&Math.abs(p.cashBefore-p.cashAfter-p.quote)<=Math.max(.01,p.quote*1e-10))&&\n        Math.abs(snap.cash-receipt.cashAfter)<.01&&Math.abs(snap.serversSpent+steps.reduce((s,p)=>s+p.quote,0))<.01;\n    if(clean&&match&&record.firstEpoch===snap.epoch&&receipt?.end===2048&&exactReceipt&&snap.ram===2048&&snap.cores===1&&snap.casino>=1e10&&persisted)
+    const receipt=record?.ram,steps=receipt?.receipts;\n    const expected=receipt?.plan?.steps,initial=receipt?.snap;
+    const exactReceipt=Array.isArray(steps)&&steps.length===6&&Array.isArray(expected)&&expected.length===6&&
+        initial?.node===3&&initial.nodeReset===snap.nodeReset&&initial.epoch===snap.epoch&&initial.ram===32&&initial.cores===1&&
+        initial.installed?.length===0&&initial.queued===0&&initial.serversSpent===0&&initial.casino===snap.casino&&
+        steps.every((p,i)=>p.before===32*2**i&&p.after===64*2**i&&Number.isFinite(p.quote)&&p.quote>0&&
+        Math.abs(p.quote-expected[i].cost)<=Math.max(.0001,p.quote*1e-10)&&
+        Math.abs(p.cashBefore-p.cashAfter-p.quote)<=Math.max(.01,p.quote*1e-10)&&
+        Math.abs(p.cashBefore-(i===0?initial.cash:steps[i-1].cashAfter))<.01)&&
+        Math.abs(steps[5].cashAfter-receipt.cashAfter)<.01&&Math.abs(snap.cash-receipt.cashAfter)<.01&&
+        Math.abs(snap.serversSpent+steps.reduce((s,p)=>s+p.quote,0))<.01;
+    if(clean&&match&&record.firstEpoch===snap.epoch&&receipt?.end===2048&&exactReceipt&&snap.ram===2048&&snap.cores===1&&snap.casino>=1e10&&persisted)
         ns.singularity.softReset("/autopilot.js");
     `;
 }
