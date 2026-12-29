@@ -2,7 +2,7 @@ name: Native R1 independent input-headroom release holdout
 on:
   push:
     branches: [bb-r1-budgeted-refill-matrix]
-    paths: [.github/workflows/corp-r1-input-holdout-holdout.yml]
+    paths: [.github/workflows/corp-r1-input-headroom-holdout.yml]
 permissions:
   contents: read
 jobs:
