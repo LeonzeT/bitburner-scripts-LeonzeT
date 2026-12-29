@@ -17,3 +17,41 @@ Markers AUG_TIMING_POLICY_GATE, AUG_TIMING_REUSE_GATE, AUG_TIMING_PARSED_GATE, N
 [52519574821](https://github.com/LeonzeT/bitburner-scripts-LeonzeT/actions/runs/52519574821) preflight162485289786 SUCCESS. Immutable gameplay/runner and prior exact seed0 winner gate passed. Actual native autopilot parsed settings at0.2 game seconds, PID1, threshold12 vs16 (explicit changed from source default12), ordinary8, countdown300,000ms, age reduction0.5, early budget true; both 600s/3,000 cycles clean. Shared actual policy unit at age3h adjusted ordinary7 both, inclusive11 vs15; quick threshold6 both, quick window unchanged. Example countdown extension after two expansions with these age-adjusted denominators:245.455s vs260s; this is direct formula behavior, not evidence of actual reset triggers.
 
 Actual long arms launched: seed0-t16 162486700252 in progress, seed126-t16 162486700269 queued and seed126-t12 162486700324 queued, independent fresh native state, one hosted runner at a time. Summary follows all terminal arms. No new sequence or other strategy test.
+
+## Terminal native trials, original failure, and independent provenance correction
+
+All fresh native jobs and original summary in [52519574821](https://github.com/LeonzeT/bitburner-scripts-LeonzeT/actions/runs/52519574821) completed. Original summary162515029925 observed genuine native BN2→BN1 victories with no errors, but **withheld the winner under its original provenance rule**: fresh arms had one parsed-config PID and parsedAfterFirstReset=false. Original summary artifact18147134132 remains unchanged (pairsBothVerified0, historical126Exact false due unverified freshVictory, not raw divergence). Initial actual parsed config gate succeeded at threshold12/16.
+
+[Read-only forensic audit52531128699](https://github.com/LeonzeT/bitburner-scripts-LeonzeT/actions/runs/52531128699), job162524593520: the original observer keyed config deduplication by numeric PID, but native [Prestige.ts](https://github.com/bitburner-official/bitburner-src/blob/5b36fe243bf74d3b667a9224f3a8579e61b24f28/src/Prestige.ts) resets PID counter on augmentation, and [Pid.ts](https://github.com/bitburner-official/bitburner-src/blob/5b36fe243bf74d3b667a9224f3a8579e61b24f28/src/Netscript/Pid.ts) starts again at1. All subsequent actual autopilot leases reuse PID1. Observer seen-config entry for PID1 incorrectly suppressed later startup records; worker summary keyed PID likewise conflates lifetimes. This is an observation bug, not evidence of native policy loss. Future observer should key actual lastAugReset epoch plus PID or script instance identity.
+
+Direct existing runtime waiting statuses independently prove effective policy throughout all native reset epochs. Actual frozen autopilot calls installThresholds(options,...) then logs the adjusted ordinary and NF-inclusive thresholds. For nonfloor values the difference equals configured total minus ordinary (same age/SF11 adjustment). Audit re-parses the original raw waiting message, verifies its actual native age belongs to the reset interval, exact gap and nonfloor values; compares hashes and initial parsed config.
+
+| Actual fresh arm | Epochs with direct waiting evidence (installs + final post-reset launch) | Waiting logs | Actual adjusted (ordinary,total) pairs | Persistent invocation logs |
+|---|---:|---:|---|---:|
+| seed0 t16 |13/13|272|(8,16),(7,15)|12|
+| seed126 t12 |15/15|266|(8,12),(7,11)|14|
+| seed126 t16 |15/15|314|(8,16),(7,15)|14|
+
+Every install epoch includes exactly one existing persistent invocation log, final epoch none. Exactly one active bare-args autopilot PID observed in each epoch. Observer directly selected home native runningScriptMap key autopilot.js*[]; source [Singularity.ts](https://github.com/bitburner-official/bitburner-src/blob/5b36fe243bf74d3b667a9224f3a8579e61b24f28/src/NetscriptFunctions/Singularity.ts#L67-L82) launches callbacks with no args, [Prestige.ts](https://github.com/bitburner-official/bitburner-src/blob/5b36fe243bf74d3b667a9224f3a8579e61b24f28/src/Prestige.ts#L56-L84) preserves actual home, [ServerHelpers.ts](https://github.com/bitburner-official/bitburner-src/blob/5b36fe243bf74d3b667a9224f3a8579e61b24f28/src/Server/ServerHelpers.ts#L226-L261) resets its programs/running scripts but not text files. Frozen autopilot persistConfigChanges writes nondefaults to home config, each startup getConfiguration rereads before native ns.flags. Direct actual waiting thresholds across EVERY epoch prove applied settings independently of source persistence mechanism, including final short post-reset launch. Not an inference from victory/cash.
+
+Independent historical seed126 threshold12 single-scan vs fresh indexed threshold12 raw samples/reset/transition/final RNG exact all: native84957s, reset1767310556950, RNG3952552671, sample SHA22296006a2a666219d4fd33d2e41ebc07d84392ab36c7030c884c9569b311bd8 and reset SHA991f493cf4c435616bfe2a9db30ed78c0ebd29babb9008061d077b6b6d185269. No indexed/observer divergence on that route.
+
+### Corrected audit-only gate passed
+
+[52531608342](https://github.com/LeonzeT/bitburner-scripts-LeonzeT/actions/runs/52531608342), job162526222447 SUCCESS. Separate audit-only script validates original failed summary, exact immutable raw sample/reset/observer trace SHA, actual native transition/reset/RNG, direct effective waiting threshold in all epochs and initial parsed settings. Original gate remains intact. No new native gameplay. AUG_TIMING_AUDITED_GATE historical126Exact=true, pairsBothVerified=2; all four actual victories verified.
+
+| Seed | Threshold | Native victory s | First actual reset s | Reset count | Final NFG | Final ordinary unique | First sampled Red Pill s | NMI s | 4S s |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+|0|12|81531.2|10745.804|15|64|98|65160|49500|36000|
+|0|16|78343.6|10745.804|12|48|98|59040|40680|32220|
+|126|12|84957|11723.204|14|47|98|66600|53820|52920|
+|126|16|78910.6|12515.204|14|48|98|59220|42840|52020|
+
+**Threshold16 saves3,187.6 native seconds (53m7.6s, 3.91% shorter) seed0 and6,046.4s (1h40m46.4s, 7.12% shorter) seed126.** Both actual clean victories, exact native SF2 credit. No universal causal mechanism: first reset same seed0 but later seed126; seed0 fewer resets/lower NF, seed126 equal reset count and final NF higher by1. Ordinary98 every arm. Denominator also affects countdown extensions (observed s126 extension logs25→36, quick7→18; not comprehensive/exclusive trigger attribution). Red Pill/NMI/4S milestones are sampled, not exact reset events. Sampled cumulative aug spend at different times is not final/itemized NF cost: seed0 23.802T at81360 vs3.980T at78300, seed126 3.956T at84780 vs5.711T at78840, all before final reset. Aligned common time evidence and actual reset arrays saved in corrected artifact. Two seeds only, threshold16 promising for independent holdout, no production default or automatic subsequent run.
+
+Fresh artifact fingerprints (raw checkpoint / reset / timing observer trace SHA256):
+- seed0 t16 artifact18144203224: ceeca2fda6919c0d5160b7d9f830b03adf9babf2d022f211b0d7f43fc329100b / 70a53a2d2b7be7322f18aca11b17581673022c6dee6f1dd2c6443194d177f6ec / cfdb4c7ab8e583acd1c7fa2eeab291a1414cc07562ada8f02e5ac4003b9f789f.
+- seed126 t12 artifact18145228584: 22296006a2a666219d4fd33d2e41ebc07d84392ab36c7030c884c9569b311bd8 / 991f493cf4c435616bfe2a9db30ed78c0ebd29babb9008061d077b6b6d185269 / ba1cc746e5ea05ffbc370fb9807720c53047995b4b181cba16214415cbb8277e.
+- seed126 t16 artifact18148131657: 22066724443ec7b4a328a0298c51adb45752f5195a1d5e42453f7effb9270cd0 / 5a0f5853d7706ce3000740bd7fcee9f5d44989825ef895bef1083a4a7fe5a74a / 4e809d1756c0e17af82566d3f3a33186cebeb8e4a0a0e86bad1999c8fc9f68bf.
+
+No new full native run, production or sequence changes during artifact correction.
