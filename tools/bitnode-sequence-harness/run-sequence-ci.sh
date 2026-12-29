@@ -20,9 +20,9 @@ with gzip.open(sys.argv[1],"wt",encoding="utf-8") as f:json.dump({"data":{"Playe
 PY
 export HACK_PROFILE="$profile" HACK_PROFILE_SHA="$(sha256sum "$profile"|cut -d' ' -f1)"
 export HACK_SCRIPTS="$root" HACK_STRATEGY=autopilot.js HACK_ARGS_JSON='[]' HACK_SEQUENCE_NAME="$order"
-export HACK_SEED="$seed" HACK_SEED_PREIMPORT=1 HACK_HOST_YIELD_IMMEDIATE=1 HACK_FILE_MODULES=1
+export HACK_SEED="$seed" HACK_SEED_PREIMPORT=1 HACK_HOST_YIELD_IMMEDIATE=1 HACK_WORKER_MAP_REALM=1 HACK_FILE_MODULES=1
 export BN_OBSERVE_COMPLETION=1 BN_REQUIRE_AUTOPILOT=1
-export HACK_TRACE_JSONL="$out/samples.jsonl" HACK_SEQUENCE_EVENTS="$out/transitions.jsonl" HACK_RESULT="$out/workload.json" HACK_PERF_DIR="$out"
+export HACK_TRACE_JSONL="$out/samples.jsonl" HACK_SEQUENCE_EVENTS="$out/transitions.jsonl" HACK_TERMINAL_JSONL="$out/terminal-errors.jsonl" HACK_RESULT="$out/workload.json" HACK_PERF_DIR="$out"
 if [[ "$order" == legacy ]]; then export HACK_NODE=3; else export HACK_NODE=2; fi
 # Same route strategy in both arms. Corp auto is ON (BN3 native seed and
 # accessible later), and native hacking/factions/gang/stock/hacknet remain
@@ -50,7 +50,7 @@ else
     export HACK_DURATION_SECONDS=432000 HACK_SAMPLE_SECONDS=180 HACK_WALL_TIMEOUT_MS=9000000
     host_limit=155m
 fi
-printf 'mode=%s\norder=%s\nseed=%s\nstart_node=%s\nsource_files=synthetic common SF1=2 SF4=3 SF5=1\ncommon_target=SF1=3 SF2=1 SF3=3 SF4=3 SF5=1\nengine=5b36fe243bf74d3b667a9224f3a8579e61b24f28\nruntime_base=6d482ab45d6f5e427c08a97a05a55f83a094b67e\nrevision=%s\nseed_preimport=1\nhost_yield_immediate=1\nduration_seconds=%s\nsample_seconds=%s\njest_wall_timeout_ms=%s\nshell_wall_limit=%s\nstrategy_config=%s\n' \
+printf 'mode=%s\norder=%s\nseed=%s\nstart_node=%s\nsource_files=synthetic common SF1=2 SF4=3 SF5=1\ncommon_target=SF1=3 SF2=1 SF3=3 SF4=3 SF5=1\nengine=5b36fe243bf74d3b667a9224f3a8579e61b24f28\nruntime_base=6d482ab45d6f5e427c08a97a05a55f83a094b67e\nrevision=%s\nseed_preimport=1\nhost_yield_immediate=1\nworker_map_realm=1\nstop_on_native_error=1\nduration_seconds=%s\nsample_seconds=%s\njest_wall_timeout_ms=%s\nshell_wall_limit=%s\nstrategy_config=%s\n' \
     "$mode" "$order" "$seed" "$HACK_NODE" "$(git -C "$root" rev-parse HEAD)" "$HACK_DURATION_SECONDS" "$HACK_SAMPLE_SECONDS" \
     "$HACK_WALL_TIMEOUT_MS" "$host_limit" "$BN_AUTOPILOT_CONFIG_JSON" > "$out/manifest.txt"
 set +e
