@@ -31,20 +31,26 @@ jobs:
           import json,zipfile
           def load(p):
             z=zipfile.ZipFile(p);return json.loads(z.read(next(n for n in z.namelist() if n.endswith('.json'))))
+          out=[]
           for trial in ['0-3-fresh','0-5-fresh','42-5-fresh']:
             c=load('/tmp/control-'+trial+'.zip');t=load('/tmp/candidate-'+trial+'.zip')
             cr,tr=c['result'],t['result']
-            print('RESULT_KEYS',trial,list(cr))
-            for k in cr:
-              if isinstance(cr[k],list):
-                x,y=cr[k],tr[k]
-                print('ARRAY',k,len(x),len(y))
-                for i,(u,v) in enumerate(zip(x,y)):
-                  if u!=v:
-                    print('FIRST_EVENT_DIFF',trial,k,i,json.dumps(u)[:2000],json.dumps(v)[:2000]);break
             marker=next(e for e in t['logJournal'] if 'creator minimum free-slot' in e['line'])
-            print('MARKER',trial,marker)
-            cash=tr.get('cashEvents',[])
-            first=next((e for e in cash if 'product development' in str(e) and abs(float(e.get('at',e.get('seconds',-1000)))-marker['at'])<2),None)
-            print('INTERVENTION_CASH',trial,first)
+            debit=next(e for e in tr['cashEvents'] if e['source']=='product development' and e['delta']==-5e9 and abs(e['at']-marker['at'])<1)
+            at=debit['at']
+            assert debit['before']-debit['after']==5e9
+            def until(d,k,time='at'):
+              return [e for e in d[k] if e[time]<at]
+            a,b=until(c,'rows','seconds'),until(t,'rows','seconds')
+            events={k:until(cr,k)==until(tr,k) for k in ['cashEvents','events','workers','dividendEvents']}
+            # The first unmatched candidate cash event is the verified actual intervention, not an earlier unrelated debit.
+            i=tr['cashEvents'].index(debit)
+            assert cr['cashEvents'][:i]==tr['cashEvents'][:i]
+            assert a==b and all(events.values())
+            assert not cr['errors'] and not tr['errors'] and not cr['consoleErrors'] and not tr['consoleErrors']
+            log=lambda d:[e for e in until(d,'logJournal') if 'BN3 high-budget product quality hold active' not in e['line']]
+            logexact=log(c)==log(t)
+            v={'trial':trial,'nativeDebit':debit,'markerAt':marker['at'],'preNativeRows':len(a),'fullRawPrefixExact':a==b,'cashEventsBefore':i,'allNativeEventPrefixesExact':events,'nonHoldControllerLogsExact':logexact}
+            out.append(v);print('CORRECTED_CREATOR_SLOT_GATE',json.dumps(v))
+          assert len(out)==3
           PY
