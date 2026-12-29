@@ -20,6 +20,7 @@ import { ErrorState } from "../../src/ErrorHandling/ErrorState";
 import { workerScripts } from "../../src/Netscript/WorkerScripts";
 import { killWorkerScript } from "../../src/Netscript/killWorkerScript";
 import { Settings } from "../../src/Settings/Settings";
+import { initStockMarket, isStockMarketInitialized, initSymbolToStockMap } from "../../src/StockMarket/StockMarket";
 import { PlayerOwnedAugmentation } from "../../src/Augmentation/PlayerOwnedAugmentation";
 import { AugmentationName } from "../../src/Augmentation/Enums";
 import { resetPidCounter } from "../../src/Netscript/Pid";
@@ -137,14 +138,22 @@ async function init(){
     // Invented synthetic wallet solely to open native stock positions; not a save,
     // a gameplay result, or a mid-run cash gift.
     Player.money=400e9;
+    if(!isStockMarketInitialized())initStockMarket();
+    initSymbolToStockMap();
+    console.log("CORP_SEED_INIT "+JSON.stringify({node:Player.bitNodeN,money:Player.money,initialized:isStockMarketInitialized()}));
+}
+async function seedNative(side:string){
+    const launchInfo=launch("fixture-seed.js",[side]);
+    const seeded=await until(()=>!!txt("/Temp/seed-receipt.txt"),5000);
+    if(!seeded)throw Error("Native seed fixture did not produce receipt "+JSON.stringify({launchInfo,side,money:Player.money,files:[...Player.getHomeComputer().textFiles.keys()],errors:ErrorState.Errors.map(x=>({script:x.scriptName,message:x.message})),workers:[...workerScripts.values()].map(w=>({name:w.name,logs:w.scriptRef.logs}))}));
+    return JSON.parse(txt("/Temp/seed-receipt.txt"));
 }
 function noErrors(){expect(ErrorState.Errors.map(x=>({script:x.scriptName,message:x.message}))).toEqual([])}
 function stockArgs(pilot:boolean){return ["--disableHud","--reserve",0,"--buy-4s-budget",0,"--pre-4s-min-tick-history",999,...(pilot?["--corp-liquidity-pilot"]:[])]}
 test.each(["long","short"])("native synthetic BN5 stock sale and actual autopilot corporation founding: %s",async side=>{
     try {
         await init();
-        launch("fixture-seed.js",[side]);expect(await until(()=>!!txt('/Temp/seed-receipt.txt'),5000)).toBe(true);
-        const seed=JSON.parse(txt('/Temp/seed-receipt.txt'));expect(seed.after).toBeLessThan(158e9);
+        const seed=await seedNative(side);expect(seed.after).toBeLessThan(158e9);
         expect(seed.rows.reduce((s:number,p:any)=>s+p.gain,seed.after)).toBeGreaterThan(170e9);
         const saleLogs:any[]=[], allLogs:any[]=[]; const original=RunningScript.prototype.log;
         RunningScript.prototype.log=function(t){original.call(this,t);const line=String(t);
@@ -173,7 +182,7 @@ test.each(["long","short"])("native synthetic BN5 stock sale and actual autopilo
 },90000);
 test("corp off stock-only entrypoint does not liquidate for a fabricated stale request",async()=>{
     try{
-        await init();launch("fixture-seed.js",["long"]);expect(await until(()=>!!txt('/Temp/seed-receipt.txt'),5000)).toBe(true);
+        await init();await seedNative("long");
         const before=Player.money;
         const stock=launch(STOCK,stockArgs(false));
         Player.getHomeComputer().writeToTextFile(REQ.replace(/^\//,"") as TextFilePath,JSON.stringify({version:1,mode:"self",owner:999999,stockPid:stock.pid,node:5,aug:Player.lastAugReset,nodeReset:Player.lastNodeReset,now:Date.now(),protectedCash:8e9,floor:158e9,needed:64,state:"active"}));
