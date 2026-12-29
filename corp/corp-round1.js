@@ -2651,6 +2651,16 @@ export async function main(ns) {
             policy.value <= 100e9/435e9;
     }
     function clearRound1InputRelief(city = null) {
+        // A prior interrupted R1 process may have left an exact bounded
+        // input-relief formula. Recognize only our own shape on the required
+        // inputs before resuming purchases; do not touch unrelated sales.
+        if (city!==null && useRound1InputHeadroom()) {
+            for (const mat of Object.keys(ROUND1_AGRI_REQUIRED)) {
+                const amount=String(c.getMaterial(C.DIV_AGRI,city,mat).desiredSellAmount??'');
+                if (amount.startsWith('MAX*(INV-') && amount.endsWith(')/(INV+0.000000001)'))
+                    round1InputReliefOrders.set(city+'|'+mat,{city,mat});
+            }
+        }
         for (const [key,order] of round1InputReliefOrders) {
             if (city!==null && order.city!==city) continue;
             try { c.sellMaterial(C.DIV_AGRI,order.city,order.mat,'0','MP'); round1InputReliefOrders.delete(key); }
