@@ -1,0 +1,68 @@
+name: Bounded indexed timer queue mutation semantics (no gameplay)
+on:
+  push:
+    branches: [bitnode-runner-indexed-queue-pilot]
+    paths: ['.github/workflows/bitnode-indexed-timer-semantics.yml']
+permissions:
+  contents: read
+jobs:
+  semantics:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Pinned native dependency and actual mutation/callback parity
+        env:
+          HACK_HOST_YIELD_IMMEDIATE: '1'
+          HACK_TIMER_SINGLE_SCAN: '1'
+        run: |
+          set -euo pipefail
+          ROOT="$PWD"
+          HARNESS="$ROOT/tools/bitnode-engine-harness"
+          OUT="$ROOT/index-semantics-results"
+          mkdir -p "$OUT"
+          git clone --quiet --depth 1 --branch v3.0.2 https://github.com/bitburner-official/bitburner-src.git "$RUNNER_TEMP/index-engine"
+          cd "$RUNNER_TEMP/index-engine"
+          test "$(git rev-parse HEAD)" = 5b36fe243bf74d3b667a9224f3a8579e61b24f28
+          npm ci --ignore-scripts --no-audit --no-fund > "$OUT/npm.log" 2>&1
+          cp "$HARNESS/TimerQueueSemantics.cjs" "$HARNESS/TimerQueueIndexSemantics.cjs" .
+          node - <<'JS'
+          const fs=require("node:fs");
+          const p="node_modules/@sinonjs/fake-timers/src/fake-timers-src.js";
+          const source=fs.readFileSync(p,"utf8"),anchor="const originalSetTimeout = _global.setImmediate || _global.setTimeout;";
+          if(source.split(anchor).length!==2)throw Error("Host immediate anchor");
+          fs.writeFileSync(p,source.replace(anchor,'const originalSetTimeout = require("node:timers").setImmediate;'));
+          JS
+          node "$HARNESS/patch-timer-single-scan.cjs"
+          HACK_SEMANTICS_OUT="$OUT/old-baseline.json" timeout --kill-after=5s 60s node TimerQueueSemantics.cjs | tee "$OUT/old-baseline.log"
+          HACK_INDEX_OUT="$OUT/index-baseline.json" timeout --kill-after=5s 60s node TimerQueueIndexSemantics.cjs | tee "$OUT/index-baseline.log"
+          HACK_TIMER_INDEXED_QUEUE=1 node "$HARNESS/patch-timer-indexed-queue.cjs"
+          HACK_TIMER_INDEX_SHADOW=1 HACK_SEMANTICS_OUT="$OUT/old-indexed.json" timeout --kill-after=5s 60s node TimerQueueSemantics.cjs | tee "$OUT/old-indexed.log"
+          HACK_TIMER_INDEX_SHADOW=1 HACK_INDEX_OUT="$OUT/index-shadow.json" timeout --kill-after=5s 60s node TimerQueueIndexSemantics.cjs | tee "$OUT/index-shadow.log"
+          HACK_TIMER_INDEX_SHADOW=0 HACK_INDEX_OUT="$OUT/index-plain.json" timeout --kill-after=5s 60s node TimerQueueIndexSemantics.cjs | tee "$OUT/index-plain.log"
+          python3 - "$OUT" <<'PY'
+          import sys,pathlib,json,hashlib
+          root=pathlib.Path(sys.argv[1])
+          def load(name):return json.loads((root/(name+'.json')).read_text())
+          def core(a):return [{k:v for k,v in x.items() if k!='stats'} for x in a]
+          assert core(load('old-baseline'))==core(load('old-indexed'))
+          base,shadow,plain=map(load,('index-baseline','index-shadow','index-plain'))
+          assert core(base)==core(shadow)==core(plain)
+          for a,b in zip(shadow,plain):
+            s=a['stats'];p=b['stats']
+            assert s['queries']>0 and s['shadowChecks']==s['queries'] and not s.get('fallbacks')
+            assert s['queryVisits']>0 and s['inserts']>0 and s['removes']>0 and s['rebuilds']>1
+            assert not p.get('shadowChecks')
+            assert {k:v for k,v in s.items() if k!='shadowChecks'}==p
+            print('INDEX_SEMANTICS_PAIR '+json.dumps({'seed':a['seed'],'eventCount':len(a['events']),'finalNow':a['finalNow'],'eventState':a['eventState'],'stats':s,'exact':True},separators=(',',':')))
+          print('INDEX_SEMANTICS_GATE '+json.dumps({'priorPairs':4,'mutationPairs':3,'shadowOracleExact':True,'plainExact':True,'gameplayTested':False}))
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: index-semantics
+          path: index-semantics-results/
+          retention-days: 7
