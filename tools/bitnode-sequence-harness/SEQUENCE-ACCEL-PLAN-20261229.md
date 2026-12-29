@@ -8,3 +8,18 @@ Staged workflow [abb2a1c](https://github.com/LeonzeT/bitburner-scripts-LeonzeT/c
 3. Only after startup exact parity, fresh seed0/42 BN3 legacy pairs at 8,100 native seconds, actual autopilot.js entry and same bootstrap ON, strict zero errors, no private or fixture state grants, exact 45 native full-state rows, full trace, reset events, RNG and source inventory, real home upgrade/HWGW return and actual hacking income. Same bounded 7m shell per case, sequential stages/arms, no resource-intensive five-credit trial. Compare measured complete advance/observation/journal host time separately. If any gate fails, preserve evidence and stop. Results don't prove arbitrary-state sequence fidelity; actual multi-node sequence remains future authorized work.
 
 No change to production default, no long sequence relaunch, no augmentation strategy run.
+
+## All staged native gates passed
+
+[52449288861](https://github.com/LeonzeT/bitburner-scripts-LeonzeT/actions/runs/52449288861): fixture162251144049, startup162251494126, parity162253185435 all success. Actual compiled cross/same-node callback fixture passed; native no-gift startup and bounded progression comparison code compared every raw HACK_SAMPLE object, full native trace, augmentation reset arrays, inventory, final RNG exactly, clean strict errors. These particular bounded windows had no augmentation reset; reset arrays exactly empty, not a claim of observed progression resets. Actual transition callbacks separately exercised by native fixture.
+
+| Actual matched pair | Full samples per arm | Final RNG | Native duration | Baseline→candidate complete processing time |
+|---|---:|---:|---:|---:|
+| BN3 seed0 startup | 20 | 1679148493 | 600s | 4.335→4.354s (0.996×) |
+| BN2 seed0 startup | 20 | 3063412796 | 600s | 4.295→4.208s (1.021×) |
+| BN3 seed0 bootstrap | 45 | 1947603263 | 8100s | 43.605→39.711s (1.098×) |
+| BN3 seed42 bootstrap | 45 | 3433459654 | 8100s | 46.542→44.665s (1.042×) |
+
+All exact. Seed0 final cash310,554,725.91, hack268, home128GB; seed42 cash364,424,397.48, hack263, home128GB. Actual native earned incomes and HWGW restart identical across runner variants and the prior isolated bootstrap results. Full sample SHA256 respectively 13c549c68e0116bdab2705c58bc721d915d3e2e2c07363dee15696e31e08deac, 831556cac824d2a56b31ed83157d70bd1bad71ceb62c2334c5a5e1f8dde79439, 927cadb7e004bc9fec1836d942a1b8c6d209e17b22db4992a28ff3e474c623ed, 16415449718d4da07d2d8591e9a1b0a28566d3736277cf0da15dd3246cfb9f71. Smaller gains than heavy late queue expected; no arbitrary-state sequence performance claim.
+
+The prior [sequence result](SEQUENCE-PILOT-RESULTS-20261229.md) remains censored/error; no winner. User authorized a new bounded same-seed continuous native five-credit pair after parity. Plan: bootstrap ON and single-scan ON equally on both route arms, exact frozen source, legacy/reordered route only varying, 120h virtual horizon unchanged. Longer real cap 300m Jest/305m shell/320m Actions; [official GitHub limit](https://docs.github.com/en/actions/reference/limits) standard hosted job6h and [public repo standard runners free](https://docs.github.com/en/actions/concepts/billing-and-usage), repo visibility confirmed public. Standard ubuntu-latest only, two independent jobs, no paid larger runner; no automatic long holdout. Actual same native five-credit goal or censor, preserve every real SF/reset event and report no elapsed winner unless exact common inventory verified in both.
