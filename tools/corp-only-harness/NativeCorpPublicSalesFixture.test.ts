@@ -327,6 +327,7 @@ test.each(selected)("native staged corporation BN%s %s",async(node,scenario)=>{
     const threshold=Math.max(Math.max(2e12,corp.funds*2,corp.revenue*86400)*Number(profile.live.CorporationValuation),150e9-corp.funds);
     fixtureStart={at:at(),state,threshold,qualifying:state.offer.funds>=threshold,setupCredits,initialCashAssumption:-10e12};
     console.log('R3_FIXTURE_START '+JSON.stringify({at:fixtureStart.at,funds:state.funds,revenue:state.revenue,expenses:state.expenses,offer:state.offer,threshold,qualifying:fixtureStart.qualifying,upgrade:state.upgrades,setupCredits}));
+    (globalThis as any).__publicOrderCalls=[];
     root().writeToTextFile(ROOT_PHASE,'8');
     firstPublic=null;dividendEvents=0;dividendTotal=0;rows.length=0;rows.push(state);
     launch('corp/corp-autopilot.js',['--no-tail']);
@@ -341,12 +342,12 @@ test.each(selected)("native staged corporation BN%s %s",async(node,scenario)=>{
     }
     if(!r3Fixture&&goal==="ipo"&&firstPublic!==null&&at()>=firstPublic+3600&&dividendEvents>0){endReason="public-dividends-observed";break}
   }
-  const last=snap(),result={node,scenario,seed:Number(process.env.HACK_SEED||0),goal,horizon,firstPublic,fixtureStart,profile:profile.live,terminal:endReason,last:stage(),hostSeconds:Number(hostHrtime()-hostStart)/1e9,bestByRound,events,cashEvents,spend,workers,dividendEvents,dividendTotal,dividendOther,errors:ErrorState.Errors.map(x=>({script:x.scriptName,message:x.message})),consoleErrors};
+  const last=snap(),result={node,scenario,seed:Number(process.env.HACK_SEED||0),goal,horizon,firstPublic,fixtureStart,nativeOrderCalls:(globalThis as any).__publicOrderCalls??[],profile:profile.live,terminal:endReason,last:stage(),hostSeconds:Number(hostHrtime()-hostStart)/1e9,bestByRound,events,cashEvents,spend,workers,dividendEvents,dividendTotal,dividendOther,errors:ErrorState.Errors.map(x=>({script:x.scriptName,message:x.message})),consoleErrors};
   writeFileSync(resolve(process.env.CORP_RESULT_DIR!,node+"-"+scenario+".json"),JSON.stringify({result,rows,last,logJournal}));
   console.log("CORP_STAGE_RESULT "+JSON.stringify({...result,cashEvents:cashEvents.filter(x=>x.source==="private equity"),workers:workers.filter(x=>/corp-round|corp-setup|corp-autopilot/.test(x.name)),last:result.last}));
   expect(Player.corporation).toBe(corp);noErrors();expect(consoleErrors).toEqual([]);
   if(endReason==="accepted-and-handoff")expect(cashEvents.filter(x=>x.source==="private equity").length).toBeGreaterThanOrEqual(goalRound!);
   else if(endReason==="public-dividends-observed")expect(dividendTotal).toBeGreaterThan(0);
   else expect(at()-(fixtureStart?.at??0)).toBeGreaterThanOrEqual(horizon);
- }finally{if(restoreGain)restoreGain();workerScripts.set=originalSet;console.error=oldConsole;if(timer)clearInterval(timer);killAll();jest.useRealTimers()}
+ }finally{if(restoreGain)restoreGain();workerScripts.set=originalSet;console.error=oldConsole;if(timer)clearInterval(timer);killAll();delete (globalThis as any).__publicOrderCalls;jest.useRealTimers()}
 },1500000);
