@@ -1,3 +1,4 @@
+import { FRONTLOAD_HOME_RECORD, frontloadHomeBootstrap, frontloadCasinoArgs, frontloadAfterCasinoPass, frontloadFail } from '/policies/frontload-home.js';
 import { corporateRequestPath, corporatePrice } from '/corp/liquidity.js';
 import { profile as corpProfile, funding as planFunding, trend as corpTrend, opportunity as corpOpportunity } from '/corp/economics.js';
 import {
@@ -9,6 +10,7 @@ import {
 } from './helpers.js'
 const argsSchema = [ // The set of all command line arguments
     ['corp-mode', 'auto'], // auto, self (force self-funding), off (no new corporation)
+    ['frontload-home-pilot', false], // Opt-in fresh BN3 only: first real casino RAM to 2048, one soft reset, second real casino core
     ['corp-liquidity-pilot', false], // Isolated self-funding cash coordination; no effect in auto/off mode
     ['corp-hours', 24], // Planning horizon for corporate payback in hours
     ['next-bn', 0], // If we destroy the current BN, the next BN to start
@@ -293,12 +295,40 @@ export async function main(ns) {
         if (liquidityEnabled()) holdCorporateLiquidity();
         const player = await getPlayerInfo(ns);
         await updateCachedData(ns);
-        let stocksValue = 0;
-        try { stocksValue = await getStocksValue(ns); } catch { /* Assume if this fails (insufficient ram) we also have no stocks */ }
+        let stocksValue = 0, stocksKnown = true;
+        try { stocksValue = await getStocksValue(ns); } catch { stocksKnown=false; /* Existing ordinary flow assumes no stocks */ }
+        // Optional hardware bootstrap must arm before the actual real casino
+        // launch, not merely infer eligibility from a later large wallet.
+        let frontload = null, frontloadOwn = false;
+        if(options['frontload-home-pilot'] || ns.read(FRONTLOAD_HOME_RECORD)) {
+            frontload = {
+                enabled:options['frontload-home-pilot'],resetInfo,city:player.city,
+                hasSF4:4 in unlockedSFs,restricted:!!resetInfo.bitNodeOptions?.restrictHomePCUpgrade,
+                stockOnly:((bitNodeMults?.ScriptHackMoney??1)*(bitNodeMults?.ScriptHackMoneyGain??1))<=0,
+                disableCasino:options['disable-casino'],
+                priority:!!(reservedPurchase||reservingMoneyForDaedalus||prioritizeHackForWd||!stocksKnown||stocksValue!==0),
+                query:(command,path,args)=>getNsDataThroughFile(ns,command,path,args),
+                run:(command,path,args)=>runCommand(ns,command,path,args),
+                wait:pid=>waitForProcessToComplete(ns,pid),
+                helperRam:(...functions)=>helperRam(ns,...functions),
+                freeRam:getFreeHomeRam,
+                report:message=>message.startsWith('{')?log(ns,'FRONTLOAD_HOME '+message,true,'info'):log_once(ns,'FRONTLOAD_HOME '+message,true,'info')
+            };
+            try { frontloadOwn=await frontloadHomeBootstrap(ns,frontload); }
+            catch(error) { frontloadFail(ns,frontload,'native bootstrap query/transaction error: '+String(error).split('\n')[0]); }
+        }
         // Use available helper RAM before starting other resident scripts.
-        try { await maybeDoCasino(ns, player, stocksValue); }
+        try {
+            const result=await maybeDoCasino(ns, player, stocksValue, frontloadOwn?frontload:null);
+            if(result==='frontload-aborted')return shouldWeKeepRunning(ns);
+        }
         catch (error) {
             log_once(ns, 'WARNING: Casino startup deferred. ' + String(error).split('\n')[0]);
+        }
+        if(frontloadOwn) {
+            try {
+                if(frontloadAfterCasinoPass(ns,frontload,{ranCasino,seedActive,money:player.money,goal:player.city==='Aevum'?100000:300000}))return shouldWeKeepRunning(ns);
+            } catch(error) { frontloadFail(ns,frontload,'casino handoff state error: '+String(error).split('\n')[0]); }
         }
         manageReservedMoney(ns, player, stocksValue);
         await checkOnDaedalusStatus(ns, player, stocksValue);
@@ -1528,7 +1558,7 @@ export async function main(ns) {
         return true;
     }
 
-    async function maybeDoCasino(ns, player, stocksValue) {
+    async function maybeDoCasino(ns, player, stocksValue, frontload=null) {
         if (ranCasino || options['disable-casino']) return;
         invalidateCorporateLiquidity('casino priority');
         const goal = player.city === 'Aevum' ? 100000 : 300000;
@@ -1560,13 +1590,22 @@ export async function main(ns) {
             log_once(ns,'WARNING: Casino missing or insufficient home RAM. Keeping income scripts running.');
             return;
         }
+        let frontloadArgs=null;
+        if(frontload) {
+            try { frontloadArgs=await frontloadCasinoArgs(ns,frontload); }
+            catch(error) { frontloadFail(ns,frontload,'native casino prelaunch query error: '+String(error).split('\n')[0]); }
+            if(!frontloadArgs) {
+                frontloadFail(ns,frontload,'casino prelaunch no longer eligible');
+                return 'frontload-aborted'; // do not run ordinary casino cleanup this pass
+            }
+        }
         // Make sure resolveScript('work-for-factions') is dead first, lest it steal focus and break the casino script before it has a chance to kill all scripts.
         await killScript(ns, resolveScript('work-for-factions'),running);
         await killScript(ns, resolveScript('daemon'),running); // We also have to kill daemon which can make us study.
         // Kill any action, in case we are studying or working out, as it might steal focus or funds before we can bet it at the casino.
         if (4 in unlockedSFs && getFreeHomeRam() >= helperRam(ns,'singularity.stopAction'))
             await getNsDataThroughFile(ns, 'ns.singularity.stopAction()');
-        const pid = launchScriptHelper(ns, 'casino.js', ['--kill-all-scripts', '--on-completion-script', ns.getScriptName()]);
+        const pid = launchScriptHelper(ns, 'casino.js', frontloadArgs || ['--kill-all-scripts', '--on-completion-script', ns.getScriptName()]);
         if (pid) {
             await waitForProcessToComplete(ns, pid);
             await ns.sleep(10000); // Give time for this script to be killed if the game is being restarted by casino.js
