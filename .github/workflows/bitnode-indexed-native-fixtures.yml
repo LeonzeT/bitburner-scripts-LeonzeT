@@ -1,0 +1,88 @@
+name: Staged native indexed timer queue worker parity and timing
+on:
+  push:
+    branches: [bitnode-runner-indexed-queue-pilot]
+    paths: ['.github/workflows/bitnode-indexed-native-fixtures.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  small:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Verify no gameplay changes and actual pinned patch
+        run: |
+          git diff --exit-code 70c3cb4cd354f010551099b6f6b50f794e2626ce HEAD -- . ':!tools/bitnode-engine-harness/**' ':!.github/workflows/**'
+          bash -n tools/bitnode-engine-harness/run-index-native-fixtures.sh
+          node --check tools/bitnode-engine-harness/patch-timer-indexed-queue.cjs
+          python3 -m py_compile tools/bitnode-engine-harness/summarize-index-native.py
+      - uses: actions/download-artifact@v4
+        with:
+          name: index-semantics
+          run-id: 52491033389
+          github-token: ${{ github.token }}
+          path: semantics-proof
+      - name: Verify prior actual semantics artifacts
+        run: test -s semantics-proof/index-shadow.json && test -s semantics-proof/index-plain.json && test -s semantics-proof/index-baseline.json
+      - run: bash tools/bitnode-engine-harness/run-index-native-fixtures.sh small
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: index-native-small
+          path: index-native-results/
+          retention-days: 7
+  high6144:
+    needs: small
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: bash tools/bitnode-engine-harness/run-index-native-fixtures.sh high6144
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: index-native-6144
+          path: index-native-results/
+          retention-days: 7
+  high12288:
+    needs: high6144
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: bash tools/bitnode-engine-harness/run-index-native-fixtures.sh high12288
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: index-native-12288
+          path: index-native-results/
+          retention-days: 7
+  pressure:
+    needs: high12288
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: bash tools/bitnode-engine-harness/run-index-native-fixtures.sh pressure
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: index-native-12288-pressure
+          path: index-native-results/
+          retention-days: 7
