@@ -47,7 +47,7 @@ const snapshotBody=`
 const e=ns.getResetInfo(),home=ns.getServer("home"),installed=ns.singularity.getOwnedAugmentations(false),
     queued=ns.singularity.getOwnedAugmentations(true).length-installed.length;
 const ledger=ns.getMoneySources().sinceInstall;
-const productive=Object.entries(ledger).filter(([k,v])=>!["total","casino","crime"].includes(k)&&v>0);
+const productive=Object.entries(ledger).filter(([k,v])=>!["total","casino","crime","servers"].includes(k)&&\n    (["other","hospitalization"].includes(k)?v>0:v!==0));
 const positions=ns.stock.hasTixApiAccess()&&ns.stock.getSymbols().some(sym=>{const p=ns.stock.getPosition(sym);return p[0]>0||p[2]>0});
 const seen=new Set(["home"]),hosts=["home"],other=[];
 for(let i=0;i<hosts.length;i++){for(const h of ns.scan(hosts[i]))if(!seen.has(h)){seen.add(h);hosts.push(h)}}
@@ -60,7 +60,7 @@ for(const host of hosts)for(const p of ns.ps(host)){
 const work=ns.singularity.getCurrentWork();
 const snap={node:e.currentNode,nodeReset:e.lastNodeReset,epoch:e.lastAugReset,restricted:!!e.bitNodeOptions?.restrictHomePCUpgrade,
     installed,queued,ram:home.maxRam,cores:home.cpuCores,cash:ns.getServerMoneyAvailable("home"),
-    casino:ledger.casino,productive,positions,corp:ns.corporation.hasCorporation(),other,work:work?.type||null};
+    casino:ledger.casino,serversSpent:ledger.servers,productive,positions,corp:ns.corporation.hasCorporation(),other,work:work?.type||null};
 `;
 const snapshotCommand=`(()=>{${snapshotBody}return snap})()`;
 const cleanBody=`
@@ -72,7 +72,7 @@ const match=record&&record.version===1&&record.nodeReset===snap.nodeReset&&recor
 `;
 export function nativeRamCommand() {
     return `(()=>{${snapshotBody}${cleanBody}
-    if(!clean||!match||snap.ram!==32||snap.cores!==1||snap.casino<1e10||record.firstEpoch!==snap.epoch)
+    if(!clean||!match||snap.ram!==32||snap.cores!==1||snap.casino<1e10||snap.serversSpent!==0||record.firstEpoch!==snap.epoch)
         return {ok:false,reason:"native RAM guard",snap};
     const plan=(${ramQuotePlan.toString()})(snap.ram,ns.singularity.getUpgradeHomeRamCost(),2048);
     const coreQuote=ns.singularity.getUpgradeHomeCoresCost(),cashBefore=snap.cash,receipts=[];
@@ -93,7 +93,7 @@ export function nativeRamCommand() {
 }
 export function nativeCoreCommand() {
     return `(()=>{${snapshotBody}${cleanBody}
-    if(!clean||!match||snap.ram!==2048||snap.cores!==1||snap.casino<1e10||record.secondEpoch!==snap.epoch||
+    if(!clean||!match||snap.ram!==2048||snap.cores!==1||snap.casino<1e10||snap.serversSpent!==0||record.secondEpoch!==snap.epoch||
         !(record.firstEpoch<snap.epoch)||record.ram?.end!==2048)
         return {ok:false,reason:"native core guard",snap};
     const quote=ns.singularity.getUpgradeHomeCoresCost(),cashBefore=snap.cash;
@@ -107,13 +107,13 @@ export function nativeResetCommand() {
     return `${snapshotBody}${cleanBody}
     let config;try{config=JSON.parse(ns.read("autopilot.js.config.txt")||"[]")}catch{}
     const persisted=Array.isArray(config)?config.some(p=>Array.isArray(p)&&p[0]==="frontload-home-pilot"&&p[1]===true):config?.["frontload-home-pilot"]===true;
-    if(clean&&match&&record.firstEpoch===snap.epoch&&record.ram?.end===2048&&snap.ram===2048&&snap.cores===1&&snap.casino>=1e10&&persisted)
+    const receipt=record?.ram,steps=receipt?.receipts;\n    const exactReceipt=Array.isArray(steps)&&steps.length===6&&steps.every((p,i)=>p.before===32*2**i&&p.after===64*2**i&&\n        Number.isFinite(p.quote)&&p.quote>0&&Math.abs(p.cashBefore-p.cashAfter-p.quote)<=Math.max(.01,p.quote*1e-10))&&\n        Math.abs(snap.cash-receipt.cashAfter)<.01&&Math.abs(snap.serversSpent+steps.reduce((s,p)=>s+p.quote,0))<.01;\n    if(clean&&match&&record.firstEpoch===snap.epoch&&receipt?.end===2048&&exactReceipt&&snap.ram===2048&&snap.cores===1&&snap.casino>=1e10&&persisted)
         ns.singularity.softReset("/autopilot.js");
     `;
 }
 function clean(s,ram,casino=0) {
     return s && s.node===3&&!s.restricted&&s.installed.length===0&&s.queued===0&&
-        s.ram===ram&&s.cores===1&&s.casino===casino&&!s.positions&&!s.corp&&s.productive.length===0&&s.other.length===0&&
+        s.ram===ram&&s.cores===1&&s.casino===casino&&s.serversSpent===0&&!s.positions&&!s.corp&&s.productive.length===0&&s.other.length===0&&
         (!s.work||s.work==='CRIME');
 }
 const stageEpoch=r=>r.stage.startsWith('second')?r.secondEpoch:r.firstEpoch;
