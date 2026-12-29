@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Bounded native worker fixture only; no gameplay progression or private state.
 set -euo pipefail
-lane="${1:?small|high6144|high12288|pressure}"
-[[ "$lane" == small || "$lane" == high6144 || "$lane" == high12288 || "$lane" == pressure ]]
+lane="${1:?small|high6144|high12288|pressure|pressure256}"
+[[ "$lane" == small || "$lane" == high6144 || "$lane" == high12288 || "$lane" == pressure || "$lane" == pressure256 ]]
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 root="$(cd "$here/../.." && pwd)"
 logs="$root/index-native-results"
@@ -62,7 +62,8 @@ elif [[ "$lane" == high6144 || "$lane" == high12288 ]]; then
     pair "$n" 0 0 0 0 0
     pair "$n" 0 0 0 1 0
 else
-    # Full 12,288 pending actual workers; only first 1024 offered as a bounded
+    if [[ "$lane" == pressure256 ]]; then export HACK_QUEUE_PRESSURE_BURST=256; fi
+    # Full 12,288 pending actual workers; bounded producer subset offered as a
     # 20ms pressure burst while remaining producers retain normal stagger.
     pair 12288 0 1 1 0 512
     pair 12288 0 1 0 0 0
