@@ -1,0 +1,101 @@
+name: Native R3 fixed readiness opposite safety fixtures
+on:
+  push:
+    branches: [bb-corporation-native-matrix-pilot]
+    paths: [.github/workflows/corp-r3-fixed-readiness-opposite.yml]
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        mode: [missing,insufficient]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Pinned actual native fixture and R3 entry point
+        env:
+          CORP_R3_FIXTURE_MODE: ${{ matrix.mode }}
+        run: |
+          set -euo pipefail
+          root="$PWD"
+          engine="$RUNNER_TEMP/corp-native-engine"
+          scripts="$RUNNER_TEMP/corp-native-scripts"
+          mkdir -p "$root/evidence"
+          base=043feedb529a37c51cc26395abc2f3765c9c9314
+          candidate=15894f50b4f17ffb6548e3faa0aa19c96fe01388
+          ref="$candidate"
+          git worktree add --detach "$scripts" "$ref"
+          test "$(git -C "$scripts" rev-parse HEAD)" = "$ref"
+          test "$(git diff --name-only "$base" "$candidate")" = corp/corp-round3.js
+          node --check "$scripts/corp/corp-round3.js"
+          git clone --quiet --depth 1 --branch v3.0.2 https://github.com/bitburner-official/bitburner-src.git "$engine"
+          test "$(git -C "$engine" rev-parse HEAD)" = 5b36fe243bf74d3b667a9224f3a8579e61b24f28
+          test "$(git hash-object tools/corp-only-harness/NativeCorpR3OppositeFixture.test.ts)" = 56a73323bcb997d1b4af7320dbfdea06d7c20b65
+          cp tools/corp-only-harness/NativeCorpR3OppositeFixture.test.ts "$engine/test/jest/NativeCorpR3OppositeFixture.test.ts"
+          liq=cb9c6cce989931309e2b62301eedb82e6b57d040
+          git show "$liq:tools/corp-liquidity-review/RunnerSeedBootstrap.cjs" > "$engine/test/jest/RunnerSeedBootstrap.cjs"
+          git show "$liq:tools/corp-liquidity-review/jest.runner-rng.config.cjs" > "$engine/jest.runner-rng.config.cjs"
+          cd "$engine"
+          npm ci --cache "$RUNNER_TEMP/corp-native-npm-cache" --ignore-scripts --no-audit --no-fund > "$root/evidence/npm.log" 2>&1
+          node - <<'JS'
+          const fs=require('node:fs');
+          const file='node_modules/@sinonjs/fake-timers/src/fake-timers-src.js';
+          if(JSON.parse(fs.readFileSync('node_modules/@sinonjs/fake-timers/package.json','utf8')).version!=='10.3.0')throw Error('version');
+          const source=fs.readFileSync(file,'utf8'),anchor='const originalSetTimeout = _global.setImmediate || _global.setTimeout;';
+          if(source.split(anchor).length!==2)throw Error('anchor');
+          fs.writeFileSync(file,source.replace(anchor,'const originalSetTimeout = require("node:timers").setImmediate;'));
+          JS
+          export HACK_SCRIPTS="$scripts" CORP_RESULT_DIR="$root/evidence" CORP_JOURNAL=1 CORP_GOAL=ipo CORP_HORIZON=7200 CORP_R3_FIXTURE=1 HACK_SEED=0 CORP_CASE=3-fresh
+          if [ "$CORP_R3_FIXTURE_MODE" = insufficient ];then export CORP_HORIZON=900;fi
+          timeout --kill-after=10s 25m ./node_modules/.bin/jest --config "$engine/jest.runner-rng.config.cjs" --runInBand test/jest/NativeCorpR3OppositeFixture.test.ts 2>&1 | tee "$root/evidence/native.log"
+          test "$(grep -c 'R3_FIXTURE_START {' "$root/evidence/native.log")" = 1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: r3-fixed-opposite-${{ matrix.mode }}
+          path: evidence/
+  compare:
+    needs: native
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: r3-fixed-opposite-*
+          path: evidence
+      - run: |
+          set -euo pipefail
+          python - <<'PY'
+          import json,pathlib
+          out=[]
+          for mode in ('missing','insufficient'):
+            d=json.load(open('evidence/r3-fixed-opposite-'+mode+'/3-fresh.json'));r=d['result'];f=r['fixtureStart'];assert f['mode']==mode
+            credits=[x for x in r['cashEvents'] if x['source']=='private equity' and x['round']==3 and x['at']>=f['at']]
+            assert not r['errors'] and not r['consoleErrors']
+            for e in credits:
+              assert e['requested']>=e['r3ActualThreshold'] and e['after']>=150e9
+              u=e['upgrades'];assert u['Smart Factories']>=14 and u['Smart Storage']>=16 and u['ABC SalesBots']>=8 and u['Wilson Analytics']>=3
+            if mode=='missing':
+              assert f['state']['upgrades']['Smart Factories']==13 and credits, 'missing-static prerequisite proof absent'
+            else:
+              assert not f['qualifying'] and f['state']['offer']['funds']<f['threshold'], 'initial fixture not economically insufficient'
+            z={'mode':mode,'fixtureAt':f['at'],'startOffer':f['state']['offer'],'startThreshold':f['threshold'],'qualifyingStart':f['qualifying'],'startUpgrades':f['state']['upgrades'],'credits':credits,'terminal':r['terminal'],'lastRound':r['last']['round'],'lastSeconds':r['last']['seconds'],'lastPublic':r['last']['public'],'dividendTotal':r['dividendTotal']}
+            out.append(z)
+          print('R3_FIXED_OPPOSITE_MATRIX '+json.dumps(out))
+          pathlib.Path('r3-fixed-opposite-summary.json').write_text(json.dumps(out,indent=2))
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: r3-fixed-opposite-summary
+          path: r3-fixed-opposite-summary.json
