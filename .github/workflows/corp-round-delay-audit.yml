@@ -1,0 +1,48 @@
+name: Read-only actual corporate stage evidence availability audit
+on:
+  push:
+    branches: [bitnode-corp-round-delay-diagnosis]
+    paths: ['.github/workflows/corp-round-delay-audit.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: frontload-control
+          run-id: 52574465392
+          github-token: ${{ github.token }}
+          path: control
+      - uses: actions/download-artifact@v4
+        with:
+          name: frontload-frontload
+          run-id: 52574465392
+          github-token: ${{ github.token }}
+          path: frontload
+      - run: |
+          python3 - <<'PY'
+          import json,pathlib,re,hashlib
+          for lane,expected in [('control',854),('frontload',800)]:
+            p=pathlib.Path(lane);r=json.loads((p/'workload.json').read_text()); assert not any(r[k] for k in ('errors','consoleErrors','nativeErrors')) and r['firstCreditStop']['verified']
+            raw=[json.loads(l) for l in (p/'samples.jsonl').read_text().splitlines() if l.strip()]
+            valid=[v for v in raw if v.get('sequence') and not v.get('postError') and not v.get('postTransition') and v['seconds']<=r['firstCreditStop']['seconds']]
+            assert len(valid)==expected
+            log=(p/'runner.log').read_text(errors='replace').splitlines()
+            tags=['Round 2 offer:','Round 2 debug:','Round 2 wait:','Round 3 offer:','Round 3 debug:','Round 3 wait:','Phase 5 -','Phase 6 final','Phase 7 -','post-round-2 ramp','Accepted round','Accepted Round','R3_ADAPTIVE_TA2','Went public','round-3 IPO prep']
+            evidence={}
+            for tag in tags:
+              lines=[line.strip() for line in log if tag.lower() in line.lower() and 'HACK_SAMPLE ' not in line and 'NATIVE_AUG_RESET' not in line]
+              evidence[tag]={'count':len(lines),'first':lines[:2],'last':lines[-2:]}
+            workerLogs=[w for w in (r['workers'] or {}).values() if 'corp' in w.get('name','').lower()]
+            print('CORP_LOG_AVAILABILITY '+json.dumps({'lane':lane,'evidence':evidence,'finalCorpWorkers':workerLogs,'workloadFields':list(r),'hasPrivateOffers':('investmentOffer' in str(r.keys()))}))
+            state=[v for v in valid if (v['sequence'].get('corporation') or {}).get('fundingRound')==2]
+            for label,v in [('first_r3',state[0] if state else None),('mid_r3',state[len(state)//2] if state else None),('last_r3',state[-1] if state else None)]:
+              if not v:continue
+              c=v['sequence']['corporation'];funds=c['funds'];rev=c['revenue'];profit=rev-c['expenses'];threshold=max(2e12,2*funds,86400*rev,150e9-funds)
+              print('CORP_R3_SOURCE_THRESHOLD '+json.dumps({'lane':lane,'label':label,'nativeSeconds':v['seconds'],'actualCorp':c,'defaultGrowthPolicyDerivedMinimum':threshold,'cashReserveLowerBound65PctOfFunds':.65*funds,'profit':profit,'actualOfferNotObserved':True,'runningCorpWorkers':[w for w in v['running'] if 'corp' in w['name']]}))
+            print('CORP_EVIDENCE_GATE '+lane+' audited existing native artifact only; no new gameplay')
+          PY
