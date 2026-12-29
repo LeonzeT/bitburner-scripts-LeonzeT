@@ -19,3 +19,7 @@ Second [52602133300/job162770492788](https://github.com/LeonzeT/bitburner-script
 [52602270714/job162770928029](https://github.com/LeonzeT/bitburner-scripts-LeonzeT/actions/runs/52602270714/job/162770928029): exact package source+installer step already successful; final prior42 and handoff native regression pending at this report generation. Do not mark accepted until final result.
 
 After verified: stop current autopilot and current corp Round2/setup/related stage workers **only** by PID, preserving current corporation and phase file. Run `run sync.js be18190ee59bbc0fb42f20f9834d7bcfdfc2d48d`; rerun autopilot existing config. No reset/recreate/delete, no new config flag. If rollback needed exact prior65e3. 
+
+## Final acceptance
+
+The exact immutable package passed every step [52602270714/job162770928029](https://github.com/LeonzeT/bitburner-scripts-LeonzeT/actions/runs/52602270714/job/162770928029). **43/43 native cases, 5/5 suites**. Actual sync entry from previous65e3 updated exactly both Round2 scripts (2 updated/124 unchanged/0 failed), repeat0/126/0, existing supported config byte-identical. All127 normalized managed hashes verified, installer unchanged. Final handoff proof reproduced native PID sequence and phase4 at14s, 134s total, three divisions, $3.328139843B corporate cash, no native/console errors. Evidence artifact18178842377 ZIP SHA2564103c186dbb0db9625643807d07bd467e52b4966d780b4d46a44ac7c5cdde55b. Release accepted for user installation by choice; no stable/main publish, no live save intervention or actual user's save verification.
