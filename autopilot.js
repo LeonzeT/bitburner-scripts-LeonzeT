@@ -1,4 +1,4 @@
-import { FRONTLOAD_HOME_RECORD, frontloadHomeBootstrap, frontloadCasinoArgs, frontloadAfterCasinoPass } from '/policies/frontload-home.js';
+import { FRONTLOAD_HOME_RECORD, frontloadHomeBootstrap, frontloadCasinoArgs, frontloadAfterCasinoPass, frontloadFail } from '/policies/frontload-home.js';
 import { corporateRequestPath, corporatePrice } from '/corp/liquidity.js';
 import { profile as corpProfile, funding as planFunding, trend as corpTrend, opportunity as corpOpportunity } from '/corp/economics.js';
 import {
@@ -314,14 +314,22 @@ export async function main(ns) {
                 freeRam:getFreeHomeRam,
                 report:message=>message.startsWith('{')?log(ns,'FRONTLOAD_HOME '+message,true,'info'):log_once(ns,'FRONTLOAD_HOME '+message,true,'info')
             };
-            frontloadOwn=await frontloadHomeBootstrap(ns,frontload);
+            try { frontloadOwn=await frontloadHomeBootstrap(ns,frontload); }
+            catch(error) { frontloadFail(ns,frontload,'native bootstrap query/transaction error: '+String(error).split('\n')[0]); }
         }
         // Use available helper RAM before starting other resident scripts.
-        try { await maybeDoCasino(ns, player, stocksValue, frontloadOwn?frontload:null); }
+        try {
+            const result=await maybeDoCasino(ns, player, stocksValue, frontloadOwn?frontload:null);
+            if(result==='frontload-aborted')return shouldWeKeepRunning(ns);
+        }
         catch (error) {
             log_once(ns, 'WARNING: Casino startup deferred. ' + String(error).split('\n')[0]);
         }
-        if(frontloadOwn && frontloadAfterCasinoPass(ns,frontload,{ranCasino,seedActive,money:player.money,goal:player.city==='Aevum'?100000:300000}))return shouldWeKeepRunning(ns);
+        if(frontloadOwn) {
+            try {
+                if(frontloadAfterCasinoPass(ns,frontload,{ranCasino,seedActive,money:player.money,goal:player.city==='Aevum'?100000:300000}))return shouldWeKeepRunning(ns);
+            } catch(error) { frontloadFail(ns,frontload,'casino handoff state error: '+String(error).split('\n')[0]); }
+        }
         manageReservedMoney(ns, player, stocksValue);
         await checkOnDaedalusStatus(ns, player, stocksValue);
         await checkIfBnIsComplete(ns, player);
@@ -1582,7 +1590,15 @@ export async function main(ns) {
             log_once(ns,'WARNING: Casino missing or insufficient home RAM. Keeping income scripts running.');
             return;
         }
-        const frontloadArgs=frontload?await frontloadCasinoArgs(ns,frontload):null;
+        let frontloadArgs=null;
+        if(frontload) {
+            try { frontloadArgs=await frontloadCasinoArgs(ns,frontload); }
+            catch(error) { frontloadFail(ns,frontload,'native casino prelaunch query error: '+String(error).split('\n')[0]); }
+            if(!frontloadArgs) {
+                frontloadFail(ns,frontload,'casino prelaunch no longer eligible');
+                return 'frontload-aborted'; // do not run ordinary casino cleanup this pass
+            }
+        }
         // Make sure resolveScript('work-for-factions') is dead first, lest it steal focus and break the casino script before it has a chance to kill all scripts.
         await killScript(ns, resolveScript('work-for-factions'),running);
         await killScript(ns, resolveScript('daemon'),running); // We also have to kill daemon which can make us study.
