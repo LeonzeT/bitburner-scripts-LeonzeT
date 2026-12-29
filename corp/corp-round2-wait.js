@@ -3201,7 +3201,7 @@ export async function main(ns) {
                 return false;
             return getHighestTobaccoProductVersion() >= C.ROUND2_BN3_LEAN_TOB_PRODUCT_FREEZE_VERSION;
         }
-        function ensureTobaccoProduct(reserve = 0, bestOffer = 0, stagnantChecks = 0) {
+        function ensureTobaccoProduct(reserve = 0, bestOffer = 0, stagnantChecks = 0, freeSlotsOnly = false) {
             if (!hasDiv(C.DIV_TOBACCO) || hasActiveTobaccoDevelopment())
                 return;
             if (shouldFreezeBn3LeanTobaccoProductCycle(bestOffer))
@@ -3219,13 +3219,14 @@ export async function main(ns) {
                 const invest = getTobaccoProductInvestment(bestOffer);
                 const funds = c.getCorporation().funds;
                 if (funds - invest < reserve) {
-                    kickCorpProductWorker(reserve, bestOffer, stagnantChecks);
+                    if (!freeSlotsOnly) kickCorpProductWorker(reserve, bestOffer, stagnantChecks);
                     return;
                 }
                 const capacity = getTobaccoProductCapacity();
                 const products = tobaccoProducts();
                 const name = nextTobaccoProductName();
                 if (products.length >= capacity) {
+                    if (freeSlotsOnly) return;
                     const cycleReady = isLeanTobaccoProductCycleReady(bestOffer, stagnantChecks);
                     if (!cycleReady)
                         return;
@@ -3245,7 +3246,7 @@ export async function main(ns) {
                     lastTobaccoProductError = msg;
                     log(ns, `WARN: Could not start Tobacco product: ${msg}`, true, 'warning');
                 }
-                kickCorpProductWorker(reserve, bestOffer, stagnantChecks);
+                if (!freeSlotsOnly) kickCorpProductWorker(reserve, bestOffer, stagnantChecks);
             }
         }
         function getBn3LeanTobaccoProductReserve(baseReserve) {
@@ -7286,6 +7287,14 @@ export async function main(ns) {
             const upgradeBuiltOut = isBn3Round2UpgradeBuiltOut();
             const warehouseBuiltOut = isBn3Round2WarehouseBuiltOut();
             const materialFilled = isBn3Round2MaterialFilled();
+            // The classic route otherwise leaves all available Tobacco slots idle after v1.
+            // Only fill existing free slots after material readiness, using the existing
+            // native product investment, reserve and one-active-development checks.
+            // Never retire a product or delegate to the expanded worker in this lane.
+            if (!expandedTobacco && materialFilled && hasDiv(C.DIV_TOBACCO) &&
+                getTobaccoProductStats().finishedProducts > 0 &&
+                tobaccoProducts().length < getTobaccoProductCapacity())
+                ensureTobaccoProduct(reserve, bestOffer, stagnantChecks, true);
             const postfillUnlocked = isBn3HighBudgetPostfillUnlocked();
             const postfillActive = materialFilled || postfillUnlocked;
             const postfillSales = useBn3PostfillSales();
