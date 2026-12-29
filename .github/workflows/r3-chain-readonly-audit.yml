@@ -16,59 +16,46 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           python - <<'PY'
-          import os,subprocess,hashlib,zipfile,io,json,re,collections
-          cases={18192443233:("7-3-control","aabcdd126e65966885d67816c07f42c6864d50b21b604541cae20cb98e6ce8af"),18190784136:("7-3-candidate","ad64b83e91e279c315677bc24171e6fdd4236fc148678188995d0c9ea6545214"),18191588082:("126-3-control","d5030f65393fc26d99977bf4864ca96680b1c78bf64cbe124f0f6e16a0c4b113"),18191804322:("126-3-candidate","5e2cd0dfc08340f842bab4622d90ecedebaf42cfffbda1a526a206639cae0732"),18191369358:("7-5-control","2943265eac46ba0eb5bdd21ceef97b17cda5b4a7bd344197862397179bce3673"),18192418048:("7-5-candidate","291de41bf8c59c11457bacbd9f6f4c764b778f83d7769e6b9b5d98047fb0f098")}
-          def fmt(x):return json.dumps(x,separators=(',',':'),ensure_ascii=False)
-          for aid,(tag,digest) in cases.items():
-              raw=subprocess.check_output(["curl","-fsSL","--retry","2","--max-time","60","-H","Authorization: Bearer "+os.environ["GH_TOKEN"],"-H","Accept: application/vnd.github+json",f"https://api.github.com/repos/LeonzeT/bitburner-scripts-LeonzeT/actions/artifacts/{aid}/zip"])
-              assert hashlib.sha256(raw).hexdigest()==digest
-              z=zipfile.ZipFile(io.BytesIO(raw))
-              print("R3_AUDIT_FILES",tag,z.namelist())
-              names=[n for n in z.namelist() if n.endswith("-fresh.json")]
-              assert len(names)==1,names
-              d=json.loads(z.read(names[0]));r=d["result"];rows=d["rows"];journal=d["logJournal"]
-              print("R3_AUDIT_KEYS",tag,list(d),list(r),len(rows),len(journal),fmt(journal[0])[:500])
-              p3=[x for x in rows if x.get("phase")=="7" or x.get("phase")==7]
-              print("R3_PHASE_RANGE",tag,len(p3),p3[0].get("seconds") if p3 else None,p3[-1].get("seconds") if p3 else None)
-              if p3:
-                  t=[p3[0],max(p3,key=lambda x:x.get("offer",{}).get("funds",0)),p3[-1]]
-                  print("R3_PHASE_ROWS",tag,fmt([{k:x.get(k) for k in ["seconds","phase","round","funds","revenue","expenses","offer","public","upgrades"]} for x in t]))
-              logs=[j for j in journal if "Round 3 debug" in j.get("line","")]
-              print("R3_DEBUG_COUNT",tag,len(logs))
-              if logs:
-                  print("R3_DEBUG_FIRST",tag,fmt(logs[:4]))
-                  print("R3_DEBUG_LAST",tag,fmt(logs[-5:]))
-                  def val(line,name):
-                      m=re.search(r'(?:^|\s)'+re.escape(name)+r'=([^\s]+)',line)
-                      return m.group(1) if m else None
-                  required={"sf":14,"ss":16,"salesBots":8,"wilson":3,"tobAdv":5,"tobHQ":90,"tobSup":60,"agriOff":60,"chemOff":30,"wh":8}
-                  def money(s):
-                      m=re.fullmatch(r'(-?)\$([0-9.,]+)([kmbtqQ]?)',s or "")
-                      if not m:return None
-                      return (-1 if m[1] else 1)*float(m[2].replace(',',''))*{"":1,"k":1e3,"m":1e6,"b":1e9,"t":1e12,"q":1e15,"Q":1e18}[m[3]]
-                  first=[];both=[];actualStatic=[];dynamicBlock=0
-                  for j in logs:
-                      line=j["line"]
-                      static=all(int(val(line,k).split('/')[0])>=v for k,v in required.items())
-                      profit=money(val(line,"profit")); quote=money(val(line,"offer")); threshold=money(val(line,"threshold"))
-                      if static and profit is not None and profit>0:
-                          actualStatic.append(j)
-                          if quote is not None and threshold is not None and quote>threshold*1.001:
-                              both.append(j)
-                              if val(line,"ready")=="0/2" and all(re.fullmatch(r'(?:SF|SS|SalesBots|Wilson)\d+',x) for x in val(line,"missing").split(',')):dynamicBlock+=1
-                  print("R3_STATIC_GATE_COUNT",tag,"logs",len(logs),"staticProfit",len(actualStatic),"strongQuote",len(both),"movingOnly",dynamicBlock)
-                  if both:
-                      print("R3_FIRST_STATIC_QUALIFIED",tag,fmt(both[0]))
-                      print("R3_LAST_STATIC_QUALIFIED",tag,fmt(both[-1]))
-                  for key in ["missing","ready","ta2","stretch","surplusPush","stagnant","phase"]:
-                      count=collections.Counter(val(j["line"],key) for j in logs)
-                      print("R3_DEBUG_FIELD",tag,key,fmt(count.most_common(12)))
-                  for frac in [0,.25,.5,.75,1]:
-                      j=logs[min(len(logs)-1,int(frac*(len(logs)-1)))]
-                      print("R3_DEBUG_QUARTILE",tag,fmt(j))
-              related=[j for j in journal if re.search(r'Round 3 (?:wait|scaling)|private round|Phase 7|Round-3|R3|round-3',j.get("line",""),re.I)]
-              print("R3_RELATED_COUNT",tag,len(related))
-              print("R3_RELATED_FIRST",tag,fmt(related[:8]))
-              print("R3_RELATED_LAST",tag,fmt(related[-12:]))
-          print("R3_READONLY_AUDIT_OK")
+          import json,subprocess,hashlib,zipfile,io,os,re,collections,statistics,math
+          for name,id,digest in [["r2-integrated-lifecycle-balanced-981-10-fresh",18195525496,"e0f7a1e8c82b57c0fe8b970605c6883149c9c9b46e9e2f6d9638f23faeaba6d5"],["r2-integrated-lifecycle-balanced-2718-5-fresh",18195445679,"e575859c65a453b7f35f29d6d0e1b4b620e02198e084c9807ec6f7318b934bbe"],["r2-integrated-lifecycle-reinvest-2718-5-fresh",18195310418,"8a42efa5567bf5fd312b8546187ee05b3b2adfa874fa6a688f23e65d543a7c7f"],["r2-integrated-lifecycle-none-981-9-fresh",18195236902,"338311f0666ca8fdd9762b29e15e9a6220d17b978325eda81d855446a7b1131c"],["r2-integrated-lifecycle-flow-drive-981-9-fresh",18195107391,"a627712e37816c188afd59bf2c1ea35617c9d5ed0149e721c780538e99aeb02a"],["r2-integrated-lifecycle-balanced-981-9-fresh",18194748100,"ebadead463d473a11df0a0a501b9a0e4a96a4ebf7a8b78cff03a3f1c8de94238"],["r2-integrated-lifecycle-none-981-10-fresh",18194429445,"20d5e085ff56b63cb7ea6988ee9d9953fe6444398f95b7500b83ffb3e1de407b"],["r2-integrated-lifecycle-none-2718-5-fresh",18194362130,"e94004c01e7379dcbd5d850bc1d9a97642c6438e3bfec33cd47f8e8ab4a88ec8"],["r2-integrated-lifecycle-none-2718-3-fresh",18194082850,"2b90d28a98297f416c59d42f4ebe1102abcf9db296742d44783e064cef00e6e1"],["r2-integrated-lifecycle-balanced-2718-3-fresh",18193609170,"8dd2475a018c544b49cdbcc408a531f78ecb8955b1454b6616925cc5d600a2e0"],["r2-integrated-lifecycle-cash-tight-2718-3-fresh",18193359762,"6295baa2f453241322bd3844c347be8a162e527852a844acfa96f396503cf221"],["r2-integrated-lifecycle-demand-first-981-10-fresh",18193253894,"e73966dba666d21e0952f38b0b7b5acf7c0dad9b0753ad9048aa0702fa768a0e"]]:
+              zipbytes=subprocess.check_output(['curl','-fsSL','--retry','2','-H','Authorization: Bearer '+os.environ['GH_TOKEN'],f'https://api.github.com/repos/LeonzeT/bitburner-scripts-LeonzeT/actions/artifacts/{id}/zip'])
+              assert hashlib.sha256(zipbytes).hexdigest()==digest
+              with zipfile.ZipFile(io.BytesIO(zipbytes)) as z:
+                  d=next(json.loads(z.read(n)) for n in z.namelist() if n.endswith('.json') and n!='expected-profile.json' and 'rows' in json.loads(z.read(n)))
+              r=d['result']; rows=d['rows']; l=d['last']; logs=d['logJournal']; cash=r['cashEvents']
+              credits=[e for e in cash if e['source']=='private equity']
+              if len(credits)<3:continue
+              a=credits[2]['at']; pub0=r['firstPublic']; pub=pub0['seconds'] if isinstance(pub0,dict) and 'seconds' in pub0 else pub0
+              if isinstance(pub,dict):print('PUB_SHAPE',pub);continue
+              pre=[q for q in rows if a<=q['seconds']<pub]; post=[q for q in rows if q['seconds']>=pub]
+              def compact_row(q):
+                  tob=next(x for x in q['divisions'] if x['name']=='Tobacco')
+                  return {'s':q['seconds'],'cash':q['funds'],'rev':q.get('revenue'),'exp':q.get('expenses'),'rp':tob['rp'],'research':tob['research'],'SF':q['upgrades'].get('Smart Factories'),'SS':q['upgrades'].get('Smart Storage'),'PI':q['upgrades'].get('Project Insight'),'tobFields':list(tob.keys())}
+              def sums(lo,hi):
+                  p=collections.defaultdict(lambda:[0,0,0])
+                  for e in cash:
+                      if lo<=e['at']<hi:
+                          v=e['delta']; n=p[e['source']];n[0]+=max(v,0);n[1]+=max(-v,0);n[2]+=1
+                  return dict(p)
+              wait=collections.Counter(); waitfirst={}; waitlast={}
+              research=[]; action=collections.Counter(); completed_unsold=[]
+              for e in logs:
+                  if a<=e['at']<pub:
+                      line=e['line']
+                      if 'IPO prep wait:' in line:
+                          m=re.search(r'missing=(.*?) reserve=',line); key=m.group(1) if m else line
+                          wait[key]+=1;waitfirst.setdefault(key,e['at']);waitlast[key]=e['at']
+                      if 'Researched ' in line: research.append([e['at'],line])
+                      if 'IPO prep:' in line:
+                          m=re.search(r'IPO prep: (.*?) (?:->|hired|\()',line); action[m.group(1) if m else line]+=1
+              for q in post:
+                  for div in q['divisions']:
+                      if div['name']!='Tobacco':continue
+                      for p in div['products']:
+                          city=list(p['cityData'].values())
+                          if p['progress']>=100 and sum(x['stored'] for x in city)>0 and all(not x['desiredSellPrice'] for x in city):
+                              completed_unsold.append([q['seconds'],p['name'],sum(x['stored'] for x in city),sum(x['actualSellAmount'] for x in city)])
+              ta2=next((q['seconds'] for q in pre if 'Market-TA.II' in next(x for x in q['divisions'] if x['name']=='Tobacco')['research']),None)
+              print('IPO_AUDIT '+json.dumps({'name':name,'sha':digest,'r3CreditAt':a,'publicAt':pub,'phase9s':pub-a,'preRows':len(pre),'phase9Wait':[{ 'missing':k,'count':v,'first':waitfirst[k],'last':waitlast[k]} for k,v in wait.most_common(12)],'ta2FirstObserved':ta2,'tobResearchEvents':[x for x in research if '(Tobacco)' in x[1]],'allResearchCount':len(research),'actionCounts':action.most_common(12),'phase9cashEvents':sums(a,pub),'postcashEvents':sums(pub,l['seconds']+1),'preStart':compact_row(pre[0]) if pre else None,'preEnd':compact_row(pre[-1]) if pre else None,'postEnd':compact_row(l),'minCashPre':min([q['funds'] for q in pre],default=None),'minCashPost':min([q['funds'] for q in post],default=None),'unsoldCompletedSampleCount':len(completed_unsold),'unsoldCompletedFirst':completed_unsold[0] if completed_unsold else None,'unsoldCompletedLast':completed_unsold[-1] if completed_unsold else None,'dividendTotal':r['dividendTotal']}))
+          
           PY
