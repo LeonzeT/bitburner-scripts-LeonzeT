@@ -216,6 +216,7 @@ test("Native BitNode sequence pilot: exact earned SF inventory and continuous ga
     let firstCreditStop:any=null;
     if(firstCreditStopEnabled&&(!frontloadObserve||process.env.HACK_SEQUENCE_NAME!=="legacy"))throw Error("first-credit stop limited to explicit BN3 benchmark");
     const frontloadRecords:any[]=[];
+    let frontloadPrefixRng:number|null=null;
     const modeled=process.env.HACK_UI_CASH_MODEL==="1";
     const modelWorkerFixture=process.env.HACK_UI_MODEL_WORKER_FIXTURE==="1";
     const modelResetFixture=process.env.HACK_UI_MODEL_RESET_FIXTURE==="1";
@@ -686,6 +687,9 @@ test("Native BitNode sequence pilot: exact earned SF inventory and continuous ga
             finishTimerTrace?.();
             startupDiagnostic("advance:complete",{elapsed,workers:workerScripts.size});
             observe();const sample=JSON.stringify(trace.at(-1));
+            if(firstCreditStopEnabled&&trace.at(-1)?.seconds===8100&&!trace.at(-1)?.postError&&!trace.at(-1)?.postTransition){
+                frontloadPrefixRng=currentSeed();console.log("FRONTLOAD_PREFIX_RNG "+JSON.stringify({seconds:8100,seed:frontloadPrefixRng}));
+            }
             const t2=hostNow();
             startupDiagnostic("observe:complete",{seconds:trace.at(-1).seconds,workers:workerScripts.size});
             if(process.env.HACK_TRACE_JSONL)appendFileSync(process.env.HACK_TRACE_JSONL,sample+"\n");
@@ -775,7 +779,7 @@ test("Native BitNode sequence pilot: exact earned SF inventory and continuous ga
         if(cleanupClock.valid)observe();
         else console.log("NATIVE_CLEANUP_CLOCK_REJECTED "+JSON.stringify(cleanupClock));
         startupDiagnostic("cleanup:observed",{seconds:trace.at(-1).seconds,cleanupClock});
-        const result={...(frontloadObserve?{frontloadRecords,firstCreditStop,frontloadFinal:{homeRam:home.maxRam,homeCores:home.cpuCores,record:frontloadRecords.at(-1)?.record??null}}:{}),...(sharedRamProof?{sharedRamEvents,sharedRamBudget:getShared()}:{}),...(modeled?{uiCashModel:{events:modelEvents,delays:uiModel?.delay,workerFixture:modelWorkerFixture,resetFixture:modelResetFixture,staleFixture:modelStaleFixture}}:{}),mode,node,sequenceName,sequenceExpected,sequenceTransitions,sequenceFailure,terminalPersistent,terminalNativeError,cleanupClock,workerMapRealm:process.env.HACK_WORKER_MAP_REALM==="1",
+        const result={...(frontloadObserve?{frontloadRecords,firstCreditStop,frontloadPrefixRng,frontloadFinal:{homeRam:home.maxRam,homeCores:home.cpuCores,record:frontloadRecords.at(-1)?.record??null}}:{}),...(sharedRamProof?{sharedRamEvents,sharedRamBudget:getShared()}:{}),...(modeled?{uiCashModel:{events:modelEvents,delays:uiModel?.delay,workerFixture:modelWorkerFixture,resetFixture:modelResetFixture,staleFixture:modelStaleFixture}}:{}),mode,node,sequenceName,sequenceExpected,sequenceTransitions,sequenceFailure,terminalPersistent,terminalNativeError,cleanupClock,workerMapRealm:process.env.HACK_WORKER_MAP_REALM==="1",
             commonGoal:sequenceApi.TIER1_COMMON,verifiedCommonGoal:!!nodeTransition?.verified&&!sequenceFailure,
             finalSourceFiles:Object.fromEntries(Player.sourceFiles),gameTimeAtCommonGoal:nodeTransition?.seconds??null,
             moduleAdapter:esmDir?"file-esm":"data-url",workerClock:"virtual Date/new Date/performance.now/seeded Math.random",initialSeed:(12345678+Number(process.env.HACK_SEED||0))>>>0,seed:currentSeed(),preimportRng:!!boot,sourceSha:sha,nativeHome,startingHome,startingCash,startingHack,startingProfile,fixture,milestones,firstPurchaseAt,firstPurchaseNames,firstResetAt,firstResetSnapshot,resetHistory,targetResets,ramCatalog,launch,duration,cycleCount,trace,workers:workerLog,errors,consoleErrors,nativeErrors:ErrorState.Errors.map(x=>({script:x.scriptName,message:x.message.slice(0,500)})),nodeTransition,ending:{cash:Player.money,hack:Player.skills.hacking,corporation:!!Player.corporation}};
