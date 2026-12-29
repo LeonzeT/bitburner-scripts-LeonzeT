@@ -1,0 +1,122 @@
+name: Native early augmentation budget policy matched fresh BN2 victories
+on:
+  push:
+    branches: [bitnode-runner-timer-queue-pilot]
+    paths: ['.github/workflows/bitnode-native-budget-policy.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+env:
+  HACK_SEED_PREIMPORT: '1'
+  HACK_HOST_YIELD_IMMEDIATE: '1'
+  HACK_WORKER_MAP_REALM: '1'
+  HACK_STOP_ON_NATIVE_ERROR: '1'
+  HACK_COMPLETION_TIMING: '1'
+  HACK_COMPLETION_HORIZON_SECONDS: '172800'
+  HACK_TIMER_SINGLE_SCAN: '1'
+jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - run: |
+          git diff --exit-code e7143d75c5e48fec6e87138aff3eecebd1bc8f02 HEAD -- . ':!.github/workflows/**' ':!tools/bitnode-engine-harness/summarize-native-budget-policy.py' ':!tools/bitnode-engine-harness/CI-NATIVE-LATE-QUEUE-RESULTS-20261229.md' ':!tools/bitnode-engine-harness/CI-NATIVE-BUDGET-POLICY-20261229.md'
+          bash -n tools/bitnode-engine-harness/run-ci.sh tools/bitnode-engine-harness/run-bitnode.sh
+          python3 -m py_compile tools/bitnode-engine-harness/summarize-native-budget-policy.py
+      - uses: actions/download-artifact@v4
+        with:
+          name: queue-completion-candidate
+          run-id: 52426830242
+          github-token: ${{ github.token }}
+          path: candidate
+      - name: Verify reusable seed0 budget-on evidence
+        run: |
+          python3 tools/bitnode-engine-harness/summarize-queue-completion.py arm candidate
+          python3 - <<'PY'
+          import json,hashlib,pathlib
+          p=pathlib.Path('candidate')
+          def sha(x):return hashlib.sha256(json.dumps(x,sort_keys=True,separators=(',',':'),ensure_ascii=False).encode()).hexdigest()
+          r=json.loads((p/'workload.json').read_text())
+          samples=[json.loads(l) for l in (p/'samples.jsonl').read_text().splitlines() if l.strip()]
+          assert sha(samples)=='f490a1d2249b287457fbe31a29b0ffcbdaeb8c568c187e02d8f49c3465984170'
+          assert sha(r['resetHistory'])=='29ac54fb8b1af732687d98bcb17bbc325df8193925754fb69904c089e2ef207a'
+          m=dict(l.split('=',1) for l in (p/'manifest.txt').read_text().splitlines() if '=' in l)
+          assert m['revision']=='e7143d75c5e48fec6e87138aff3eecebd1bc8f02' and m['seed']=='0' and m['policy']=='on'
+          assert m['duration_seconds']=='172800' and m['jest_wall_timeout_ms']=='9000000' and m['shell_wall_limit']=='155m'
+          assert json.loads(m['strategy_config'])['early-aug-budget-pilot'] is True
+          print('STRATEGY_REUSE_VERIFIED prior run 52426830242 artifact 18105772393')
+          PY
+  arms:
+    needs: preflight
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        include:
+          - seed: 0
+            policy: 'off'
+          - seed: 126
+            policy: 'off'
+          - seed: 126
+            policy: 'on'
+    name: native-seed-${{ matrix.seed }}-${{ matrix.policy }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 170
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Fresh actual native BN2 completion attempt
+        env:
+          SEED: ${{ matrix.seed }}
+          POLICY: ${{ matrix.policy }}
+        run: |
+          set +e
+          bash tools/bitnode-engine-harness/run-ci.sh completion-comparison "$SEED" "$POLICY"
+          rc=$?
+          set -e
+          mkdir -p ci-benchmark-results
+          python3 - <<'PY'
+          import os,json,pathlib
+          p=pathlib.Path('ci-benchmark-results/strategy-receipt.json')
+          p.write_text(json.dumps({'singleScan':int(os.environ['HACK_TIMER_SINGLE_SCAN']),'seed':int(os.environ['SEED']),'policy':os.environ['POLICY'],'revision':os.environ['GITHUB_SHA'],'frozenCompletionCommit':'e7143d75c5e48fec6e87138aff3eecebd1bc8f02'})+'\n')
+          PY
+          exit "$rc"
+      - name: Verify actual native victory or classify censor/failure
+        if: always()
+        run: python3 tools/bitnode-engine-harness/summarize-queue-completion.py arm ci-benchmark-results
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-seed-${{ matrix.seed }}-${{ matrix.policy }}
+          path: ci-benchmark-results/
+          retention-days: 7
+  summary:
+    needs: [preflight,arms]
+    if: always() && needs.preflight.result == 'success' && !cancelled()
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: native-seed-*
+          path: arms
+      - uses: actions/download-artifact@v4
+        with:
+          name: queue-completion-candidate
+          run-id: 52426830242
+          github-token: ${{ github.token }}
+          path: arms/native-seed-0-on
+      - run: python3 tools/bitnode-engine-harness/summarize-native-budget-policy.py arms strategy-results
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-budget-policy-summary
+          path: strategy-results/
+          retention-days: 7
