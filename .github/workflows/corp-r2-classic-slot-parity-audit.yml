@@ -56,4 +56,18 @@ jobs:
                 for x in logs[-15:]:print('NEAR_DIFF_LOG',arm,json.dumps(x))
                 ec=[x for x in d['result']['cashEvents'] if at-230<=x['at']<=at+10]
                 print('NEAR_DIFF_EQUITY',arm,json.dumps(ec))
+            cutoff=first['at']
+            cp=[x for x in c['rows'] if x['seconds']<cutoff];tp=[x for x in t['rows'] if x['seconds']<cutoff]
+            assert len(cp)==len(tp)
+            nonAlias=[];aliases=0
+            for x,y in zip(cp,tp):
+              for q in diffs(x,y):
+                if '/exports/' in q[0] or q[0].endswith('/exports'):aliases+=1
+                else:nonAlias.append((x['seconds'],q))
+            def prior(d,k):return [x for x in d['result'][k] if x.get('at',x.get('current',{}).get('seconds',0))<cutoff]
+            exact={k:prior(c,k)==prior(t,k) for k in ['cashEvents','events','workers']}
+            lj=[x for x in c['logJournal'] if x['at']<cutoff]
+            tj=[x for x in t['logJournal'] if x['at']<cutoff]
+            print('PARITY_ALIAS_ONLY',seed,case,'rows',len(cp),'aliasDiffs',aliases,'otherDiffs',len(nonAlias),'eventExact',exact,'logsExact',lj==tj,'logCounts',len(lj),len(tj))
+            for q in nonAlias[:20]:print('NON_ALIAS_DIFF',json.dumps(q))
           PY
