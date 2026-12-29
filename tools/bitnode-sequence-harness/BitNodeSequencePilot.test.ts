@@ -211,6 +211,11 @@ test("Native BitNode sequence pilot: exact earned SF inventory and continuous ga
     if(boot) boot.reset(seed);
     else Math.random=()=>{seed=(Math.imul(seed,1664525)+1013904223)>>>0;return seed/4294967296;};
     const currentSeed=()=>boot?.snapshot().state??seed;
+    const frontloadObserve=process.env.HACK_FRONTLOAD_OBSERVE==="1";
+    const firstCreditStopEnabled=process.env.HACK_FRONTLOAD_STOP_FIRST_CREDIT==="1";
+    let firstCreditStop:any=null;
+    if(firstCreditStopEnabled&&(!frontloadObserve||process.env.HACK_SEQUENCE_NAME!=="legacy"))throw Error("first-credit stop limited to explicit BN3 benchmark");
+    const frontloadRecords:any[]=[];
     const modeled=process.env.HACK_UI_CASH_MODEL==="1";
     const modelWorkerFixture=process.env.HACK_UI_MODEL_WORKER_FIXTURE==="1";
     const modelResetFixture=process.env.HACK_UI_MODEL_RESET_FIXTURE==="1";
@@ -362,7 +367,7 @@ test("Native BitNode sequence pilot: exact earned SF inventory and continuous ga
         return true;
     };
     const captureNodeTransition=()=>{
-        if(nodeTransition||sequenceFailure||terminalNativeError)return false;
+        if(firstCreditStop||nodeTransition||sequenceFailure||terminalNativeError)return false;
         const prior=sequenceObserver.current();
         // Fast path: avoid allocating an inventory per 200-ms native tick.
         // Every sampled checkpoint also independently checks exact inventory.
@@ -388,6 +393,11 @@ test("Native BitNode sequence pilot: exact earned SF inventory and continuous ga
             lastSeenReset=Player.lastAugReset;pendingPurchaseAt=null;pendingPurchaseNames=[];
             priorInstalled=new Map(Player.augmentations.map(a=>[a.name,a.level]));
             lastTick=tickSnapshot();
+            if(firstCreditStopEnabled&&event.index===1){
+                firstCreditStop={...event,verified:true};
+                terminalPersistent={...event.persistent,sourceFiles:Object.fromEntries(Player.sourceFiles)};
+                stopAt=(Date.now()-started)/1000;
+            }
             if(event.goalReached){
                 terminalPersistent={...event.persistent,sourceFiles:Object.fromEntries(Player.sourceFiles)};
                 nodeTransition={...event,verified:true};
@@ -411,12 +421,12 @@ test("Native BitNode sequence pilot: exact earned SF inventory and continuous ga
     let lastTick=observeResets?tickSnapshot():null;
     const cycle=setInterval(()=>{
         captureNodeTransition();captureNativeError();
-        if(nodeTransition||sequenceFailure||terminalNativeError){cycleCount++;return;}
+        if(firstCreditStop||nodeTransition||sequenceFailure||terminalNativeError){cycleCount++;return;}
         const gangMembersBefore=Player.gang?.members.length??0;
         if(cycleCount===0)startupDiagnostic("engine:firstTick:begin");
         Engine.updateGame(1);Player.lastUpdate=Date.now();
         const changedDuringTick=captureNodeTransition();captureNativeError();
-        if(nodeTransition||sequenceFailure||terminalNativeError){cycleCount++;return;}
+        if(firstCreditStop||nodeTransition||sequenceFailure||terminalNativeError){cycleCount++;return;}
         if(cycleCount===0)startupDiagnostic("engine:firstTick:updateComplete");
         if(firstPurchaseAt===null&&Player.queuedAugmentations.length>0){
             firstPurchaseAt=(Date.now()-started)/1000;firstPurchaseNames=Player.queuedAugmentations.map(a=>a.name);
@@ -452,12 +462,20 @@ test("Native BitNode sequence pilot: exact earned SF inventory and continuous ga
     },200);
     const observe=()=>{
         captureNodeTransition();captureNativeError();
-        if(!nodeTransition&&!sequenceFailure&&!terminalNativeError&&!sequenceApi.sameInventory(Object.fromEntries(Player.sourceFiles),sequenceObserver.current().owned)){
+        if(!firstCreditStop&&!nodeTransition&&!sequenceFailure&&!terminalNativeError&&!sequenceApi.sameInventory(Object.fromEntries(Player.sourceFiles),sequenceObserver.current().owned)){
             sequenceFailure={reason:"Source-File inventory changed without native node reset",actual:Object.fromEntries(Player.sourceFiles)};
             stopAt=(Date.now()-started)/1000;
             console.log("NATIVE_SEQUENCE_FAILURE "+JSON.stringify(sequenceFailure));
         }
-        if(nodeTransition||sequenceFailure||terminalNativeError){trace.push({seconds:(Date.now()-started)/1000,cycles:cycleCount,nodeTransition,sequenceFailure,terminalNativeError,postTransition:!!nodeTransition,postError:!!terminalNativeError});return;}
+        if(firstCreditStop||nodeTransition||sequenceFailure||terminalNativeError){trace.push({seconds:(Date.now()-started)/1000,cycles:cycleCount,nodeTransition,sequenceFailure,terminalNativeError,postTransition:!!nodeTransition||!!firstCreditStop,postError:!!terminalNativeError});return;}
+        let frontloadRecord:any=null;
+        if(frontloadObserve){
+            try{frontloadRecord=JSON.parse(home.textFiles.get("frontload-home-pilot.txt" as TextFilePath)?.text??"null");}catch{}
+            if(frontloadRecord&&JSON.stringify(frontloadRecord)!==JSON.stringify(frontloadRecords.at(-1)?.record)){
+                const observed={seconds:(Date.now()-started)/1000,record:frontloadRecord,homeRam:home.maxRam,homeCores:home.cpuCores,installed:Player.augmentations.map(x=>({name:x.name,level:x.level})),queued:Player.queuedAugmentations.map(x=>({name:x.name,level:x.level}))};
+                frontloadRecords.push(observed);console.log("FRONTLOAD_HOME_OBSERVED "+JSON.stringify(observed));
+            }
+        }
         // Bound diagnostic memory over multi-day game horizons. Keep only the
         // latest 40 worker logs; the gameplay and transition journal remains.
         for(const key of Object.keys(workerLog))delete workerLog[Number(key)];
@@ -516,7 +534,7 @@ test("Native BitNode sequence pilot: exact earned SF inventory and continuous ga
         const grossShort=stocks.reduce((v,s)=>v+s.playerShortShares*(2*s.playerAvgShortPx-s.price),0);
         // Native bid/ask and commissions: liquidation proceeds, not realized income.
         const liquidatable=stocks.reduce((v,s)=>v+(getSellTransactionGain(s,s.playerShares,PositionType.Long)??0)+(getSellTransactionGain(s,s.playerShortShares,PositionType.Short)??0),0);
-        trace.push({seconds:(Date.now()-started)/1000,cycles:cycleCount,cash:Player.money,hack:Player.skills.hacking,hackingIncome:Player.moneySourceA.hacking,
+        trace.push({...(frontloadObserve?{homeCores:home.cpuCores,frontloadRecord}:{}),seconds:(Date.now()-started)/1000,cycles:cycleCount,cash:Player.money,hack:Player.skills.hacking,hackingIncome:Player.moneySourceA.hacking,
             skills:{...Player.skills},karma:Player.karma,factions:Player.factions.map(f=>({name:f,rep:Factions[f]?.playerReputation??0})),
             factionInvitations:[...Player.factionInvitations],installed:Player.augmentations.map(a=>({name:a.name,level:a.level})),queued:Player.queuedAugmentations.map(a=>({name:a.name,level:a.level})),lastAugReset:Player.lastAugReset,
             sequence:{sequenceName,step:sequenceTransitions.length+1,completed:sequenceTransitions.length,sourceFiles:currentInventory,
@@ -744,7 +762,7 @@ test("Native BitNode sequence pilot: exact earned SF inventory and continuous ga
         if(cleanupClock.valid)observe();
         else console.log("NATIVE_CLEANUP_CLOCK_REJECTED "+JSON.stringify(cleanupClock));
         startupDiagnostic("cleanup:observed",{seconds:trace.at(-1).seconds,cleanupClock});
-        const result={...(modeled?{uiCashModel:{events:modelEvents,delays:uiModel?.delay,workerFixture:modelWorkerFixture,resetFixture:modelResetFixture,staleFixture:modelStaleFixture}}:{}),mode,node,sequenceName,sequenceExpected,sequenceTransitions,sequenceFailure,terminalPersistent,terminalNativeError,cleanupClock,workerMapRealm:process.env.HACK_WORKER_MAP_REALM==="1",
+        const result={...(frontloadObserve?{frontloadRecords,firstCreditStop,frontloadFinal:{homeRam:home.maxRam,homeCores:home.cpuCores,record:frontloadRecords.at(-1)?.record??null}}:{}),...(modeled?{uiCashModel:{events:modelEvents,delays:uiModel?.delay,workerFixture:modelWorkerFixture,resetFixture:modelResetFixture,staleFixture:modelStaleFixture}}:{}),mode,node,sequenceName,sequenceExpected,sequenceTransitions,sequenceFailure,terminalPersistent,terminalNativeError,cleanupClock,workerMapRealm:process.env.HACK_WORKER_MAP_REALM==="1",
             commonGoal:sequenceApi.TIER1_COMMON,verifiedCommonGoal:!!nodeTransition?.verified&&!sequenceFailure,
             finalSourceFiles:Object.fromEntries(Player.sourceFiles),gameTimeAtCommonGoal:nodeTransition?.seconds??null,
             moduleAdapter:esmDir?"file-esm":"data-url",workerClock:"virtual Date/new Date/performance.now/seeded Math.random",initialSeed:(12345678+Number(process.env.HACK_SEED||0))>>>0,seed:currentSeed(),preimportRng:!!boot,sourceSha:sha,nativeHome,startingHome,startingCash,startingHack,startingProfile,fixture,milestones,firstPurchaseAt,firstPurchaseNames,firstResetAt,firstResetSnapshot,resetHistory,targetResets,ramCatalog,launch,duration,cycleCount,trace,workers:workerLog,errors,consoleErrors,nativeErrors:ErrorState.Errors.map(x=>({script:x.scriptName,message:x.message.slice(0,500)})),nodeTransition,ending:{cash:Player.money,hack:Player.skills.hacking,corporation:!!Player.corporation}};
