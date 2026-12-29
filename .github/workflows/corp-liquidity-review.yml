@@ -51,6 +51,7 @@ jobs:
           timeout --kill-after=10s 10m ./node_modules/.bin/jest --config "$engine/jest.runner-rng.config.cjs" --runInBand test/jest/NativeCorpLiquidity.test.ts 2>&1 | tee "$root/review-evidence/native.log"
           test "$(grep -c 'CORP_NATIVE_FIXTURE {' "$root/review-evidence/native.log")" = 2
           test "$(grep -c 'CORP_OFF_NATIVE {' "$root/review-evidence/native.log")" = 1
+          test "$(grep -c 'CORP_GUARD_NATIVE ' "$root/review-evidence/native.log")" = 1
           echo 'CORP_LIQUIDITY_NATIVE_GATE' | tee "$root/review-evidence/gate.txt"
       - uses: actions/upload-artifact@v4
         if: always()
@@ -60,3 +61,5 @@ jobs:
           retention-days: 7
 
 # Retry fixture initialization with native market state and specific receipt diagnostics.
+
+# Native position enum is L/S; no-lease fast path keeps original stock RAM.
