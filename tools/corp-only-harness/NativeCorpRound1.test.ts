@@ -134,7 +134,7 @@ export async function main(ns){
 }
 `;
 const root=()=>Player.getHomeComputer();
-function txt(p:string){return root().textFiles.get(p as TextFilePath)?.text??""}
+function txt(p:string){return root().textFiles.get(p.replace(/^\//,"") as TextFilePath)?.text??""}
 async function until(pred:()=>boolean,ms:number){for(let i=0;i<ms;i+=100){if(pred())return true;await jest.advanceTimersByTimeAsync(100);}return pred()}
 async function init(node:number,scenario:string){
     jest.useFakeTimers({now:Date.UTC(2026,0,1)});
@@ -198,12 +198,11 @@ test.each(selected)("native R1 BN%s %s",async(node,scenario)=>{
   prev=snap();rows.push(prev);
   const initialFunds=corp.funds;
   timer=setInterval(()=>{
-    if(accepted)return;
     const before={seconds:(Date.now()-start)/1000,offer:corp.getInvestmentOffer().funds,funds:corp.funds,round:corp.fundingRound};
     Engine.updateGame(1);Player.lastUpdate=Date.now();if(GameCycleEvents.hasSubscribers())GameCycleEvents.emit();
     const offer=corp.getInvestmentOffer();
-    if(corp.fundingRound!==previousRound){accepted={prior:prev,observed:snap(),before};previousRound=corp.fundingRound;}
-    else {best=Math.max(best,offer.funds);prev={seconds:(Date.now()-start)/1000,offer:offer.funds,funds:corp.funds,round:corp.fundingRound};}
+    if(!accepted&&corp.fundingRound!==previousRound){accepted={prior:prev,observed:snap(),before};previousRound=corp.fundingRound;}
+    else if(!accepted) {best=Math.max(best,offer.funds);prev={seconds:(Date.now()-start)/1000,offer:offer.funds,funds:corp.funds,round:corp.fundingRound};}
   },200);
   launch("corp/corp-round1.js",["--no-tail"]);
   let handoffAt:number|null=null;
