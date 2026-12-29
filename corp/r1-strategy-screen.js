@@ -3,6 +3,7 @@ export const R1_BUNDLES=Object.freeze({
     baseline: null,
     lean: Object.freeze({warehouse:3,storage:3,advert:3,deferSurplus:true,minDebt:0,maxDebt:0,boostSpace:.72,cashReserve:true}),
     infrastructure: Object.freeze({warehouse:6,storage:4,advert:5,deferSurplus:false,minDebt:25e9,maxDebt:50e9,boostSpace:.78,cashReserve:false}),
+    parallel: Object.freeze({warehouse:6,storage:4,advert:5,deferSurplus:false,minDebt:25e9,maxDebt:50e9,boostSpace:.78,cashReserve:false,parallelResearch:true}),
     balanced: Object.freeze({warehouse:4,storage:4,advert:4,deferSurplus:true,minDebt:12.5e9,maxDebt:25e9,boostSpace:.75,cashReserve:true}),
 });
 export function resolveStrategy(name) {
