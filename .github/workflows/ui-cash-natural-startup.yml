@@ -1,0 +1,112 @@
+name: Actual natural BN3 startup modeled UI option vs headless with resource repair
+on:
+  push:
+    branches: [bitnode-ui-cash-natural-startup-pilot]
+    paths: ['.github/workflows/ui-cash-natural-startup.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: |
+          git diff --exit-code 8985ec390a69a8f1b29e6fc887bcf9fa5cb20b8e HEAD -- . ':!autopilot.js' ':!daemon/daemon.js' ':!Tasks/contractor.js' ':!tools/bitnode-sequence-harness/run-ui-model-natural-startup.sh' ':!.github/workflows/ui-cash-natural-startup.yml'
+          test "$(git hash-object autopilot.js)" = 43458edb82d8b148cd9cc328dc39f9a60caa8f76
+          test "$(git hash-object daemon/daemon.js)" = 2c68dd42a5efbadc7f3c26202641fec9ff38bef2
+          test "$(git hash-object Tasks/contractor.js)" = 7cdedb0a09518a2667843b680b12ede9d800ab75
+          bash -n tools/bitnode-sequence-harness/run-ui-model-natural-startup.sh
+          node tools/bitnode-sequence-harness/ui-cash-model-policy.test.mjs
+      - uses: actions/download-artifact@v4
+        with:
+          name: ui-model-reset
+          run-id: 52559775381
+          github-token: ${{ github.token }}
+          path: model-reset-proof
+      - uses: actions/download-artifact@v4
+        with:
+          name: ui-model-stale
+          run-id: 52559775381
+          github-token: ${{ github.token }}
+          path: model-stale-proof
+      - uses: actions/download-artifact@v4
+        with:
+          name: contractor-BN3-candidate
+          run-id: 52559578296
+          github-token: ${{ github.token }}
+          path: resource-proof
+      - run: |
+          python3 - <<'PY'
+          import json,pathlib
+          def load(d):return json.loads(next(pathlib.Path(d).rglob('workload.json')).read_text())
+          for name,count in [('model-reset-proof',2),('model-stale-proof',1)]:
+            r=load(name);assert not any(r[k] for k in ('errors','nativeErrors','consoleErrors'))
+            v=r['uiCashModel'];assert v['workerFixture'] is True
+            assert len([e for e in v['events'] if e['kind']=='casino' and e['event']=='finish'])==count
+          r=load('resource-proof');assert r['duration']==8100 and r['cleanupClock']['valid'] and r['cleanupClock']['rawSeconds']==8100 and not any(r[k] for k in ('errors','nativeErrors','consoleErrors'))
+          print('UI_NATURAL_PREFLIGHT exact frozen model and resource source, prior bounded native gates')
+          PY
+  pair:
+    needs: gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        lane: [off,on]
+    name: ui-natural-${{ matrix.lane }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: bash tools/bitnode-sequence-harness/run-ui-model-natural-startup.sh "${{ matrix.lane }}"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ui-natural-${{ matrix.lane }}
+          path: ui-model-natural-results/${{ matrix.lane }}/
+          retention-days: 7
+  summary:
+    needs: [gate,pair]
+    if: always() && needs.gate.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: ui-natural-*
+          path: arms
+      - run: |
+          python3 - <<'PY'
+          import json,pathlib
+          arms={}
+          for lane in ('off','on'):
+            p=pathlib.Path('arms/ui-natural-'+lane);r=json.loads((p/'workload.json').read_text())
+            m=dict(x.split('=',1) for x in (p/'manifest.txt').read_text().splitlines() if '=' in x)
+            cfg=json.loads(m['strategy_config']);assert cfg['contractor-admission-pilot'] and not cfg['bn3-bootstrap-pilot'] and not cfg['early-aug-budget-pilot'] and cfg['corp-mode']=='auto'
+            assert m['seed']=='0' and r['startingCash']==1262 and r['startingHome']==32 and r['startingProfile']['sourceFiles']==[[1,2],[4,3],[5,1]]
+            v=r.get('uiCashModel');assert (v is not None)==(lane=='on')
+            rows=[json.loads(l) for l in (p/'samples.jsonl').read_text().splitlines() if l.strip()]
+            actual=[x for x in rows if x.get('sequence') and not x.get('postError') and not x.get('postTransition') and x['seconds']<=8100 and abs(x['cycles']/5-x['seconds'])<1e-6]
+            last=actual[-1] if actual else {}
+            clean=m['exit_code']=='0' and not any(r[k] for k in ('errors','nativeErrors','consoleErrors')) and r['cleanupClock']['valid'] and r['cleanupClock']['rawSeconds']==8100 and len(actual)==45 and last.get('seconds')==8100
+            payouts=[] if v is None else [e for e in v['events'] if e['kind']=='casino' and e['event']=='finish']
+            restarts=[] if v is None else [e for e in v['events'] if e['kind']=='casino' and e['event']=='restart']
+            model_ok=v is None or (not any(v.get(k) for k in ('workerFixture','resetFixture','staleFixture')) and len(payouts)>0 and len(restarts)==len(payouts) and len({(e['nodeReset'],e['augReset']) for e in payouts})==len(payouts) and all(e['sourceAfter']==1e10 and e['sourceAfter']-e['sourceBefore']==e['payout'] for e in payouts))
+            real_income=last.get('nodeIncome',{});productive=real_income.get('hacking',0)>0 or real_income.get('codingcontract',0)>0 or real_income.get('darknet',0)>0
+            out={'lane':lane,'config':cfg,'cleanFullHorizon':clean,'modelVerified':model_ok,'productiveNativeNonModelIncome':productive,'lastSeconds':last.get('seconds'),'cash':last.get('cash'),'hack':last.get('hack'),'homeRam':last.get('homeRam'),'nodeIncome':real_income,'resetCount':len(r['resetHistory']),'terminal':r['terminalNativeError'],'errorCounts':{k:len(r[k]) for k in ('errors','nativeErrors','consoleErrors')},'payouts':payouts,'restarts':restarts,'modelEvents':None if v is None else v['events'],'cleanup':r['cleanupClock']}
+            arms[lane]=out;print('UI_NATURAL_ARM '+json.dumps(out,separators=(',',':')))
+          a,b=arms['off'],arms['on'];diff={k for k in a['config'] if a['config'][k]!=b['config'][k]};assert diff=={'disable-casino','disable-casino-crimes','infiltration-mode'}
+          ok=all(x['cleanFullHorizon'] and x['modelVerified'] and x['productiveNativeNonModelIncome'] for x in arms.values())
+          print('UI_NATURAL_GATE '+json.dumps({'bothCleanProductive':ok,'configDiff':sorted(diff),'boundedStartupOnly':True,'naturalAutopilot':True}))
+          assert ok
+          PY
