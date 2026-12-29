@@ -39,6 +39,13 @@ fi
 # Staged opt-in only; actual progression gate must be separately authorized.
 if [[ "${HACK_TIMER_INDEXED_QUEUE:-0}" == 1 ]]; then
   [[ "${HACK_HOST_YIELD_IMMEDIATE:-0}" == 1 && "${HACK_TIMER_SINGLE_SCAN:-0}" == 1 && "${HACK_TIMER_SCAN_COUNTERS:-0}" == 0 ]]
+  # Guard against known raw clock timer-table access outside pinned Sinon.
+  # This is a conservative source audit, not a general JS alias proof.
+  if grep -REn '\b(clock|_clock|fakeTimers)\.timers\b|\.clock\.timers\b' src test/jest node_modules/@jest/fake-timers/build; then
+    echo "Unexpected external raw fake timer table access; indexed runner not admitted" >&2
+    exit 1
+  fi
+  echo "INDEX_RAW_TABLE_AUDIT no direct raw clock.timers access in pinned engine/Jest adapter"
   node "$here/patch-timer-indexed-queue.cjs"
 fi
 cp "$here/BitNodeProgressionPilot.test.ts" test/jest/
