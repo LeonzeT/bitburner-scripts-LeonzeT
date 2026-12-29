@@ -1,0 +1,56 @@
+name: Native queue 3.5h matched frozen progression regression
+on:
+  push:
+    branches: [bitnode-runner-timer-queue-pilot]
+    paths: ['.github/workflows/bitnode-queue-progression-regression.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Confirm frozen gameplay scripts unchanged from historical exact trial
+        run: |
+          git diff --exit-code c600e59df3a7d6ce759b6d028fc201dcfc3c19a3 HEAD -- . ':!tools/bitnode-engine-harness/**' ':!.github/workflows/**'
+          node --check tools/bitnode-engine-harness/summarize-queue-regression.cjs
+          bash -n tools/bitnode-engine-harness/run-ci.sh tools/bitnode-engine-harness/run-bitnode.sh
+      - name: Sequential matched native 3.5-hour arms
+        env:
+          HACK_SEED_PREIMPORT: '1'
+          HACK_HOST_YIELD_IMMEDIATE: '1'
+          HACK_WORKER_MAP_REALM: '1'
+          HACK_STOP_ON_NATIVE_ERROR: '1'
+        run: |
+          set -euo pipefail
+          mkdir -p queue-regression-results
+          base="$RUNNER_TEMP"
+          for seed in 0 42; do
+            for variant in 0 1; do
+              tag="s${seed}-v${variant}"
+              echo "QUEUE_REGRESSION_ARM $tag"
+              tmp="$base/$tag"
+              mkdir -p "$tmp"
+              set +e
+              RUNNER_TEMP="$tmp" HACK_TIMER_SINGLE_SCAN="$variant" timeout --kill-after=15s 6m bash tools/bitnode-engine-harness/run-ci.sh timer-control "$seed" on
+              rc=$?
+              set -e
+              mkdir -p queue-regression-results/"$tag"
+              if [[ -d ci-benchmark-results ]]; then mv ci-benchmark-results/* queue-regression-results/"$tag"/; rmdir ci-benchmark-results; fi
+              test "$rc" -eq 0
+            done
+          done
+          node tools/bitnode-engine-harness/summarize-queue-regression.cjs queue-regression-results | tee queue-regression-results/summary.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: queue-progression-regression
+          path: queue-regression-results/
+          retention-days: 7
