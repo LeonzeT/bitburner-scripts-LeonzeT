@@ -1238,6 +1238,147 @@ export async function main(ns) {
         //  Boost materials 
         // Uses 70% of warehouse capacity for boosts (30% reserved for production stock).
         // Warehouse size = level 100 SmartStorageMult DivResearchMult.
+        function getExperimentalRound1AgriBoostTargets(city, profile = 'dynamic') {
+            try {
+                if (!useRound1Route() || !hasDiv(C.DIV_AGRI) || !c.hasWarehouse(C.DIV_AGRI, city)) {
+                    return getBoostTargets(C.DIV_AGRI, city, AGRI_BOOST.factors, AGRI_BOOST.sizes, AGRI_BOOST.mats);
+                }
+                if (profile === 'initial') {
+                    const wh = c.getWarehouse(C.DIV_AGRI, city);
+                    return optimalBoosts(wh.size * C.ROUND1_ROUTE_FIXED_INITIAL_BOOST_USAGE_PCT, [...AGRI_BOOST.factors], [...AGRI_BOOST.sizes], [...AGRI_BOOST.mats]);
+                }
+                const metrics = getExperimentalRound1AgriPressureMetrics(city, profile);
+                return optimalBoosts(metrics.boostSpace, [...AGRI_BOOST.factors], [...AGRI_BOOST.sizes], [...AGRI_BOOST.mats]);
+            }
+            catch {
+                return getBoostTargets(C.DIV_AGRI, city, AGRI_BOOST.factors, AGRI_BOOST.sizes, AGRI_BOOST.mats);
+            }
+        }
+        function getExperimentalRound1AgriPressureMetrics(city, profile = 'dynamic') {
+            try {
+                const wh = c.getWarehouse(C.DIV_AGRI, city);
+                const flow = getAgriCityFlowNumbers(city);
+                const size = Math.max(0, Number(wh.size ?? 0));
+                const used = Math.max(0, Number(wh.sizeUsed ?? 0));
+                const productStoredSpace = (flow.foodStored * ROUND1_AGRI_PRODUCT_MAT_SIZES.Food) +
+                    (flow.plantsStored * ROUND1_AGRI_PRODUCT_MAT_SIZES.Plants);
+                const currentInputSpace = (flow.waterStored * getMaterialSize('Water')) +
+                    (flow.chemicalsStored * getMaterialSize('Chemicals'));
+                const usage = size > 0 ? used / size : 0;
+                const baseExpected = getExperimentalRound1AgriExpectedFlow(city);
+                const computeMetrics = (expected) => {
+                    const inputLeeway = profile === 'initial'
+                        ? C.ROUND1_ROUTE_INITIAL_BOOST_INPUT_LEEWAY
+                        : C.ROUND1_ROUTE_DYNAMIC_BOOST_INPUT_LEEWAY;
+                    const pressureBufferCycles = useRound1Route()
+                        ? C.ROUND1_ROUTE_BOOST_PRESSURE_SUPPLY_BUFFER_CYCLES
+                        : C.ROUND1_SUPPLY_BUFFER_CYCLES;
+                    const baseTargetInputSpace = Object.entries(ROUND1_AGRI_REQUIRED).reduce((total, [mat, coeff]) => {
+                        const sizePerUnit = getMaterialSize(mat);
+                        const targetUnits = expected.perProduct *
+                            coeff *
+                            C.CYCLE_SECS *
+                            pressureBufferCycles *
+                            inputLeeway;
+                        return total + Math.max(0, targetUnits) * sizePerUnit;
+                    }, 0);
+                    const targetInputSpace = profile === 'initial'
+                        ? Math.max(C.ROUND1_ROUTE_INITIAL_BOOST_MIN_INPUT_SPACE, baseTargetInputSpace)
+                        : baseTargetInputSpace;
+                    const prodCycles = profile === 'initial'
+                        ? C.ROUND1_ROUTE_INITIAL_BOOST_PROD_CYCLES
+                        : C.ROUND1_ROUTE_DYNAMIC_BOOST_PROD_CYCLES;
+                    const productSpikeSpace = ((expected.food * ROUND1_AGRI_PRODUCT_MAT_SIZES.Food) +
+                        (expected.plants * ROUND1_AGRI_PRODUCT_MAT_SIZES.Plants)) *
+                        C.CYCLE_SECS *
+                        prodCycles *
+                        C.ROUND1_ROUTE_DYNAMIC_BOOST_PROD_LEEWAY;
+                    const safetyPct = profile === 'initial'
+                        ? C.ROUND1_ROUTE_INITIAL_BOOST_SAFETY_PCT
+                        : C.ROUND1_ROUTE_DYNAMIC_BOOST_SAFETY_PCT;
+                    const safetySpace = Math.max(1, size * safetyPct);
+                    const maxTotalUsagePct = profile === 'initial'
+                        ? C.ROUND1_ROUTE_INITIAL_BOOST_MAX_TOTAL_USAGE_PCT
+                        : C.ROUND1_ROUTE_DYNAMIC_BOOST_MAX_TOTAL_USAGE_PCT;
+                    const nonBoostSpace = productStoredSpace + Math.max(currentInputSpace, targetInputSpace);
+                    const safeTotalUsageSpace = Math.min(size * maxTotalUsagePct, Math.max(0, size - productSpikeSpace - safetySpace));
+                    const boostSpace = Math.max(0, safeTotalUsageSpace - nonBoostSpace);
+                    const inputCatchupSpace = Math.max(0, targetInputSpace - currentInputSpace);
+                    const predictedUsage = size > 0
+                        ? Math.min(1, (used + productSpikeSpace + inputCatchupSpace + safetySpace) / size)
+                        : 0;
+                    return {
+                        size,
+                        used,
+                        usage,
+                        predictedUsage,
+                        boostSpace,
+                        productSpikeSpace,
+                        inputCatchupSpace,
+                        safetySpace,
+                    };
+                };
+                let projectedBoostRatio = 1;
+                let metrics = computeMetrics(baseExpected);
+                if (profile === 'initial') {
+                    for (let i = 0; i < 2; i++) {
+                        const nextRatio = Math.min(C.ROUND1_ROUTE_INITIAL_BOOST_EXPECTED_RATIO_CAP, estimateExperimentalRound1AgriProjectedBoostRatio(city, metrics.boostSpace));
+                        if (nextRatio <= projectedBoostRatio + 0.01)
+                            break;
+                        projectedBoostRatio = nextRatio;
+                        metrics = computeMetrics({
+                            perProduct: baseExpected.perProduct * projectedBoostRatio,
+                            food: baseExpected.food * projectedBoostRatio,
+                            plants: baseExpected.plants * projectedBoostRatio,
+                        });
+                    }
+                }
+                return { ...metrics, projectedBoostRatio };
+            }
+            catch {
+                return {
+                    size: 0,
+                    used: 0,
+                    usage: 0,
+                    predictedUsage: 0,
+                    boostSpace: 0,
+                    productSpikeSpace: 0,
+                    inputCatchupSpace: 0,
+                    safetySpace: 0,
+                    projectedBoostRatio: 1,
+                };
+            }
+        }
+        function getExperimentalRound1AgriExpectedFlow(city) {
+            try {
+                const flow = getAgriCityFlowNumbers(city);
+                const officeSize = Math.max(1, Number(c.getOffice(C.DIV_AGRI, city).size ?? 0));
+                const bootstrapProd = Math.max(8, officeSize * (useBn3Round2() ? 3 : 2));
+                const hintedProd = Math.max(Number(agriSupplyProdHints[city] ?? 0) * 0.9, bootstrapProd);
+                const perProduct = Math.max(Number(flow.foodProduction ?? 0), Number(flow.plantsProduction ?? 0), hintedProd);
+                return {
+                    perProduct,
+                    food: Math.max(Number(flow.foodProduction ?? 0), perProduct),
+                    plants: Math.max(Number(flow.plantsProduction ?? 0), perProduct),
+                };
+            }
+            catch {
+                return { perProduct: 0, food: 0, plants: 0 };
+            }
+        }
+        function estimateExperimentalRound1AgriProjectedBoostRatio(city, boostSpace) {
+            try {
+                const currentContribution = getDivisionCityBoostContribution(C.DIV_AGRI, city);
+                const projectedTargets = optimalBoosts(Math.max(0, Number(boostSpace ?? 0)), [...AGRI_BOOST.factors], [...AGRI_BOOST.sizes], [...AGRI_BOOST.mats]);
+                const projectedContribution = getDivisionCityBoostContribution(C.DIV_AGRI, city, projectedTargets);
+                if (!Number.isFinite(currentContribution) || currentContribution <= 0)
+                    return 1;
+                return Math.max(1, projectedContribution / currentContribution);
+            }
+            catch {
+                return 1;
+            }
+        }
         function getBoostTargets(div, city, factors, sizes, mats, usagePct = 0.70) {
             try {
                 const wh = c.getWarehouse(div, city);
