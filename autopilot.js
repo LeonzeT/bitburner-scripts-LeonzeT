@@ -18,6 +18,7 @@ import {
 } from './helpers.js'
 import { planFor as sequencePlanFor, nextTarget as sequenceNextTarget, projectVictory as sequenceProjectVictory } from './bitnode-sequence-pilot.js';
 const argsSchema = [ // The set of all command line arguments
+    ['bn3-bootstrap-pilot', false], // experimental: defer optional HWGW manager on low-RAM BN3, retain ordinary daemon
     ['bn-sequence-pilot', ''], // experimental legacy/reordered integer target selection; empty preserves old behavior
     ['gang-handoff-early-ram', false], // compare immediate affordable permanent RAM upgrade vs as-needed
     ['gang-handoff-pilot', false], // opt-in low-RAM native gang eligibility/launch and bounded RAM handoff
@@ -1221,7 +1222,8 @@ export async function main(ns) {
 
         let hwgwReserve = hasController && !findScript(resolveScript('hwgw-prep')) &&
             !findScript(resolveScript('hwgw-batcher')) ? hwgwChild : 0;
-        if (!gangBootPriority && !hasController && findScript(resolveScript('daemon')) && xpCyclePhase !== 'grinding' &&
+        const bn3BootstrapPriority=options['bn3-bootstrap-pilot']&&resetInfo.currentNode===3&&homeRam<64;
+        if (!bn3BootstrapPriority && !gangBootPriority && !hasController && findScript(resolveScript('daemon')) && xpCyclePhase !== 'grinding' &&
             !findScript(resolveScript('xp-grind')) && ns.fileExists(hwgwScript, 'home') &&
             ((bitNodeMults.ScriptHackMoney ?? 1) * (bitNodeMults.ScriptHackMoneyGain ?? 1) > 0 || trading)) {
             const required = getScriptRamSafe('hwgw-manager') + hwgwChild + Math.max(controllerScratch,
