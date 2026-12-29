@@ -1,0 +1,147 @@
+name: Actual native BN3 two-payout R3 decision window single historical comparison
+on:
+  push:
+    branches: [bitnode-frontload-r3-window-pilot]
+    paths: ['.github/workflows/frontload-r3-window.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Immutable scope and exact prior R3 policy provenance
+        run: |
+          set -euo pipefail
+          base=e0af79e88678133156dc7bbc2f2f11762d7bbd96
+          git merge-base --is-ancestor "$base" HEAD
+          git diff --exit-code "$base" HEAD -- . ':!autopilot.js' ':!corp/corp-setup.js' ':!corp/corp-round3.js' ':!corp/private-decision-window.js' ':!tools/bitnode-sequence-harness/BitNodeSequencePilot.test.ts' ':!tools/bitnode-sequence-harness/run-r3-window-comparison.sh' ':!tools/bitnode-sequence-harness/verify-r3-window.py' ':!tools/bitnode-sequence-harness/FRONTLOAD-R3-WINDOW-PROTOCOL-20261230.md' ':!.github/workflows/frontload-r3-window.yml'
+          git -c core.whitespace=cr-at-eol diff --check "$base" HEAD
+          test "$(git hash-object corp/corp-round3.js)" = 8fc8e7a9ad3f44f203c078f00c37b27d2137bae4
+          test "$(git hash-object corp/private-decision-window.js)" = 8528d66b7979d19872c6bd89172b63969da6782a
+          test "$(git hash-object autopilot.js)" = 3fa70791ea284090651f580353023f6bee9c7ff6
+          test "$(git hash-object corp/corp-setup.js)" = c762384eed7c711385dd0d03021bb5ac3f25246a
+          test "$(git hash-object tools/bitnode-sequence-harness/BitNodeSequencePilot.test.ts)" = e4f1a9beb13136b1fe9c5ce242080b6efc2d148b
+          bash -n tools/bitnode-sequence-harness/run-r3-window-comparison.sh
+          python3 -m py_compile tools/bitnode-sequence-harness/verify-r3-window.py
+          for p in autopilot.js corp/corp-setup.js corp/corp-round3.js corp/private-decision-window.js; do node --check "$p"; done
+          python3 - <<'PY'
+          import pathlib,subprocess
+          p='autopilot.js'
+          old=subprocess.check_output(['git','show','e0af79e88678133156dc7bbc2f2f11762d7bbd96:'+p]).decode()
+          now=pathlib.Path(p).read_text().replace("    ['r3-decision-window', false], // isolated optional private R3 decision window\n",'')
+          assert now==old,'unexpected AP behavior beyond flag'
+          p='tools/bitnode-sequence-harness/run-frontload-comparison.sh'
+          source=pathlib.Path(p).read_text()
+          now=pathlib.Path('tools/bitnode-sequence-harness/run-r3-window-comparison.sh').read_text()
+          assert now.replace('[[ "$lane" == frontload ]] # one approved candidate only; historical control reused','[[ "$lane" == control || "$lane" == frontload ]]').replace(',"r3-decision-window":True','').replace('export HACK_R3_TRIAL_OBSERVE=1 HACK_R3_EVENTS="$out/corp-stage-events.jsonl"\n: "${HACK_R3_HIST_SAMPLES:?verified historical raw samples required}"\nif [[ "$mode" == gate ]]; then export HACK_R3_PREFIX_CUTOFF=8100; else export HACK_R3_PREFIX_CUTOFF=106020; fi\n','').replace('r3_decision_window=1\\nr3_prefix_cutoff=%s\\nlane=%s\\n\' "$HACK_R3_PREFIX_CUTOFF"','lane=%s\\n\'')==source
+          print('R3_SOURCE_SCOPE exact original runner, only allowed policy/wiring/observer')
+          PY
+      - name: Verify artifact IDs and stored digest metadata
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import json,subprocess,os
+          items=[(18168597840,'frontload-frontload',52574465392,'96bed93bc3ec593e51d1370ec15aebddfd2b90c43bead03acfe0f6f81163ccf5'),
+                 (18168327690,'frontload-completion-summary',52574465392,'18f4f4e5461288d8961466c7a2e58ef9fcad6517213da7356a1799d69c87e7e8'),
+                 (18166761462,'frontload-frontload',52572170409,'8af7fef70a0f11408bc1514e3b108e78ca0dc00ab134560a210ba699a8697222'),
+                 (18165074354,'frontload-startup-summary',52572170409,'238777060143b7706cb9293ba978e023ced57157c959985bf9617a0cadf37606')]
+          for aid,name,rid,sha in items:
+              a=json.loads(subprocess.check_output(['gh','api',f'repos/{os.environ["GITHUB_REPOSITORY"]}/actions/artifacts/{aid}']))
+              assert a['id']==aid and a['name']==name and a['workflow_run']['id']==rid and a['digest']=='sha256:'+sha and not a['expired']
+              print('R3_ARTIFACT_PROVENANCE',aid,rid,a['digest'])
+          PY
+      - uses: actions/download-artifact@v4
+        with:
+          name: frontload-frontload
+          run-id: 52574465392
+          github-token: ${{ github.token }}
+          path: historical/frontload-frontload
+      - uses: actions/download-artifact@v4
+        with:
+          name: frontload-completion-summary
+          run-id: 52574465392
+          github-token: ${{ github.token }}
+          path: historical-summary
+      - uses: actions/download-artifact@v4
+        with:
+          name: frontload-frontload
+          run-id: 52572170409
+          github-token: ${{ github.token }}
+          path: startup-proof/frontload-frontload
+      - uses: actions/download-artifact@v4
+        with:
+          name: frontload-startup-summary
+          run-id: 52572170409
+          github-token: ${{ github.token }}
+          path: startup-summary
+      - name: Verify immutable historical raw and startup evidence
+        run: python3 tools/bitnode-sequence-harness/verify-r3-window.py preflight
+      - name: Exact actual native 8100s startup gate
+        run: |
+          export HACK_R3_HIST_SAMPLES="$PWD/historical/frontload-frontload/samples.jsonl"
+          bash tools/bitnode-sequence-harness/run-r3-window-comparison.sh frontload gate
+          python3 tools/bitnode-sequence-harness/verify-r3-window.py gate
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: r3-window-startup-gate
+          path: frontload-results/frontload/
+          retention-days: 7
+  candidate:
+    needs: gate
+    name: Actual R3-window frontload first-credit seed0
+    runs-on: ubuntu-latest
+    timeout-minutes: 170
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/download-artifact@v4
+        with:
+          name: frontload-frontload
+          run-id: 52574465392
+          github-token: ${{ github.token }}
+          path: historical/frontload-frontload
+      - uses: actions/download-artifact@v4
+        with:
+          name: frontload-completion-summary
+          run-id: 52574465392
+          github-token: ${{ github.token }}
+          path: historical-summary
+      - uses: actions/download-artifact@v4
+        with:
+          name: frontload-frontload
+          run-id: 52572170409
+          github-token: ${{ github.token }}
+          path: startup-proof/frontload-frontload
+      - uses: actions/download-artifact@v4
+        with:
+          name: frontload-startup-summary
+          run-id: 52572170409
+          github-token: ${{ github.token }}
+          path: startup-summary
+      - name: Verify same historical native baseline
+        run: python3 tools/bitnode-sequence-harness/verify-r3-window.py preflight
+      - name: One actual native fresh candidate, 120h or native first credit
+        run: |
+          export HACK_R3_HIST_SAMPLES="$PWD/historical/frontload-frontload/samples.jsonl"
+          bash tools/bitnode-sequence-harness/run-r3-window-comparison.sh frontload tier1
+      - name: Compare verified native stage, prefix, victory and censoring
+        if: always()
+        run: python3 tools/bitnode-sequence-harness/verify-r3-window.py tier1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: r3-window-native-frontload
+          path: frontload-results/frontload/
+          retention-days: 7
