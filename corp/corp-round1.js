@@ -442,7 +442,7 @@ export async function main(ns) {
     }
     // Valuation-only comparisons use the same effective target scale. Real cash reserves, native costs and debt caps stay nominal.
     function round1OfferGate(base) {
-        return base * getRound1Target() / C.ROUND1_ROUTE_TARGET;
+        return base * (getRound1Target() / C.ROUND1_ROUTE_TARGET);
     }
     function getRound1SoftFloor() {
         return offerGoal(policy,1,C.ROUND1_ROUTE_SOFT_FLOOR);
