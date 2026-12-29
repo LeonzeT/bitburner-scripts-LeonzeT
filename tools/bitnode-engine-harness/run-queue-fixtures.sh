@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Actual compiled native worker fixtures only; no competitive progression.
 set -euo pipefail
-lane="${1:?semantics|small|high}"
-[[ "$lane" == semantics || "$lane" == small || "$lane" == high ]]
+lane="${1:?semantics|small|high|high-plain|pressure}"
+[[ "$lane" == semantics || "$lane" == small || "$lane" == high || "$lane" == high-plain || "$lane" == pressure ]]
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 root="$(cd "$here/../.." && pwd)"
 logs="$root/queue-fixture-results"
@@ -56,6 +56,16 @@ if [[ "$lane" == small ]]; then
         done
     done
     for variant in 0 1; do run_case 1024 0 0 0 0 "$variant"; done
+elif [[ "$lane" == high-plain ]]; then
+    # Repeat one counted pair for cross-instrumentation parity, then independently measure plain and inspector lanes.
+    for variant in 0 1; do run_case 6144 0 0 1 0 "$variant"; done
+    for variant in 0 1; do run_case 6144 0 0 0 0 "$variant"; done
+    for variant in 0 1; do run_case 6144 0 0 0 1 "$variant"; done
+elif [[ "$lane" == pressure ]]; then
+    # Original 20ms pressure pattern, reduced producer count only; no altered API, timeout, port, retries or clock.
+    for seed in 0 42; do
+        for variant in 0 1; do run_case 1024 "$seed" 1 1 0 "$variant"; done
+    done
 else
     # 6144 real workers in a bounded <=60-game-second fixture; includes
     # mutation/cancellation and a distinct port-pressure stress workload.
