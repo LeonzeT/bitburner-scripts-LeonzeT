@@ -18,7 +18,7 @@ import {casinoDecision,remainingCasino,validatedDelays,epochKey} from "./UiCashM
 const leasePath="Temp/infiltration-ui-lease.txt" as TextFilePath;
 const telemetryPath="Temp/infiltration-last.json" as TextFilePath;
 const names={casino:"casino.js",infiltration:"Infil/direct-infil.js"};
-const arg=(args:any[],key:string)=>args[args.indexOf(key)+1];
+const arg=(args:any[],key:string)=>{const i=args.indexOf(key);return i<0?undefined:args[i+1];};
 const cleanName=(n:string)=>n.replace(/^\//,"");
 export function modeledUiSource(source:string,kind:"casino"|"infiltration"){
     const anchor="export async function main(ns) {";
