@@ -1,6 +1,7 @@
 // Injected inside pinned Sinon withGlobal closure. Runner-only, opt-in.
 // Native clock.timers remains authoritative; native callback delivery unchanged.
 const runnerRangeIndexes = new WeakMap();
+const runnerRangeShadowEvery=process.env.HACK_TIMER_INDEX_SHADOW==="1"?1:Math.max(0,Number(process.env.HACK_TIMER_INDEX_SHADOW_EVERY||0)||0);
 function runnerRangeStat(clock,k,n=1) {
     const s=clock.__runnerIndexStats;
     if(s)s[k]=(s[k]||0)+n;
@@ -59,7 +60,7 @@ function runnerRangeForget(clock){
     runnerRangeIndexes.delete(clock);
 }
 function runnerRangeRebuild(clock){
-    const ix={table:clock.timers,root:null,keys:new Map(),usable:true};
+    const ix={table:clock.timers,root:null,keys:new Map(),usable:true,shadowCursor:0};
     runnerRangeIndexes.set(clock,ix);
     runnerRangeStat(clock,"rebuilds");
     for(const t of Object.values(clock.timers||{})){
@@ -101,7 +102,7 @@ function runnerRangeQuery(clock,from,to){
     const answer=best&&best.key.callAt<=to?best.timer:null;
     // Optional exhaustive oracle for small semantic tests only; no timing claims.
     // Undocumented external clock.timers mutation is outside this port's scope.
-    if(process.env.HACK_TIMER_INDEX_SHADOW==="1"){
+    if(runnerRangeShadowEvery>0&&(ix.shadowCursor++%runnerRangeShadowEvery===0)){
         runnerRangeStat(clock,"shadowChecks");
         const oracle=firstTimerInRangeScan(clock,from,to);
         if(answer!==oracle)throw new Error("runner range index disagrees with native inclusive comparator");
