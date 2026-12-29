@@ -1,0 +1,154 @@
+name: Native R2 independent seed7 guarded Smart Factories holdout
+on:
+  push:
+    branches: [bb-corporation-native-matrix-pilot]
+    paths: [.github/workflows/corp-r2-smart-factory-flow-holdout.yml]
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        arm: [control, candidate]
+        trial: [7-3-fresh, 7-5-fresh]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Pinned actual native stage observation
+        env:
+          TRIAL: ${{ matrix.trial }}
+          CORP_GOAL: round2
+          CORP_HORIZON: 86400
+          ARM: ${{ matrix.arm }}
+        run: |
+          set -euo pipefail
+          root="$PWD"
+          engine="$RUNNER_TEMP/corp-native-engine"
+          scripts="$RUNNER_TEMP/corp-native-scripts"
+          mkdir -p "$root/evidence"
+          ref=c9780c0c1faff4e438a08d261095dc8f45cc9e85
+          if [ "$ARM" = candidate ]; then ref=5bfd1646c84e6455ba991032729f6c055cfa9a7f; fi
+          git worktree add --detach "$scripts" "$ref"
+          test "$(git -C "$scripts" rev-parse HEAD)" = "$ref"
+          git clone --quiet --depth 1 --branch v3.0.2 https://github.com/bitburner-official/bitburner-src.git "$engine"
+          test "$(git -C "$engine" rev-parse HEAD)" = 5b36fe243bf74d3b667a9224f3a8579e61b24f28
+          test "$(git hash-object tools/corp-only-harness/NativeCorpStages.test.ts)" = 7176fad49f0017d69a65cf2f151093c6206d3140
+          test "$(git diff --name-only c9780c0c1faff4e438a08d261095dc8f45cc9e85 5bfd1646c84e6455ba991032729f6c055cfa9a7f)" = corp/corp-round2-wait.js
+          cp tools/corp-only-harness/NativeCorpStages.test.ts "$engine/test/jest/NativeCorpStages.test.ts"
+          liq=cb9c6cce989931309e2b62301eedb82e6b57d040
+          git show "$liq:tools/corp-liquidity-review/RunnerSeedBootstrap.cjs" > "$engine/test/jest/RunnerSeedBootstrap.cjs"
+          git show "$liq:tools/corp-liquidity-review/jest.runner-rng.config.cjs" > "$engine/jest.runner-rng.config.cjs"
+          cd "$engine"
+          npm ci --cache "$RUNNER_TEMP/corp-native-npm-cache" --ignore-scripts --no-audit --no-fund > "$root/evidence/npm.log" 2>&1
+          node - <<'JS'
+          const fs=require('node:fs');
+          const file='node_modules/@sinonjs/fake-timers/src/fake-timers-src.js';
+          if(JSON.parse(fs.readFileSync('node_modules/@sinonjs/fake-timers/package.json','utf8')).version!=='10.3.0')throw Error('version');
+          const source=fs.readFileSync(file,'utf8'),anchor='const originalSetTimeout = _global.setImmediate || _global.setTimeout;';
+          if(source.split(anchor).length!==2)throw Error('anchor');
+          fs.writeFileSync(file,source.replace(anchor,'const originalSetTimeout = require("node:timers").setImmediate;'));
+          JS
+          export HACK_SCRIPTS="$scripts" CORP_RESULT_DIR="$root/evidence" CORP_JOURNAL=1
+          export HACK_SEED=${TRIAL%%-*} CORP_CASE=${TRIAL#*-}
+          timeout --kill-after=10s 30m ./node_modules/.bin/jest --config "$engine/jest.runner-rng.config.cjs" --runInBand test/jest/NativeCorpStages.test.ts 2>&1 | tee "$root/evidence/native.log"
+          python - <<'PY'
+          import json,os
+          d=json.load(open(os.path.join(os.environ['CORP_RESULT_DIR'],os.environ['CORP_CASE']+'.json')))
+          r=d['result']; equities=[x for x in r['cashEvents'] if x['source']=='private equity']
+          assert not r['errors'] and not r['consoleErrors']
+          assert r['hostSeconds']>0 and r['hostSeconds']<r['last']['seconds'], 'host clock fake or invalid'
+          expected={'3-fresh':(1038.2,390984868771.5179),'5-fresh':(913.2,285342171680.3103),'9-fresh':(1122.2,175512113793.78534)}
+          if os.environ['HACK_SEED']=='0' and os.environ['CORP_CASE'] in expected:
+            e=next(x for x in r['events'] if x['current']['round']==1)
+            assert (e['current']['seconds'],e['current']['funds'])==expected[os.environ['CORP_CASE']], 'R1 exact native acceptance baseline drift'
+          if r['terminal']=='accepted-and-handoff': assert len(equities)>=2 and any(w['name']=='corp/corp-round3.js' for w in r['workers'])
+          print('CORP_R2_FACTORY_FLOW_NATIVE_GATE '+json.dumps({'case':r['node'],'goal':r['goal'],'terminal':r['terminal'],'equities':equities,'eventCount':len(r['events']),'sampleCount':len(d['rows']),'journalCount':len(d['logJournal']),'hostSeconds':r['hostSeconds'],'last':r['last']}))
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: corp-r2-factory-holdout-${{ matrix.arm }}-${{ matrix.trial }}
+          path: evidence/
+  summarize:
+    needs: native
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: corp-r2-factory-holdout-*
+          path: evidence
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import json,pathlib,zipfile,math
+          summary=[]
+          def historical(arm,trial):
+            z=zipfile.ZipFile('/tmp/'+arm+'-'+trial+'.zip')
+            return json.loads(z.read(trial.split('-',1)[1]+'.json'))
+          def actual(d):
+            r=d['result'];l=d['last'];equity=[x for x in r['cashEvents'] if x['source']=='private equity']
+            prev=next((x for x in reversed(d['rows']) if l['seconds']-x['seconds']>=1800),None)
+            def credit(s,k):return s['spend'].get(k,{}).get('credit',0)
+            def debit(s,k):return s['spend'].get(k,{}).get('debit',0)
+            def net(s):return credit(s,'operating revenue')-debit(s,'operating expenses')-debit(s,'tea')-debit(s,'parties')
+            sustained=(net(l)-net(prev))/(l['seconds']-prev['seconds']) if prev else None
+            products=[{'division':div['name'],'name':p['name'],'progress':p['progress'],'rating':p['rating']} for div in l['divisions'] for p in div['products']]
+            return {'terminal':r['terminal'],'seconds':l['seconds'],'funds':l['funds'],'offer':l['offer'],'round':l['round'],'hostSeconds':r['hostSeconds'],'best':r['bestByRound'],'equities':equity,'products':products,'sustainedNetAfterMorale':sustained,'upgrades':l['upgrades'],'divisionFlows':[{'name':x['name'],'revenue':x['revenue'],'expenses':x['expenses']} for x in l['divisions']],'errors':r['errors'],'consoleErrors':r['consoleErrors']}
+          def event_time(x):return x.get('at',x.get('current',{}).get('seconds',0))
+          for trial in ['7-3-fresh','7-5-fresh']:
+            case=trial.split('-',1)[1]
+            reuse=trial=='42-3-fresh'
+            c,t=[historical(a,trial) if reuse else json.load(open('evidence/corp-r2-factory-holdout-'+a+'-'+trial+'/'+case+'.json')) for a in ('control','candidate')]
+            cr,tr=c['result'],t['result']
+            histProof={}
+            if False: # independent holdout; no historical trajectory to replay
+              for arm,new in [('control',c),('candidate',t)]:
+                old=historical(arm,trial); end=old['last']['seconds']; nr,orr=new['result'],old['result']
+                histProof[arm]={'rows':new['rows'][:len(old['rows'])]==old['rows'],'logs':[e for e in new['logJournal'] if e['at']<end]==[e for e in old['logJournal'] if e['at']<end],'events':all([e for e in nr[k] if event_time(e)<end]==[e for e in orr[k] if event_time(e)<end] for k in ['cashEvents','events','workers'])}
+                assert all(histProof[arm].values()), 'historical prefix differs'
+            mismatch=next(((i,u,v) for i,(u,v) in enumerate(zip(c['logJournal'],t['logJournal'])) if u!=v),None)
+            cutoff=None;firstDecision=None;receipts=[]
+            if mismatch:
+              i,u,v=mismatch
+              assert u['at']==v['at'] and ('best next option Smart Factories' in v['line'] or 'guarded factory flow upgrade ' in v['line'] or 'chose Smart Factories' in v['line'] or 'chose bundle' in v['line'] and 'Smart Factories' in v['line']), 'first differing policy decision not attributable'
+              cutoff=math.floor(v['at']);firstDecision={'control':u,'candidate':v,'preLogs':i}
+            for e in t['logJournal']:
+              if 'guarded factory flow upgrade ' not in e['line']:continue
+              data=json.loads(e['line'].split('guarded factory flow upgrade ',1)[1])
+              native=next(q for q in tr['cashEvents'] if q['source']=='upgrades' and abs(q['at']-e['at'])<1 and abs(q['delta']+data['cost'])<1)
+              assert data['afterLevel']==data['level']+1 and 12<=data['level']<16
+              assert data['before']-data['cost']>=data['floor'] and abs(data['before']-data['after']-data['cost'])<1
+              assert data['sold']>=data['production']*.92 and data['peak']<.85 and native['before']==data['before'] and native['after']==data['after']
+              receipts.append({'at':native['at'],**data})
+            pre=[x for x in c['rows'] if cutoff is None or x['seconds']<cutoff];p2=[x for x in t['rows'] if cutoff is None or x['seconds']<cutoff]
+            eventExact={k:[x for x in cr[k] if cutoff is None or event_time(x)<cutoff]==[x for x in tr[k] if cutoff is None or event_time(x)<cutoff] for k in ['cashEvents','events','workers']}
+            assert pre==p2 and all(eventExact.values())
+            assert not cr['errors'] and not tr['errors'] and not cr['consoleErrors'] and not tr['consoleErrors']
+            for d in (c,t):
+              if d['result']['terminal']=='accepted-and-handoff': assert len([e for e in d['result']['cashEvents'] if e['source']=='private equity'])>=2
+              else: assert d['result']['terminal']=='censored' and d['last']['seconds']==86400
+            summary.append({'trial':trial,'reusedActualCompletedPair':reuse,'historicalPrefixExact':histProof,'firstDecision':firstDecision,'preRows':len(pre),'preNativeEventsExact':eventExact,'receipts':receipts,'control':actual(c),'factoryFlow':actual(t)})
+          print('CORP_R2_FACTORY_FLOW_HOLDOUT_MATRIX '+json.dumps(summary))
+          pathlib.Path('r2-factory-flow-holdout-summary.json').write_text(json.dumps(summary,indent=2))
+          assert len(summary)==2
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: r2-factory-flow-holdout-summary
+          path: r2-factory-flow-holdout-summary.json
