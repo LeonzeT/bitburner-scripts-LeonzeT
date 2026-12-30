@@ -5,7 +5,7 @@
   "Infil/direct-infil.js": "fb21b93bef1e4e6b60a3102a1c700466b8d68ca8236b28e2e6776fddec436944",
   "Infil/infil-nav.js": "27711eeae948991508046456e13f1c0bda798ffe649949dedb694d28328f6f9f",
   "Infil/infiltrator.js": "6c61d1abc3f4d579784a239980568d23b662bbe28b68f2f071a4341f10609a27",
-  "Infil/post-install-policy.js": "12fa3b9bc099e9210a94ae2bee0fc1f6051b9721b020f9c94a2c4fbafb460e2f",
+  "Infil/post-install-policy.js": "4cddaed30b9e825bae43ee4f5308bd94b6eea10861fbecb9c0944e5e28bb7fac",
   "Remote/grow-target.js": "34699ba7548699bdfe6f8176eac613938d96ff21fad70cc726d8882f0180e704",
   "Remote/hack-target.js": "0be8f3d20ac86f9ee6ec2255bf8967206b94d7ff6c98011096a90bb697766cd6",
   "Remote/manualhack-target.js": "24144a4ba7a796c71d41bc829ba52b1ecaf016f24a3bed2d4c43e2bb13ab6374",
@@ -132,5 +132,5 @@
   "utils/list-pservs.js": "56fce8eb65605731370c7faa090bd12cee1e474319478256d48616e2135baf84",
   "utils/server-info.js": "98c6b4d94e42fb9f21048bae18049908f6539bbe8b748868c9fe78e8dd312324",
   "utils/share-ram.js": "915903bac57e641cb328347ff28f3c8152fc0ea19cf343785a9bc0440ebff026",
-  "work-for-factions.js": "2e0a5d94673a0c936b671224f5cdfcf4038a6a9365a677e514b8003563545d33"
+  "work-for-factions.js": "ed6355eb620ae4fb581e854ea1c8e1e7ecf2e1ecf19e840717fa245b7a1ae2db"
 }

@@ -1,6 +1,6 @@
-import { raidLeaseActive, guardedUiCommand, readJson, POST_FOCUS_REQUEST, validBackgroundRequest } from '/Infil/post-install-policy.js';
+import { raidLeaseActive, guardedUiCommand, reachableNmiProspect, readJson, POST_GOALS, NMI } from '/Infil/post-install-policy.js';
 import {
-    freeHomeRam, factionRam,
+    freeHomeRam, factionRam, helperRam,
     instanceCount, getConfiguration, getNsDataThroughFile, getFilePath, getActiveSourceFiles, tryGetBitNodeMultipliers,
     formatDuration, formatMoney, formatNumberShort, disableLogs, log, getErrorInfo, tail
 } from '/helpers.js'
@@ -721,9 +721,23 @@ async function earnFactionInvite(ns, factionName) {
 /** @param {NS} ns */
 // Do not globally sacrifice focus before NMI. Only a fresh reachable goal in the
 // explicitly opted-in AP worker enables new background work during that campaign.
-function postNmiWorkFocus(ns,defaultFocus){
+async function postNmiWorkFocus(ns,defaultFocus){
     if(!options?.['post-nmi-ui-cooperative']||!defaultFocus)return defaultFocus;
-    return !validBackgroundRequest(readJson(ns,POST_FOCUS_REQUEST),postWorkEpoch);
+    // Initial AP/daemon pass may not yet have written a goal snapshot. At the
+    // boundary of a NEW owned action, fetch the native NMI quote and actual
+    // current city/health to decide whether unfocused work is worthwhile.
+    // No setFocus call and no interference with a currently focused user job.
+    try{
+        const p=await getPlayerInfo(ns);
+        if(!p.factions.includes('Tian Di Hui')||options.skip.includes('Tian Di Hui'))return true;
+        // If a fresh current-epoch faction-manager snapshot explicitly has no
+        // NMI objective (for example user omission), respect that choice.
+        const goals=readJson(ns,POST_GOALS),age=Date.now()-goals?.time;
+        if(goals?.epoch===postWorkEpoch&&age>=0&&age<=120000&&Array.isArray(goals.rows)&&!goals.rows.some(r=>r.aug===NMI&&r.faction==='Tian Di Hui'))return true;
+        if(freeHomeRam(ns)<helperRam(ns,'singularity.getOwnedAugmentations','singularity.getAugmentationPrice','singularity.getAugmentationRepReq','singularity.getAugmentationPrereq','singularity.getFactionRep'))return true;
+        const q=await getNsDataThroughFile(ns,'[ns.singularity.getOwnedAugmentations(true),ns.singularity.getAugmentationPrice(ns.args[0]),ns.singularity.getAugmentationRepReq(ns.args[0]),ns.singularity.getAugmentationPrereq(ns.args[0]),ns.singularity.getFactionRep(ns.args[1])]','/Temp/post-nmi-work-prospect.txt',[NMI,'Tian Di Hui']);
+        return !reachableNmiProspect(p,q,options.skip,bitNodeMults);
+    }catch{return true;}
 }
 function postUiCommand(ns,cmd){return options?.['post-nmi-ui-cooperative']?guardedUiCommand(cmd):cmd}
 async function goToCity(ns, cityName) {
@@ -780,7 +794,7 @@ export async function crimeForKillsKarmaStats(ns, reqKills, reqKarma, reqStats, 
                 log(ns, `Committing Crime "${lastCrime}" Interrupted. (Now: ${crimeType ?? currentWork.type}) Restarting...`, false, 'warning');
                 if (!options['no-tail-windows']) tail(ns); // Force a tail window open to help the user kill this script if they accidentally closed the tail window and don't want to keep doing crime
             }
-            let focusArg = postNmiWorkFocus(ns,shouldFocus === undefined ? true : shouldFocus); // Only undefined if running as imported function
+            let focusArg = await postNmiWorkFocus(ns,shouldFocus === undefined ? true : shouldFocus); // Only undefined if running as imported function
             crimeTime = await getNsDataThroughFile(ns, postUiCommand(ns,'ns.singularity.commitCrime(ns.args[0], ns.args[1])'), null, [crime, focusArg])
             if (shouldFocus && !options['no-tail-windows']) tail(ns); // Force a tail window open when auto-criming with focus so that the user can more easily kill this script
         }
@@ -824,7 +838,7 @@ async function study(ns, focus, course, university = null) {
             return;
         }
     }
-    if (await getNsDataThroughFile(ns, postUiCommand(ns,`ns.singularity.universityCourse(ns.args[0], ns.args[1], ns.args[2])`), null, [university, course, postNmiWorkFocus(ns,focus)])) {
+    if (await getNsDataThroughFile(ns, postUiCommand(ns,`ns.singularity.universityCourse(ns.args[0], ns.args[1], ns.args[2])`), null, [university, course, await postNmiWorkFocus(ns,focus)])) {
         log(ns, `Started studying '${course}' at '${university}'`, false, 'success');
         return true;
     }
@@ -1182,7 +1196,7 @@ async function stop(ns) { if(options?.['post-nmi-ui-cooperative']&&raidLeaseActi
  * @param {NS} ns */
 async function startWorkForFaction(ns, factionName, work, focus) {
     //log(ns, `INFO: startWorkForFaction(${factionName}, ${work}, ${focus})`);
-    return await getNsDataThroughFile(ns, postUiCommand(ns,`ns.singularity.workForFaction(ns.args[0], ns.args[1], ns.args[2])`), null, [factionName, work, postNmiWorkFocus(ns,focus)])
+    return await getNsDataThroughFile(ns, postUiCommand(ns,`ns.singularity.workForFaction(ns.args[0], ns.args[1], ns.args[2])`), null, [factionName, work, await postNmiWorkFocus(ns,focus)])
 }
 
 /** Measure our rep gain rate (per second)
@@ -1453,7 +1467,7 @@ export async function workForMegacorpFactionInvite(ns, factionName, waitForInvit
                 isWorking = false;
                 if (!options['no-tail-windows']) tail(ns); // Force a tail window open to help the user kill this script if they accidentally closed the tail window and don't want to keep working
             }
-            if (await getNsDataThroughFile(ns, postUiCommand(ns,`ns.singularity.workForCompany(ns.args[0], ns.args[1])`), null, [companyName, postNmiWorkFocus(ns,shouldFocus)])) {
+            if (await getNsDataThroughFile(ns, postUiCommand(ns,`ns.singularity.workForCompany(ns.args[0], ns.args[1])`), null, [companyName, await postNmiWorkFocus(ns,shouldFocus)])) {
                 isWorking = true;
                 if (shouldFocus && !options['no-tail-windows']) tail(ns); // Keep a tail window open if we're stealing focus
             } else {

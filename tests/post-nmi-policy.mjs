@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {freshGoals,postPlan,isPostNmi,NMI,POST_MODE,seedMode,safePostWork,raidLeaseValid,classifyPostBlockers,guardedUiCommand} from '../Infil/post-install-policy.js';
+import {freshGoals,postPlan,isPostNmi,NMI,POST_MODE,seedMode,safePostWork,raidLeaseValid,classifyPostBlockers,guardedUiCommand,reachableNmiProspect} from '../Infil/post-install-policy.js';
 const now=1767225700000,epoch=now-100000,player={city:'Sector-12',money:6e8,skills:{strength:100,defense:100,dexterity:100,agility:100,charisma:100,intelligence:1},hp:{current:100,max:100},factions:['Tian Di Hui','CyberSec']};
 const row={aug:NMI,faction:'Tian Di Hui',price:5.5e8,required:75000,rep:74000,priority:true};
 const snapshot={time:now,epoch,rows:[row]};assert.deepEqual(freshGoals(snapshot,epoch,now,player.factions),[row]);assert.deepEqual(freshGoals(snapshot,epoch+1,now,player.factions),[]);assert.deepEqual(freshGoals(snapshot,epoch,now+120001,player.factions),[]);assert.deepEqual(freshGoals(snapshot,epoch,now,['CyberSec']),[]);
@@ -16,3 +16,14 @@ const p=(filename,args=[])=>({filename,args});const tag=['--post-nmi-ui-cooperat
 assert.deepEqual(classifyPostBlockers([p('daemon/daemon.js'),p('work-for-factions.js'),p('casino.js')],{daemonMature:true}).hard,['daemon/daemon.js','work-for-factions.js','casino.js']);
 const execute=new Function('ns','Date',`return ${guardedUiCommand('ns.singularity.stopAction()')}`);let stopped=0;const ns={read:()=>JSON.stringify(lease),singularity:{stopAction:()=>++stopped}};assert.equal(execute(ns,{now:()=>now}),false);assert.equal(stopped,0);assert.equal(execute(ns,{now:()=>now+90000}),1);
 console.log('POST_NMI_POLICY_GATE',JSON.stringify({rep:{company:rep.target.name,expected:rep.expected,eta:rep.eta},cash:{company:cash.target.name,expected:cash.expected,eta:cash.eta},dualGap:both.mode,negativeControls:true}));
+
+const quote=[[],5.5e8,75000,[],74000],mults={InfiltrationMoney:1,InfiltrationRep:1};
+assert.equal(reachableNmiProspect(player,quote,[],mults),true);
+assert.equal(reachableNmiProspect({...player,hp:{current:1,max:10}},quote,[],mults),false);
+assert.equal(reachableNmiProspect({...player,factions:['CyberSec']},quote,[],mults),false);
+assert.equal(reachableNmiProspect(player,[[NMI],...quote.slice(1)],[],mults),false);
+assert.equal(reachableNmiProspect(player,[[],5.5e8,75000,[],75000],[],mults),false);
+assert.equal(reachableNmiProspect(player,[[],5.5e8,75000,['missing'],74000],[],mults),false);
+assert.equal(reachableNmiProspect(player,quote,['Tian Di Hui'],mults),false);
+assert.equal(reachableNmiProspect(player,quote,[],{...mults,InfiltrationRep:0}),false);
+console.log('POST_NMI_FIRST_ACTION_POLICY_GATE reachable/unavailable/queued/unsafe/complete/prereq/skip/multiplier passed');

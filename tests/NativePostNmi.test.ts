@@ -303,3 +303,12 @@ test('native static AP/daemon/faction-manager/faction-worker RAM is unchanged fr
  for(const source of [prior,candidate]){try{process.env.HACK_SCRIPTS=source;await init(3,{noSeed:true,home:2048});rows.push(Object.fromEntries(names.map(name=>[name,root().scripts.get(name as ScriptFilePath)!.getRamUsage(root().scripts)])));noErrors();}finally{killAll();jest.useRealTimers();}}
  process.env.HACK_SCRIPTS=candidate;expect(rows[1]).toEqual(rows[0]);console.log('POST_NMI_NATIVE_RAM_PARITY '+JSON.stringify(rows));
 },60000);
+
+test.each([{name:'reachable',joined:true,expectFocus:false},{name:'unavailable',joined:false,expectFocus:true},{name:'unsafe',joined:true,unsafe:true,expectFocus:true},{name:'queued',joined:true,queued:true,expectFocus:true},{name:'ready',joined:true,ready:true,expectFocus:true},{name:'omitted',joined:true,omitted:true,expectFocus:true}])('native tagged faction worker first new action before AP snapshot: $name',async c=>{
+ let obs:any;try{const f=await initPost({joined:c.joined,queued:c.queued,work:false});if(c.unsafe)Player.hp.current=1;if(c.ready)Factions[f.faction].playerReputation=f.goal.required;
+ root().writeToTextFile(goalsFile,c.omitted?JSON.stringify({time:Date.now(),epoch:Player.lastAugReset,rows:[]}):'');root().writeToTextFile('Temp/post-nmi-background-request.txt' as TextFilePath,'');expect(Player.currentWork).toBeNull();
+ const wff=launch('work-for-factions.js',['--post-nmi-ui-cooperative','--crime-focus','--fast-crimes-only','--no-tail-windows','--no-bladeburner-check','--no-studying','--no-coding-contracts']);
+ if(!(await advancePost(()=>!!Player.currentWork,45000)))throw Error('real WFF new work missing '+JSON.stringify([...workerScripts.values()].map(w=>({name:w.name,logs:w.scriptRef.logs.slice(-20)}))));
+ expect(workerScripts.has(wff.pid)).toBe(true);expect(Player.focus).toBe(c.expectFocus);const work=Player.currentWork;expect(work).not.toBeNull();const before=work!.cyclesWorked;Player.processWork(5);expect(Player.currentWork).toBe(work);expect(work!.cyclesWorked).toBeGreaterThan(before);noErrors();obs=postObserve();console.log('POST_NMI_FIRST_ACTION_NATIVE_GATE '+JSON.stringify({kind:c.name,focus:Player.focus,type:work!.type,cycles:work!.cyclesWorked,nmiInstalled:false,hadSnapshot:!!c.omitted}));
+ }finally{obs?.restore();killAll();jest.useRealTimers()}
+},90000);

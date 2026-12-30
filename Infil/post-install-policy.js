@@ -1,5 +1,5 @@
 // Bitburner v3.0.2 only. Pure economic/admission policy; no game rewards are created.
-import { raidSafety } from './bootstrap-policy.js';
+import { CITY, raidSafety } from './bootstrap-policy.js';
 import { candidates, chooseAdaptivePlan, estimateMarket, sampleIncome } from './adaptive-policy.js';
 export const NMI='Neuroreceptor Management Implant';
 export const POST_RAID='/Temp/post-nmi-infiltration.txt';
@@ -17,6 +17,17 @@ export function raidLeaseActive(ns){return raidLeaseValid(readJson(ns,POST_RAID)
 // Check the lease again inside the temporary native helper, exactly before a UI-changing call.
 export function guardedUiCommand(command){return `(()=>{let r;try{r=JSON.parse(ns.read(${JSON.stringify(POST_RAID)})||'null')}catch{};if((${raidLeaseValid.toString()})(r))return false;return (${command})})()`}
 export function validBackgroundRequest(r,epoch,now=Date.now()){return !!r&&r.epoch===epoch&&r.goal===NMI&&Number.isFinite(r.time)&&Number.isFinite(r.until)&&r.time<=now&&r.until>now&&r.until-r.time<=90000;}
+// Only used for a NEW action of the explicitly tagged faction worker. It
+// never changes focus or stops an already running job. This closes the first
+// startup race before AP and the faction manager have emitted a raid request.
+export function reachableNmiProspect(player,quote,skip,mults){
+    if(!player?.factions?.includes('Tian Di Hui')||skip?.includes('Tian Di Hui')||!Array.isArray(quote)||quote.length!==5)return false;
+    const [owned,price,required,prereqs,rep]=quote;
+    if(!Array.isArray(owned)||owned.includes(NMI)||!Array.isArray(prereqs)||!prereqs.every(a=>owned.includes(a))||![price,required,rep,player.money].every(Number.isFinite))return false;
+    const moneyGap=price>player.money,repGap=required>rep;
+    if((!moneyGap&&!repGap)||(moneyGap&&!(mults?.InfiltrationMoney>0))||(repGap&&!(mults?.InfiltrationRep>0)))return false;
+    return (CITY[player.city]||[]).some(([name,security,floors])=>floors<=15&&raidSafety(player,{name,security,floors}).safe);
+}
 export function safePostWork(work,focused){return focused===false&&(work===null||['CRIME','FACTION','COMPANY','CLASS'].includes(work?.type))}
 export function uiSensitiveTool(path){return /(?:^|\/)(?:casino|ascend|work-for-factions|faction-manager|backdoor-all-servers(?:\.js\.backdoor-one)?|bladeburner|stanek|graft(?:ing)?|direct-infil|infiltrator|autoinfil)(?:\.js)?$/i.test(String(path))}
 export function classifyPostBlockers(running,{daemonMature=false,bladeburnerInactive=false}={}){
