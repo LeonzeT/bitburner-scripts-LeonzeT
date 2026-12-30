@@ -4079,7 +4079,7 @@ export async function main(ns) {
             // One actual bounded research upgrade may take the optional action slot.
             // Static requirements, normal maintenance and IPO readiness unchanged.
             const researchAction=tryPhase9ResearchUpgrade(ipoStageName);
-            const scaling = runPrivateStageScalingBatch(ipoStageName,null,researchAction?0:1,ipoMissingBefore.length>0&&!researchAction);
+            const scaling = researchAction ? {actions:[],reserve:getPrivateStageReserve(ipoStageName)} : runPrivateStageScalingBatch(ipoStageName,null,1,ipoMissingBefore.length>0);
             if(researchAction) log(ns,`  ${ipoActionLabel}: ${researchAction}`,false);
             for (const action of scaling.actions) {
                 log(ns, `  ${ipoActionLabel}: ${action} (reserve ${formatMoney(scaling.reserve)})`, false);
