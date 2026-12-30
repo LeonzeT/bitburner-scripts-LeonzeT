@@ -32,7 +32,7 @@
   "cleanup.js": "a6f578cf7ceb6482e87c403f521c58e39e64f0530a7387badb6840aaf3f54a7a",
   "coding-contracts.js": "91d8fc99ad2baf9ad5e62386efb68c39e130a91e24b29b03d555c91a0b40f906",
   "connect.js": "82f83135d4e2ed14531ee83fb17cdb66a5b7b09bb8cdab0c10c9b4e5a578a89b",
-  "corp/corp-autopilot.js": "b5f2c51dc3a3a7700c6e2ad422008c09349e5c7d280e43e17331dfc90aa24748",
+  "corp/corp-autopilot.js": "27c635cff377af354d2eb63ea4b8f4cd95aae0782de695137f4e9ac57e2d51bd",
   "corp/corp-constants.js": "411f64259ab1dac11260901de1354fea190a9ebecccea16ce64c0d3598430558",
   "corp/corp-debug-worker.js": "2bbda74632e2114b37fd371fbc4d99743bbb5f845de3c92b754ba033545f5a69",
   "corp/corp-morale-worker.js": "4531cca1efd7bdfc11b05aa8efdbcbb45d3c60279d56522eba34f65371e2959d",
