@@ -1,0 +1,1439 @@
+{
+  "ui-frozen-source-ap-chongqing-received-frozen-prebackdoored.jsonl": {
+    "completed": true,
+    "lastKind": "end-ap",
+    "observedWallSec": 246.99757647514343,
+    "observedReceipts": [
+      {
+        "sampleAt": 1798605512.6296785,
+        "receipt": {
+          "cash": 11782000,
+          "rep": 2124,
+          "faction": "CyberSec",
+          "reward": "rep",
+          "demand": 1,
+          "floors": 5,
+          "start": 1798605501174,
+          "navigationSteps": 3,
+          "lastNavigation": "canonical map selection (display title changed)",
+          "company": "Joe's Guns",
+          "completed": 1,
+          "successes": 5,
+          "failedStage": null,
+          "failedLevel": null,
+          "ended": 1798605511637,
+          "pid": 1979,
+          "error": null
+        },
+        "nativeRep": 2126.834644237966,
+        "nativeMoneyLedger": 0,
+        "nativeWork": "FACTION",
+        "nativeFocus": false,
+        "nativeBB": null
+      },
+      {
+        "sampleAt": 1798605539.027119,
+        "receipt": {
+          "cash": 11688000,
+          "rep": 2107,
+          "faction": "Tetrads",
+          "reward": "rep",
+          "demand": 0.9919499999999999,
+          "floors": 5,
+          "start": 1798605529560,
+          "navigationSteps": 2,
+          "lastNavigation": "canonical map selection (display title changed)",
+          "company": "Joe's Guns",
+          "completed": 1,
+          "successes": 5,
+          "failedStage": null,
+          "failedLevel": null,
+          "ended": 1798605538651,
+          "pid": 2722,
+          "error": null
+        },
+        "nativeRep": 2109.6516351249925,
+        "nativeMoneyLedger": 0,
+        "nativeWork": "FACTION",
+        "nativeFocus": false,
+        "nativeBB": null
+      },
+      {
+        "sampleAt": 1798605567.2332904,
+        "receipt": {
+          "cash": 11547000,
+          "rep": 2081,
+          "faction": "Slum Snakes",
+          "reward": "rep",
+          "demand": 0.98001,
+          "floors": 5,
+          "start": 1798605557657,
+          "navigationSteps": 2,
+          "lastNavigation": "canonical map selection (display title changed)",
+          "company": "Joe's Guns",
+          "completed": 1,
+          "successes": 5,
+          "failedStage": null,
+          "failedLevel": null,
+          "ended": 1798605566346,
+          "pid": 3419,
+          "error": null
+        },
+        "nativeRep": 2085.5134821145357,
+        "nativeMoneyLedger": 0,
+        "nativeWork": "FACTION",
+        "nativeFocus": false,
+        "nativeBB": null
+      },
+      {
+        "sampleAt": 1798605598.6305673,
+        "receipt": {
+          "cash": 49660000,
+          "rep": 5809,
+          "faction": "",
+          "reward": "money",
+          "demand": 0.96834,
+          "floors": 10,
+          "start": 1798605583733,
+          "navigationSteps": 2,
+          "lastNavigation": "exact company heading",
+          "company": "Alpha Enterprises",
+          "completed": 1,
+          "successes": 10,
+          "failedStage": null,
+          "failedLevel": null,
+          "ended": 1798605598102,
+          "pid": 5596,
+          "error": null
+        },
+        "nativeRep": null,
+        "nativeMoneyLedger": 49664633.31970159,
+        "nativeWork": "FACTION",
+        "nativeFocus": false,
+        "nativeBB": null
+      },
+      {
+        "sampleAt": 1798605633.0722141,
+        "receipt": {
+          "cash": 47759000,
+          "rep": 5587,
+          "faction": "",
+          "reward": "money",
+          "demand": 0.9312699999999999,
+          "floors": 10,
+          "start": 1798605615459,
+          "navigationSteps": 2,
+          "lastNavigation": "exact company heading",
+          "company": "Alpha Enterprises",
+          "completed": 1,
+          "successes": 10,
+          "failedStage": null,
+          "failedLevel": null,
+          "ended": 1798605632468,
+          "pid": 8852,
+          "error": null
+        },
+        "nativeRep": null,
+        "nativeMoneyLedger": 97431674.95098639,
+        "nativeWork": "FACTION",
+        "nativeFocus": false,
+        "nativeBB": null
+      },
+      {
+        "sampleAt": 1798605663.4531696,
+        "receipt": {
+          "cash": 10850000,
+          "rep": 1956,
+          "faction": "CyberSec",
+          "reward": "rep",
+          "demand": 0.9208799999999999,
+          "floors": 5,
+          "start": 1798605651537,
+          "navigationSteps": 2,
+          "lastNavigation": "canonical map selection (display title changed)",
+          "company": "Joe's Guns",
+          "completed": 1,
+          "successes": 5,
+          "failedStage": null,
+          "failedLevel": null,
+          "ended": 1798605662739,
+          "pid": 12598,
+          "error": null
+        },
+        "nativeRep": 4089.238941097773,
+        "nativeMoneyLedger": 97431674.95098639,
+        "nativeWork": "FACTION",
+        "nativeFocus": false,
+        "nativeBB": null
+      }
+    ],
+    "travel": [
+      {
+        "receipt": "{\"epoch\":1798603630469,\"nodeReset\":1798603630469,\"from\":\"Chongqing\",\"to\":\"Sector-12\",\"time\":1798605498332,\"success\":true}",
+        "sampleAt": 1798605498.3619127,
+        "city": "Sector-12",
+        "connected": null,
+        "otherMoneyLedger": -64400000,
+        "nativeBackdoors": null
+      }
+    ],
+    "yielded": [],
+    "nativeQueueFirst": null,
+    "nativeInstalledFirst": null,
+    "nativeBackdoorListChanges": [],
+    "pageErrors": [],
+    "nativeTerminal": {
+      "city": "Sector-12",
+      "connected": null,
+      "backdoors": null,
+      "money": 66216745.19940525,
+      "ledger": 97431674.95098639,
+      "factionRep": {
+        "Chongqing": 8.708333333333345,
+        "Tetrads": 2115.4016351249716,
+        "Slum Snakes": 2090.0968154478524,
+        "Tian Di Hui": 112.2601512655999,
+        "CyberSec": 4089.7806077644377
+      },
+      "work": "FACTION",
+      "focus": false,
+      "bb": null,
+      "raid": null,
+      "worker": false,
+      "lease": "{\"version\":1,\"phase\":\"closed\",\"pid\":12598,\"epoch\":1798603630469,\"nodeReset\":1798603630469,\"started\":1798605650446,\"until\":1798605740446,\"mode\":\"rep\",\"goal\":\"BitWire\",\"faction\":\"CyberSec\",\"company\":\"Joe's Guns\",\"ledgerBefore\":97431674.95098639,\"repBefore\":2132.584644237945,\"ended\":1798605664504,\"next\":1798605679504,\"uiReportedSuccess\":true,\"nativeGain\":1956.6959635264943,\"workspaceMoney\":66216745.19940525}",
+      "dialogs": [],
+      "queued": [],
+      "aug": [
+        {
+          "name": "Neuroreceptor Management Implant",
+          "level": 1
+        }
+      ]
+    }
+  },
+  "ui-fairness-source-ap-chongqing-received-fairness.jsonl": {
+    "completed": true,
+    "lastKind": "end-ap",
+    "observedWallSec": 368.29028940200806,
+    "observedReceipts": [
+      {
+        "sampleAt": 1798605610.0846682,
+        "receipt": {
+          "cash": 11782000,
+          "rep": 2124,
+          "faction": "Tetrads",
+          "reward": "rep",
+          "demand": 1,
+          "floors": 5,
+          "start": 1798605601660,
+          "navigationSteps": 3,
+          "lastNavigation": "canonical map selection (display title changed)",
+          "company": "Joe's Guns",
+          "completed": 1,
+          "successes": 5,
+          "failedStage": null,
+          "failedLevel": null,
+          "ended": 1798605609279,
+          "pid": 1929,
+          "error": null
+        },
+        "nativeRep": 2125.4679775713,
+        "nativeMoneyLedger": 0,
+        "nativeWork": "FACTION",
+        "nativeFocus": false,
+        "nativeBB": null
+      },
+      {
+        "sampleAt": 1798605672.9809704,
+        "receipt": {
+          "cash": 11753000,
+          "rep": 2118,
+          "faction": "Slum Snakes",
+          "reward": "rep",
+          "demand": 0.99751,
+          "floors": 5,
+          "start": 1798605659429,
+          "navigationSteps": 2,
+          "lastNavigation": "canonical map selection (display title changed)",
+          "company": "Joe's Guns",
+          "completed": 1,
+          "successes": 5,
+          "failedStage": null,
+          "failedLevel": null,
+          "ended": 1798605672077,
+          "pid": 3645,
+          "error": null
+        },
+        "nativeRep": 2122.8268260396676,
+        "nativeMoneyLedger": 0,
+        "nativeWork": "FACTION",
+        "nativeFocus": false,
+        "nativeBB": null
+      },
+      {
+        "sampleAt": 1798605824.3856,
+        "receipt": {
+          "cash": 11781000,
+          "rep": 2124,
+          "faction": "CyberSec",
+          "reward": "rep",
+          "demand": 0.99991,
+          "floors": 5,
+          "start": 1798605815171,
+          "navigationSteps": 2,
+          "lastNavigation": "canonical map selection (display title changed)",
+          "company": "Joe's Guns",
+          "completed": 1,
+          "successes": 5,
+          "failedStage": null,
+          "failedLevel": null,
+          "ended": 1798605823661,
+          "pid": 20010,
+          "error": null
+        },
+        "nativeRep": 2128.5454598299384,
+        "nativeMoneyLedger": 0,
+        "nativeWork": "FACTION",
+        "nativeFocus": false,
+        "nativeBB": null
+      },
+      {
+        "sampleAt": 1798605881.21803,
+        "receipt": {
+          "cash": 11749000,
+          "rep": 2118,
+          "faction": "CyberSec",
+          "reward": "rep",
+          "demand": 0.99712,
+          "floors": 5,
+          "start": 1798605872098,
+          "navigationSteps": 2,
+          "lastNavigation": "canonical map selection (display title changed)",
+          "company": "Joe's Guns",
+          "completed": 1,
+          "successes": 5,
+          "failedStage": null,
+          "failedLevel": null,
+          "ended": 1798605881137,
+          "pid": 25302,
+          "error": null
+        },
+        "nativeRep": 4248.529017590819,
+        "nativeMoneyLedger": 0,
+        "nativeWork": "FACTION",
+        "nativeFocus": false,
+        "nativeBB": null
+      }
+    ],
+    "travel": [
+      {
+        "receipt": "{\"epoch\":1798603728734,\"nodeReset\":1798603728734,\"from\":\"Chongqing\",\"to\":\"Sector-12\",\"time\":1798605598931,\"success\":true}",
+        "sampleAt": 1798605599.8752773,
+        "city": "Sector-12",
+        "connected": "home",
+        "otherMoneyLedger": -64400000,
+        "nativeBackdoors": [
+          "foodnstuff",
+          "harakiri-sushi",
+          "hong-fang-tea",
+          "joesguns",
+          "n00dles",
+          "nectar-net",
+          "sigma-cosmetics"
+        ]
+      }
+    ],
+    "yielded": [
+      {
+        "receipt": "{\"epoch\":1798603728734,\"nodeReset\":1798603728734,\"started\":1798605627178,\"time\":1798605639122}",
+        "sampleAt": 1798605639.4589772,
+        "city": "Sector-12",
+        "connected": "home",
+        "otherMoneyLedger": -64400000,
+        "nativeBackdoors": [
+          "foodnstuff",
+          "harakiri-sushi",
+          "hong-fang-tea",
+          "joesguns",
+          "n00dles",
+          "nectar-net",
+          "neo-net",
+          "sigma-cosmetics"
+        ]
+      },
+      {
+        "receipt": "{\"epoch\":1798603728734,\"nodeReset\":1798603728734,\"started\":1798605782758,\"time\":1798605805209}",
+        "sampleAt": 1798605805.2452211,
+        "city": "Sector-12",
+        "connected": "home",
+        "otherMoneyLedger": -64400000,
+        "nativeBackdoors": [
+          "CSEC",
+          "foodnstuff",
+          "harakiri-sushi",
+          "hong-fang-tea",
+          "iron-gym",
+          "joesguns",
+          "max-hardware",
+          "n00dles",
+          "nectar-net",
+          "neo-net",
+          "sigma-cosmetics",
+          "zer0"
+        ]
+      }
+    ],
+    "nativeQueueFirst": null,
+    "nativeInstalledFirst": null,
+    "nativeBackdoorListChanges": [
+      {
+        "sampleAt": 1798605534.1651015,
+        "installedBackdoors": [],
+        "connected": "home",
+        "activeBackdoorWorkers": []
+      },
+      {
+        "sampleAt": 1798605543.8060014,
+        "installedBackdoors": [
+          "n00dles"
+        ],
+        "connected": "foodnstuff",
+        "activeBackdoorWorkers": [
+          [
+            115,
+            "Tasks/backdoor-all-servers.js",
+            [
+              "--post-nmi-ui-cooperative"
+            ]
+          ],
+          [
+            293,
+            "Tasks/backdoor-all-servers.js.backdoor-one.js",
+            [
+              "foodnstuff"
+            ]
+          ]
+        ]
+      },
+      {
+        "sampleAt": 1798605547.8595545,
+        "installedBackdoors": [
+          "foodnstuff",
+          "n00dles"
+        ],
+        "connected": "sigma-cosmetics",
+        "activeBackdoorWorkers": [
+          [
+            115,
+            "Tasks/backdoor-all-servers.js",
+            [
+              "--post-nmi-ui-cooperative"
+            ]
+          ],
+          [
+            480,
+            "Tasks/backdoor-all-servers.js.backdoor-one.js",
+            [
+              "sigma-cosmetics"
+            ]
+          ]
+        ]
+      },
+      {
+        "sampleAt": 1798605553.0190024,
+        "installedBackdoors": [
+          "foodnstuff",
+          "n00dles",
+          "sigma-cosmetics"
+        ],
+        "connected": "joesguns",
+        "activeBackdoorWorkers": [
+          [
+            115,
+            "Tasks/backdoor-all-servers.js",
+            [
+              "--post-nmi-ui-cooperative"
+            ]
+          ],
+          [
+            602,
+            "Tasks/backdoor-all-servers.js.backdoor-one.js",
+            [
+              "joesguns"
+            ]
+          ]
+        ]
+      },
+      {
+        "sampleAt": 1798605560.135838,
+        "installedBackdoors": [
+          "foodnstuff",
+          "joesguns",
+          "n00dles",
+          "sigma-cosmetics"
+        ],
+        "connected": "nectar-net",
+        "activeBackdoorWorkers": [
+          [
+            115,
+            "Tasks/backdoor-all-servers.js",
+            [
+              "--post-nmi-ui-cooperative"
+            ]
+          ],
+          [
+            781,
+            "Tasks/backdoor-all-servers.js.backdoor-one.js",
+            [
+              "nectar-net"
+            ]
+          ]
+        ]
+      },
+      {
+        "sampleAt": 1798605571.2752955,
+        "installedBackdoors": [
+          "foodnstuff",
+          "joesguns",
+          "n00dles",
+          "nectar-net",
+          "sigma-cosmetics"
+        ],
+        "connected": "hong-fang-tea",
+        "activeBackdoorWorkers": [
+          [
+            115,
+            "Tasks/backdoor-all-servers.js",
+            [
+              "--post-nmi-ui-cooperative"
+            ]
+          ],
+          [
+            1126,
+            "Tasks/backdoor-all-servers.js.backdoor-one.js",
+            [
+              "hong-fang-tea"
+            ]
+          ]
+        ]
+      },
+      {
+        "sampleAt": 1798605583.454862,
+        "installedBackdoors": [
+          "foodnstuff",
+          "hong-fang-tea",
+          "joesguns",
+          "n00dles",
+          "nectar-net",
+          "sigma-cosmetics"
+        ],
+        "connected": "harakiri-sushi",
+        "activeBackdoorWorkers": [
+          [
+            115,
+            "Tasks/backdoor-all-servers.js",
+            [
+              "--post-nmi-ui-cooperative"
+            ]
+          ],
+          [
+            1497,
+            "Tasks/backdoor-all-servers.js.backdoor-one.js",
+            [
+              "harakiri-sushi"
+            ]
+          ]
+        ]
+      },
+      {
+        "sampleAt": 1798605598.8675575,
+        "installedBackdoors": [
+          "foodnstuff",
+          "harakiri-sushi",
+          "hong-fang-tea",
+          "joesguns",
+          "n00dles",
+          "nectar-net",
+          "sigma-cosmetics"
+        ],
+        "connected": "home",
+        "activeBackdoorWorkers": []
+      },
+      {
+        "sampleAt": 1798605639.4589772,
+        "installedBackdoors": [
+          "foodnstuff",
+          "harakiri-sushi",
+          "hong-fang-tea",
+          "joesguns",
+          "n00dles",
+          "nectar-net",
+          "neo-net",
+          "sigma-cosmetics"
+        ],
+        "connected": "home",
+        "activeBackdoorWorkers": []
+      },
+      {
+        "sampleAt": 1798605678.0228226,
+        "installedBackdoors": [
+          "CSEC",
+          "foodnstuff",
+          "harakiri-sushi",
+          "hong-fang-tea",
+          "joesguns",
+          "n00dles",
+          "nectar-net",
+          "neo-net",
+          "sigma-cosmetics"
+        ],
+        "connected": "zer0",
+        "activeBackdoorWorkers": [
+          [
+            5168,
+            "Tasks/backdoor-all-servers.js",
+            [
+              "--post-nmi-ui-cooperative"
+            ]
+          ],
+          [
+            5874,
+            "Tasks/backdoor-all-servers.js.backdoor-one.js",
+            [
+              "zer0"
+            ]
+          ]
+        ]
+      },
+      {
+        "sampleAt": 1798605717.3720279,
+        "installedBackdoors": [
+          "CSEC",
+          "foodnstuff",
+          "harakiri-sushi",
+          "hong-fang-tea",
+          "joesguns",
+          "n00dles",
+          "nectar-net",
+          "neo-net",
+          "sigma-cosmetics",
+          "zer0"
+        ],
+        "connected": "max-hardware",
+        "activeBackdoorWorkers": [
+          [
+            5168,
+            "Tasks/backdoor-all-servers.js",
+            [
+              "--post-nmi-ui-cooperative"
+            ]
+          ],
+          [
+            10756,
+            "Tasks/backdoor-all-servers.js.backdoor-one.js",
+            [
+              "max-hardware"
+            ]
+          ]
+        ]
+      },
+      {
+        "sampleAt": 1798605744.754097,
+        "installedBackdoors": [
+          "CSEC",
+          "foodnstuff",
+          "harakiri-sushi",
+          "hong-fang-tea",
+          "joesguns",
+          "max-hardware",
+          "n00dles",
+          "nectar-net",
+          "neo-net",
+          "sigma-cosmetics",
+          "zer0"
+        ],
+        "connected": "iron-gym",
+        "activeBackdoorWorkers": [
+          [
+            5168,
+            "Tasks/backdoor-all-servers.js",
+            [
+              "--post-nmi-ui-cooperative"
+            ]
+          ],
+          [
+            14495,
+            "Tasks/backdoor-all-servers.js.backdoor-one.js",
+            [
+              "iron-gym"
+            ]
+          ]
+        ]
+      },
+      {
+        "sampleAt": 1798605805.2452211,
+        "installedBackdoors": [
+          "CSEC",
+          "foodnstuff",
+          "harakiri-sushi",
+          "hong-fang-tea",
+          "iron-gym",
+          "joesguns",
+          "max-hardware",
+          "n00dles",
+          "nectar-net",
+          "neo-net",
+          "sigma-cosmetics",
+          "zer0"
+        ],
+        "connected": "home",
+        "activeBackdoorWorkers": []
+      },
+      {
+        "sampleAt": 1798605867.0998905,
+        "installedBackdoors": [
+          "CSEC",
+          "foodnstuff",
+          "harakiri-sushi",
+          "hong-fang-tea",
+          "iron-gym",
+          "joesguns",
+          "max-hardware",
+          "n00dles",
+          "nectar-net",
+          "neo-net",
+          "phantasy",
+          "sigma-cosmetics",
+          "zer0"
+        ],
+        "connected": "home",
+        "activeBackdoorWorkers": []
+      }
+    ],
+    "pageErrors": [],
+    "nativeTerminal": {
+      "city": "Sector-12",
+      "connected": "home",
+      "backdoors": [
+        "CSEC",
+        "foodnstuff",
+        "harakiri-sushi",
+        "hong-fang-tea",
+        "iron-gym",
+        "joesguns",
+        "max-hardware",
+        "n00dles",
+        "nectar-net",
+        "neo-net",
+        "phantasy",
+        "sigma-cosmetics",
+        "zer0"
+      ],
+      "money": 21477279.797384568,
+      "ledger": 0,
+      "factionRep": {
+        "Chongqing": 13.649999999999942,
+        "Tetrads": 2137.40131090459,
+        "Slum Snakes": 2132.1351593729673,
+        "Tian Di Hui": 176.976834139255,
+        "CyberSec": 4249.195684257491
+      },
+      "work": "FACTION",
+      "focus": false,
+      "bb": null,
+      "raid": null,
+      "worker": false,
+      "lease": "{\"version\":1,\"phase\":\"closed\",\"pid\":25302,\"epoch\":1798603728734,\"nodeReset\":1798603728734,\"started\":1798605870991,\"until\":1798605960991,\"mode\":\"rep\",\"goal\":\"BitWire\",\"faction\":\"CyberSec\",\"company\":\"Joe's Guns\",\"ledgerBefore\":0,\"repBefore\":2130.462126496598,\"ended\":1798605883040,\"next\":1798605898040,\"uiReportedSuccess\":true,\"nativeGain\":2118.1502244275553,\"workspaceMoney\":21477279.797384568}",
+      "dialogs": [],
+      "queued": [],
+      "aug": [
+        {
+          "name": "Neuroreceptor Management Implant",
+          "level": 1
+        }
+      ]
+    }
+  },
+  "ui-fairness-source-ap-bbactive-fresh-received-fairness.jsonl": {
+    "completed": true,
+    "lastKind": "end-ap",
+    "observedWallSec": 112.26314759254456,
+    "observedReceipts": [],
+    "travel": [],
+    "yielded": [],
+    "nativeQueueFirst": null,
+    "nativeInstalledFirst": null,
+    "nativeBackdoorListChanges": [
+      {
+        "sampleAt": 1798605581.5084586,
+        "installedBackdoors": [],
+        "connected": "home",
+        "activeBackdoorWorkers": []
+      },
+      {
+        "sampleAt": 1798605589.3151278,
+        "installedBackdoors": [
+          "n00dles"
+        ],
+        "connected": "foodnstuff",
+        "activeBackdoorWorkers": [
+          [
+            123,
+            "Tasks/backdoor-all-servers.js",
+            [
+              "--post-nmi-ui-cooperative"
+            ]
+          ],
+          [
+            346,
+            "Tasks/backdoor-all-servers.js.backdoor-one.js",
+            [
+              "foodnstuff"
+            ]
+          ]
+        ]
+      },
+      {
+        "sampleAt": 1798605593.357507,
+        "installedBackdoors": [
+          "foodnstuff",
+          "n00dles"
+        ],
+        "connected": "sigma-cosmetics",
+        "activeBackdoorWorkers": [
+          [
+            123,
+            "Tasks/backdoor-all-servers.js",
+            [
+              "--post-nmi-ui-cooperative"
+            ]
+          ],
+          [
+            466,
+            "Tasks/backdoor-all-servers.js.backdoor-one.js",
+            [
+              "sigma-cosmetics"
+            ]
+          ]
+        ]
+      },
+      {
+        "sampleAt": 1798605598.4097352,
+        "installedBackdoors": [
+          "foodnstuff",
+          "n00dles",
+          "sigma-cosmetics"
+        ],
+        "connected": "joesguns",
+        "activeBackdoorWorkers": [
+          [
+            123,
+            "Tasks/backdoor-all-servers.js",
+            [
+              "--post-nmi-ui-cooperative"
+            ]
+          ],
+          [
+            710,
+            "Tasks/backdoor-all-servers.js.backdoor-one.js",
+            [
+              "joesguns"
+            ]
+          ]
+        ]
+      },
+      {
+        "sampleAt": 1798605605.4901006,
+        "installedBackdoors": [
+          "foodnstuff",
+          "joesguns",
+          "n00dles",
+          "sigma-cosmetics"
+        ],
+        "connected": "nectar-net",
+        "activeBackdoorWorkers": [
+          [
+            123,
+            "Tasks/backdoor-all-servers.js",
+            [
+              "--post-nmi-ui-cooperative"
+            ]
+          ],
+          [
+            897,
+            "Tasks/backdoor-all-servers.js.backdoor-one.js",
+            [
+              "nectar-net"
+            ]
+          ]
+        ]
+      },
+      {
+        "sampleAt": 1798605616.582808,
+        "installedBackdoors": [
+          "foodnstuff",
+          "joesguns",
+          "n00dles",
+          "nectar-net",
+          "sigma-cosmetics"
+        ],
+        "connected": "hong-fang-tea",
+        "activeBackdoorWorkers": [
+          [
+            123,
+            "Tasks/backdoor-all-servers.js",
+            [
+              "--post-nmi-ui-cooperative"
+            ]
+          ],
+          [
+            1308,
+            "Tasks/backdoor-all-servers.js.backdoor-one.js",
+            [
+              "hong-fang-tea"
+            ]
+          ]
+        ]
+      },
+      {
+        "sampleAt": 1798605629.712802,
+        "installedBackdoors": [
+          "foodnstuff",
+          "hong-fang-tea",
+          "joesguns",
+          "n00dles",
+          "nectar-net",
+          "sigma-cosmetics"
+        ],
+        "connected": "harakiri-sushi",
+        "activeBackdoorWorkers": [
+          [
+            123,
+            "Tasks/backdoor-all-servers.js",
+            [
+              "--post-nmi-ui-cooperative"
+            ]
+          ],
+          [
+            1657,
+            "Tasks/backdoor-all-servers.js.backdoor-one.js",
+            [
+              "harakiri-sushi"
+            ]
+          ]
+        ]
+      },
+      {
+        "sampleAt": 1798605645.1566305,
+        "installedBackdoors": [
+          "foodnstuff",
+          "harakiri-sushi",
+          "hong-fang-tea",
+          "joesguns",
+          "n00dles",
+          "nectar-net",
+          "sigma-cosmetics"
+        ],
+        "connected": "home",
+        "activeBackdoorWorkers": []
+      },
+      {
+        "sampleAt": 1798605679.5888107,
+        "installedBackdoors": [
+          "foodnstuff",
+          "harakiri-sushi",
+          "hong-fang-tea",
+          "joesguns",
+          "n00dles",
+          "nectar-net",
+          "neo-net",
+          "sigma-cosmetics"
+        ],
+        "connected": "CSEC",
+        "activeBackdoorWorkers": [
+          [
+            2354,
+            "Tasks/backdoor-all-servers.js",
+            [
+              "--post-nmi-ui-cooperative"
+            ]
+          ],
+          [
+            3213,
+            "Tasks/backdoor-all-servers.js.backdoor-one.js",
+            [
+              "CSEC"
+            ]
+          ]
+        ]
+      },
+      {
+        "sampleAt": 1798605684.638725,
+        "installedBackdoors": [
+          "CSEC",
+          "foodnstuff",
+          "harakiri-sushi",
+          "hong-fang-tea",
+          "joesguns",
+          "n00dles",
+          "nectar-net",
+          "neo-net",
+          "sigma-cosmetics"
+        ],
+        "connected": "zer0",
+        "activeBackdoorWorkers": [
+          [
+            2354,
+            "Tasks/backdoor-all-servers.js",
+            [
+              "--post-nmi-ui-cooperative"
+            ]
+          ],
+          [
+            3356,
+            "Tasks/backdoor-all-servers.js.backdoor-one.js",
+            [
+              "zer0"
+            ]
+          ]
+        ]
+      }
+    ],
+    "pageErrors": [],
+    "nativeTerminal": {
+      "city": "Sector-12",
+      "connected": "zer0",
+      "backdoors": [
+        "CSEC",
+        "foodnstuff",
+        "harakiri-sushi",
+        "hong-fang-tea",
+        "joesguns",
+        "n00dles",
+        "nectar-net",
+        "neo-net",
+        "sigma-cosmetics"
+      ],
+      "money": 17710500,
+      "ledger": 0,
+      "factionRep": {
+        "Sector-12": 2.999999999999998,
+        "Tian Di Hui": 6.287487179487189
+      },
+      "work": null,
+      "focus": false,
+      "bb": {
+        "type": "Contracts",
+        "name": "Tracking"
+      },
+      "raid": null,
+      "worker": false,
+      "lease": "{\"version\":1,\"phase\":\"closed\",\"pid\":2,\"epoch\":1798605455979,\"nodeReset\":1798605455979,\"started\":1798605674101,\"until\":1798605764101,\"mode\":\"rep\",\"goal\":\"Wired Reflexes\",\"faction\":\"Sector-12\",\"company\":\"Joe's Guns\",\"ended\":1798605674102,\"next\":1798605704101}",
+      "dialogs": [
+        "You received a faction invitation.\n\nWould you like to join Sector-12?\n\n\nJoining this faction will prevent you from joining its enemies until you next install augmentations.\nSector-12 is enemies with:\n\nChongqing\n\nNew Tokyo\n\nIshima\n\nVolhaven\n\n\nJoin\nDecide later"
+      ],
+      "queued": [],
+      "aug": [
+        {
+          "name": "Neuroreceptor Management Implant",
+          "level": 1
+        }
+      ]
+    }
+  },
+  "ui-fairness-source-ap-nmi-bbidle-chongqing-received-fairness-fastinstall.jsonl": {
+    "completed": true,
+    "lastKind": "end-ap",
+    "observedWallSec": 188.0806803703308,
+    "observedReceipts": [
+      {
+        "sampleAt": 1798605648.5328488,
+        "receipt": {
+          "cash": 11787000,
+          "rep": 2124,
+          "faction": "Tian Di Hui",
+          "reward": "rep",
+          "demand": 1,
+          "floors": 5,
+          "start": 1798605641366,
+          "navigationSteps": 3,
+          "lastNavigation": "canonical map selection (display title changed)",
+          "company": "Joe's Guns",
+          "completed": 1,
+          "successes": 5,
+          "failedStage": null,
+          "failedLevel": null,
+          "ended": 1798605647999,
+          "pid": 2229,
+          "error": null
+        },
+        "nativeRep": 76949.84242381026,
+        "nativeMoneyLedger": 0,
+        "nativeWork": "FACTION",
+        "nativeFocus": false,
+        "nativeBB": null
+      }
+    ],
+    "travel": [
+      {
+        "receipt": "{\"epoch\":1798603768337,\"nodeReset\":1798603768337,\"from\":\"Chongqing\",\"to\":\"Sector-12\",\"time\":1798605638628,\"success\":true}",
+        "sampleAt": 1798605639.4429564,
+        "city": "Sector-12",
+        "connected": "home",
+        "otherMoneyLedger": -364400000,
+        "nativeBackdoors": [
+          "foodnstuff",
+          "harakiri-sushi",
+          "hong-fang-tea",
+          "joesguns",
+          "n00dles",
+          "nectar-net",
+          "sigma-cosmetics"
+        ]
+      }
+    ],
+    "yielded": [],
+    "nativeQueueFirst": {
+      "money": 80646661.95550866,
+      "queued": [
+        {
+          "level": 1,
+          "name": "Neuroreceptor Management Implant"
+        },
+        {
+          "level": 1,
+          "name": "Nanofiber Weave"
+        },
+        {
+          "level": 1,
+          "name": "NeuroFlux Governor"
+        },
+        {
+          "level": 2,
+          "name": "NeuroFlux Governor"
+        },
+        {
+          "level": 3,
+          "name": "NeuroFlux Governor"
+        },
+        {
+          "level": 4,
+          "name": "NeuroFlux Governor"
+        },
+        {
+          "level": 5,
+          "name": "NeuroFlux Governor"
+        }
+      ],
+      "rep": 76952.75593715387,
+      "aug": [
+        {
+          "name": "Speech Processor Implant",
+          "level": 1
+        },
+        {
+          "name": "Social Negotiation Assistant (S.N.A)",
+          "level": 1
+        },
+        {
+          "name": "Nuoptimal Nootropic Injector Implant",
+          "level": 1
+        },
+        {
+          "name": "ADR-V1 Pheromone Gene",
+          "level": 1
+        },
+        {
+          "name": "Speech Enhancement",
+          "level": 1
+        },
+        {
+          "name": "Wired Reflexes",
+          "level": 1
+        }
+      ],
+      "sampleAt": 1798605661.7254374
+    },
+    "nativeInstalledFirst": {
+      "money": 1262,
+      "queued": [],
+      "rep": 0,
+      "aug": [
+        {
+          "name": "Speech Processor Implant",
+          "level": 1
+        },
+        {
+          "name": "Social Negotiation Assistant (S.N.A)",
+          "level": 1
+        },
+        {
+          "name": "Nuoptimal Nootropic Injector Implant",
+          "level": 1
+        },
+        {
+          "name": "ADR-V1 Pheromone Gene",
+          "level": 1
+        },
+        {
+          "name": "Speech Enhancement",
+          "level": 1
+        },
+        {
+          "name": "Wired Reflexes",
+          "level": 1
+        },
+        {
+          "level": 1,
+          "name": "Neuroreceptor Management Implant"
+        },
+        {
+          "level": 1,
+          "name": "Nanofiber Weave"
+        },
+        {
+          "level": 5,
+          "name": "NeuroFlux Governor"
+        }
+      ],
+      "dialogs": [
+        "You slowly drift to sleep as scientists put you under in order to install the following Augmentations:\nNeuroreceptor Management Implant\nNanofiber Weave\nNeuroFlux Governor - 5\n\nYou wake up in your home... you feel different..."
+      ],
+      "sampleAt": 1798605664.8692784
+    },
+    "nativeBackdoorListChanges": [
+      {
+        "sampleAt": 1798605574.4665577,
+        "installedBackdoors": [],
+        "connected": "home",
+        "activeBackdoorWorkers": []
+      },
+      {
+        "sampleAt": 1798605582.801685,
+        "installedBackdoors": [
+          "n00dles"
+        ],
+        "connected": "foodnstuff",
+        "activeBackdoorWorkers": [
+          [
+            129,
+            "Tasks/backdoor-all-servers.js",
+            [
+              "--post-nmi-ui-cooperative"
+            ]
+          ],
+          [
+            338,
+            "Tasks/backdoor-all-servers.js.backdoor-one.js",
+            [
+              "foodnstuff"
+            ]
+          ]
+        ]
+      },
+      {
+        "sampleAt": 1798605586.8420365,
+        "installedBackdoors": [
+          "foodnstuff",
+          "n00dles"
+        ],
+        "connected": "foodnstuff",
+        "activeBackdoorWorkers": [
+          [
+            129,
+            "Tasks/backdoor-all-servers.js",
+            [
+              "--post-nmi-ui-cooperative"
+            ]
+          ]
+        ]
+      },
+      {
+        "sampleAt": 1798605591.8985448,
+        "installedBackdoors": [
+          "foodnstuff",
+          "n00dles",
+          "sigma-cosmetics"
+        ],
+        "connected": "joesguns",
+        "activeBackdoorWorkers": [
+          [
+            129,
+            "Tasks/backdoor-all-servers.js",
+            [
+              "--post-nmi-ui-cooperative"
+            ]
+          ],
+          [
+            827,
+            "Tasks/backdoor-all-servers.js.backdoor-one.js",
+            [
+              "joesguns"
+            ]
+          ]
+        ]
+      },
+      {
+        "sampleAt": 1798605598.9712443,
+        "installedBackdoors": [
+          "foodnstuff",
+          "joesguns",
+          "n00dles",
+          "sigma-cosmetics"
+        ],
+        "connected": "nectar-net",
+        "activeBackdoorWorkers": [
+          [
+            129,
+            "Tasks/backdoor-all-servers.js",
+            [
+              "--post-nmi-ui-cooperative"
+            ]
+          ],
+          [
+            1030,
+            "Tasks/backdoor-all-servers.js.backdoor-one.js",
+            [
+              "nectar-net"
+            ]
+          ]
+        ]
+      },
+      {
+        "sampleAt": 1798605611.0884094,
+        "installedBackdoors": [
+          "foodnstuff",
+          "joesguns",
+          "n00dles",
+          "nectar-net",
+          "sigma-cosmetics"
+        ],
+        "connected": "hong-fang-tea",
+        "activeBackdoorWorkers": [
+          [
+            129,
+            "Tasks/backdoor-all-servers.js",
+            [
+              "--post-nmi-ui-cooperative"
+            ]
+          ],
+          [
+            1447,
+            "Tasks/backdoor-all-servers.js.backdoor-one.js",
+            [
+              "hong-fang-tea"
+            ]
+          ]
+        ]
+      },
+      {
+        "sampleAt": 1798605623.2451992,
+        "installedBackdoors": [
+          "foodnstuff",
+          "hong-fang-tea",
+          "joesguns",
+          "n00dles",
+          "nectar-net",
+          "sigma-cosmetics"
+        ],
+        "connected": "harakiri-sushi",
+        "activeBackdoorWorkers": [
+          [
+            129,
+            "Tasks/backdoor-all-servers.js",
+            [
+              "--post-nmi-ui-cooperative"
+            ]
+          ],
+          [
+            1789,
+            "Tasks/backdoor-all-servers.js.backdoor-one.js",
+            [
+              "harakiri-sushi"
+            ]
+          ]
+        ]
+      },
+      {
+        "sampleAt": 1798605638.4362016,
+        "installedBackdoors": [
+          "foodnstuff",
+          "harakiri-sushi",
+          "hong-fang-tea",
+          "joesguns",
+          "n00dles",
+          "nectar-net",
+          "sigma-cosmetics"
+        ],
+        "connected": "home",
+        "activeBackdoorWorkers": []
+      },
+      {
+        "sampleAt": 1798605664.8690655,
+        "installedBackdoors": [],
+        "connected": "home",
+        "activeBackdoorWorkers": []
+      }
+    ],
+    "pageErrors": [],
+    "nativeTerminal": {
+      "city": "Sector-12",
+      "connected": "home",
+      "backdoors": [],
+      "money": 1262,
+      "ledger": 0,
+      "factionRep": {},
+      "work": null,
+      "focus": false,
+      "bb": {
+        "type": "General",
+        "name": "Field Analysis"
+      },
+      "raid": null,
+      "worker": false,
+      "lease": "{\"version\":1,\"phase\":\"closed\",\"pid\":1,\"epoch\":1798605664093,\"nodeReset\":1798603768337,\"started\":1798605755415,\"until\":1798605845415,\"mode\":\"money\",\"goal\":null,\"faction\":null,\"company\":\"Joe's Guns\",\"ended\":1798605755417,\"next\":1798605785415}",
+      "dialogs": [
+        "You slowly drift to sleep as scientists put you under in order to install the following Augmentations:\nNeuroreceptor Management Implant\nNanofiber Weave\nNeuroFlux Governor - 5\n\nYou wake up in your home... you feel different..."
+      ],
+      "queued": [],
+      "aug": [
+        {
+          "name": "Speech Processor Implant",
+          "level": 1
+        },
+        {
+          "name": "Social Negotiation Assistant (S.N.A)",
+          "level": 1
+        },
+        {
+          "name": "Nuoptimal Nootropic Injector Implant",
+          "level": 1
+        },
+        {
+          "name": "ADR-V1 Pheromone Gene",
+          "level": 1
+        },
+        {
+          "name": "Speech Enhancement",
+          "level": 1
+        },
+        {
+          "name": "Wired Reflexes",
+          "level": 1
+        },
+        {
+          "level": 1,
+          "name": "Neuroreceptor Management Implant"
+        },
+        {
+          "level": 1,
+          "name": "Nanofiber Weave"
+        },
+        {
+          "level": 5,
+          "name": "NeuroFlux Governor"
+        }
+      ]
+    }
+  }
+}
