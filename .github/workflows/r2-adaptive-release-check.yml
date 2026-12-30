@@ -25,7 +25,221 @@ jobs:
           base=66299fe4a8c1d1822f592df60e822eb18685f657
           git merge-base --is-ancestor "$base" HEAD
           test "$(git diff --name-only "$base" HEAD | sort | tr '\n' ' ')" = "autopilot.js corp/corp-price-worker-adaptive.js corp/corp-round2-wait-adaptive.js corp/corp-round2-wait.js corp/r2-adaptive-policy.js manifest.json "
-          git -c core.whitespace=cr-at-eol diff --check "$base" HEAD
+          git -c core.whitespace=cr-at-eol diff --check "$base" HEAD -- . ':!corp/corp-round2-wait-adaptive.js'
+          # Copied validated source has ten identical existing trailing-space lines;
+          # reject additions instead of rewriting previously validated production body.
+          git show ffc3a66a40ff478218ef083402453dab608c66ed:corp/corp-round2-wait.js > /tmp/validated-r2-wait.js
+          python - <<'PY'
+          from pathlib import Path
+          import re
+          def inherited(p):return [x for x in Path(p).read_text().splitlines() if re.search(r'[ \t]
+          test "$(git hash-object manifest.json)" = 0fc4f0b8524ceb62604e695709e25200ba891ab7
+          for f in autopilot.js corp/corp-price-worker-adaptive.js corp/corp-round2-wait-adaptive.js corp/corp-round2-wait.js corp/r2-adaptive-policy.js;do node --check "$f"; done
+          test "$(git hash-object autopilot.js)" = 8bd3597645b8a99f397420f57d433dfde86d427f
+          test "$(git hash-object corp/corp-round2-wait.js)" = 52fb223376f467444b5c584d153287713651a064
+          test "$(git hash-object corp/corp-round2-wait-adaptive.js)" = 11f8c2450e3499e94b8359e618b6b45f760251c1
+          test "$(git hash-object corp/corp-price-worker-adaptive.js)" = a20514e8723cb3ba1f3abe2ea7b8783b8584364d
+          test "$(git hash-object corp/r2-adaptive-policy.js)" = e99bde516dfc53bf964a9ac578d65fcf5bdee6d2
+          cat > .release-verify.mjs <<'JS'
+          import assert from "node:assert/strict";
+          import { readFileSync } from "node:fs";
+          import { execFileSync } from "node:child_process";
+          import { createHash } from "node:crypto";
+          import { main as sync } from "./sync.js";
+          
+          const base = "66299fe4a8c1d1822f592df60e822eb18685f657";
+          const branch = "8c4f9d9e0ca301ca26ad56bb4b590a47c912b45f";
+          assert.equal(execFileSync("git",["rev-parse","HEAD"],{encoding:"utf8"}).trim(),branch);
+          const source = path => readFileSync(path, "utf8");
+          const previous = path => execFileSync("git",["show",base+":"+path],{encoding:"utf8"});
+          const sha = s => createHash("sha256").update(s.replace(/^\uFEFF/,"").replace(/\r\n?/g,"\n"),"utf8").digest("hex");
+          const before = JSON.parse(previous("manifest.json")), after = JSON.parse(source("manifest.json"));
+          assert.deepEqual(Object.keys(after).filter(p=>!Object.hasOwn(before,p)).sort(),['corp/corp-price-worker-adaptive.js','corp/corp-round2-wait-adaptive.js','corp/r2-adaptive-policy.js']);
+          assert.ok(Object.keys(before).every(p=>Object.hasOwn(after,p)));
+          const changes = Object.keys(after).filter(path=>before[path]!==after[path]).sort();
+          assert.deepEqual(changes,['autopilot.js','corp/corp-price-worker-adaptive.js','corp/corp-round2-wait-adaptive.js','corp/corp-round2-wait.js','corp/r2-adaptive-policy.js']);
+          assert.equal(Object.keys(after).length,130);
+          const baseContents=new Map(),candidateContents=new Map();
+          for (const path of Object.keys(after)) {
+              const fresh=source(path);
+              if(Object.hasOwn(before,path)){const old=previous(path);assert.equal(sha(old),before[path],"stale stable digest: "+path);baseContents.set(path,old);}
+              assert.equal(sha(fresh),after[path],"stale candidate digest: "+path);
+              candidateContents.set(path,fresh);
+          }
+          const savedConfig=JSON.stringify([["corp-mode","self"],["corp-liquidity-pilot",true],["disable-auto-destroy-bn",true],["no-tail-windows",true]]);
+          baseContents.set("autopilot.js.config.txt",savedConfig);
+          const originalInstaller=baseContents.get("sync.js");
+          const fetches=[],logs=[],stage="/Temp/sync-42.txt";
+          const ns={
+              args:[branch],pid:42,
+              getHostname:()=> "home",
+              tprint:s=>logs.push(String(s)),
+              read:file=>baseContents.get(file)??"",
+              write:(file,data,mode)=>{assert.equal(mode,"w");baseContents.set(file,data);},
+              rm:file=>baseContents.delete(file),
+              wget:async(url,file,host)=>{
+                  assert.equal(host,"home");
+                  assert.equal(file,stage);
+                  const prefix="https://raw.githubusercontent.com/LeonzeT/bitburner-scripts-LeonzeT/"+branch+"/";
+                  assert.ok(url.startsWith(prefix),url);
+                  const path=url.slice(prefix.length).split("?")[0];
+                  fetches.push(path);
+                  const data=path==="manifest.json"?source(path):candidateContents.get(path);
+                  if(data===undefined)return false;
+                  baseContents.set(file,data);
+                  return true;
+              }
+          };
+          await sync(ns);
+          assert.deepEqual(fetches,["manifest.json",...Object.keys(after).filter(path=>changes.includes(path))]);
+          assert.equal(baseContents.get("autopilot.js.config.txt"),savedConfig);
+          assert.equal(baseContents.get("sync.js"),originalInstaller);
+          assert.ok(!baseContents.has(stage),"staged download not removed");
+          assert.ok(logs.some(s=>s.includes("5 updated")&&s.includes("0 failed")),logs);
+          for(const [path,content] of candidateContents)assert.equal(baseContents.get(path),content,path);
+          console.log("R2_ADAPTIVE_SYNC_PACKAGE_GATE "+JSON.stringify({managed:Object.keys(after).length,changed:changes,logs,configPreserved:true}));
+          const supportedConfig=JSON.stringify([["corp-mode","self"],["corp-liquidity-pilot",true],["disable-auto-destroy-bn",true],["no-tail-windows",true],["frontload-home-pilot",true],["corp-r2-policy","adaptive"]]);
+          baseContents.set("autopilot.js.config.txt",supportedConfig);
+          fetches.length=0;logs.length=0;
+          await sync(ns);
+          assert.deepEqual(fetches,["manifest.json"]);
+          assert.ok(logs.some(s=>s.includes("0 updated")&&s.includes("0 failed")),logs);
+          assert.equal(baseContents.get("autopilot.js.config.txt"),supportedConfig);
+          assert.ok(!baseContents.has(stage));
+          console.log("R2_ADAPTIVE_SYNC_REPEAT_GATE "+JSON.stringify({logs,configPreserved:true}));
+          
+          JS
+          node .release-verify.mjs | tee review-evidence/sync.log
+          rm .release-verify.mjs
+      - name: All45 prior native cases and actual R3 positive and opposite proof
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          root="$PWD"
+          engine="$RUNNER_TEMP/round1-trim-release-engine"
+          git clone --quiet --depth 1 --branch v3.0.2 https://github.com/bitburner-official/bitburner-src.git "$engine"
+          test "$(git -C "$engine" rev-parse HEAD)" = 5b36fe243bf74d3b667a9224f3a8579e61b24f28
+          cfg=fe4edaa62204a3200f866869f83a19520edf90e6
+          liq=cb9c6cce989931309e2b62301eedb82e6b57d040
+          front=334911df81462c30c057afba842c6a1a7f18346c
+          trim=db139e720fb1408badbd5759bfad82e5a6ffc50d
+          git show "$cfg:tools/config-validation-review/NativeAugDefault.test.ts" > "$engine/test/jest/NativeAugDefault.test.ts"
+          git show "$liq:tools/corp-liquidity-review/NativeCorpLiquidity.test.ts" > "$engine/test/jest/NativeCorpLiquidity.test.ts"
+          git show "$front:tools/frontload-live-review/NativeFrontloadLive.test.ts" > "$engine/test/jest/NativeFrontloadLive.test.ts"
+          git show "$trim:tools/round1-trim-review/NativeRound1Trim.test.ts" > "$engine/test/jest/NativeRound1Trim.test.ts"
+          git show "$liq:tools/corp-liquidity-review/RunnerSeedBootstrap.cjs" > "$engine/test/jest/RunnerSeedBootstrap.cjs"
+          git show "$liq:tools/corp-liquidity-review/jest.runner-rng.config.cjs" > "$engine/jest.runner-rng.config.cjs"
+          test "$(git hash-object "$engine/test/jest/NativeRound1Trim.test.ts")" = 21ce2b686195d4fdd0c7e60e3a1ea141503a8a0e
+          git show b06c01209e5b7719408e7da812165eb99d8a554f:tools/round2-lexical-review/NativeRound2Lexical.test.ts > "$engine/test/jest/NativeRound2Lexical.test.ts"
+          git show 30db87d04fcde65443e3f8a66b76c921e4883f99:tools/corp-only-harness/NativeCorpRound1.test.ts > "$engine/test/jest/NativeCorpRound1.test.ts"
+          cd "$engine"
+          npm ci --cache "$RUNNER_TEMP/round1-trim-release-npm-cache" --ignore-scripts --no-audit --no-fund > "$root/review-evidence/npm.log" 2>&1
+          node - <<'JS'
+          const fs=require('node:fs');
+          const pkg='node_modules/@sinonjs/fake-timers/package.json';
+          if(JSON.parse(fs.readFileSync(pkg,'utf8')).version!=='10.3.0')throw Error('Unexpected fake-timers version');
+          const file='node_modules/@sinonjs/fake-timers/src/fake-timers-src.js';
+          const source=fs.readFileSync(file,'utf8');
+          const anchor='const originalSetTimeout = _global.setImmediate || _global.setTimeout;';
+          if(source.split(anchor).length!==2)throw Error('Unexpected timer-source anchor');
+          fs.writeFileSync(file,source.replace(anchor,'const originalSetTimeout = require("node:timers").setImmediate;'));
+          JS
+          export HACK_SCRIPTS="$root"
+          timeout --kill-after=10s 10m ./node_modules/.bin/jest --config "$engine/jest.runner-rng.config.cjs" --runInBand test/jest/NativeRound2Lexical.test.ts test/jest/NativeRound1Trim.test.ts test/jest/NativeFrontloadLive.test.ts test/jest/NativeAugDefault.test.ts test/jest/NativeCorpLiquidity.test.ts 2>&1 | tee "$root/review-evidence/native.log"
+          test "$(grep -c 'ROUND1_NATIVE_RECOVERY {' "$root/review-evidence/native.log")" = 1
+          test "$(grep -c 'ROUND1_NATIVE_FLOOR {' "$root/review-evidence/native.log")" = 1
+          test "$(grep -c 'AUG_DEFAULT_NATIVE_CASE {' "$root/review-evidence/native.log")" = 25
+          test "$(grep -c 'CONFIG_REJECTION_NATIVE {' "$root/review-evidence/native.log")" = 2
+          test "$(grep -c 'CONFIG_VALID_NATIVE {' "$root/review-evidence/native.log")" = 2
+          test "$(grep -c 'CORP_NATIVE_FIXTURE {' "$root/review-evidence/native.log")" = 2
+          test "$(grep -c 'CORP_OFF_NATIVE {' "$root/review-evidence/native.log")" = 1
+          test "$(grep -c 'CORP_GUARD_NATIVE ' "$root/review-evidence/native.log")" = 1
+          test "$(grep -c 'CORP_INSUFFICIENT_NATIVE {' "$root/review-evidence/native.log")" = 1
+          test "$(grep -c 'FRONTLOAD_NATIVE_SUCCESS {' "$root/review-evidence/native.log")" = 1
+          test "$(grep -c 'FRONTLOAD_NEGATIVE_NATIVE {' "$root/review-evidence/native.log")" = 3
+          test "$(grep -c 'FRONTLOAD_INITIAL_REJECT {' "$root/review-evidence/native.log")" = 8
+          test "$(grep -c 'FRONTLOAD_OFF_NATIVE {' "$root/review-evidence/native.log")" = 1
+          test "$(grep -c 'FRONTLOAD_PRELAUNCH_ABORT {' "$root/review-evidence/native.log")" = 1
+          test "$(grep -c 'FRONTLOAD_RESET_REJECT {' "$root/review-evidence/native.log")" = 2
+          test "$(grep -c 'FRONTLOAD_CORE_REJECT {' "$root/review-evidence/native.log")" = 1
+          test "$(grep -c 'FRONTLOAD_STOCK_REJECT {' "$root/review-evidence/native.log")" = 1
+          test "$(grep -c 'ROUND2_NATIVE_HANDOFF {' "$root/review-evidence/native.log")" = 1
+          echo 'ROUND1_INPUT_HEADROOM_PRIOR_GATE 43 previous native cases' | tee "$root/review-evidence/gate.txt"
+          export CORP_RESULT_DIR="$root/review-evidence" HACK_SEED=0 CORP_HORIZON=7200 CORP_CASE=3-fresh CORP_JOURNAL=1
+          timeout --kill-after=10s 7m ./node_modules/.bin/jest --config "$engine/jest.runner-rng.config.cjs" --runInBand test/jest/NativeCorpRound1.test.ts 2>&1 | tee "$root/review-evidence/freeze-rescue.log"
+          python - <<'PY'
+          import json,os
+          d=json.load(open(os.environ['CORP_RESULT_DIR']+'/3-fresh.json'))
+          r=d['result']
+          assert r['terminal']=='accepted-and-handoff' and r['accepted']['observed']['seconds']==1038.2 and r['accepted']['observed']['funds']==390984868771.5179
+          assert not r['errors'] and not r['consoleErrors']
+          f=next(x for x in d['logJournal'] if 'freeze=on' in x['line'])
+          assert f['at']==895.2
+          print('ROUND1_FREEZE_SAFETY_RESCUE_GATE',r['accepted']['observed']['seconds'],r['accepted']['observed']['funds'],f['at'])
+          PY
+          git -C "$root" show 3372495a5e5130b67d88ac12f206ce649bf4ba08:tools/corp-only-harness/NativeCorpRound1InputFlow.test.ts > "$engine/test/jest/NativeCorpRound1InputFlow.test.ts"
+          test "$(git hash-object "$engine/test/jest/NativeCorpRound1InputFlow.test.ts")" = d8c30813f2ffe64b51e380c31168d7012ed7467f
+          export CORP_HORIZON=1200 CORP_CASE=11-inputlock CORP_REFILL_TRACE=1 CORP_INPUT_FLOW=1
+          timeout --kill-after=10s 7m ./node_modules/.bin/jest --config "$engine/jest.runner-rng.config.cjs" --runInBand test/jest/NativeCorpRound1InputFlow.test.ts 2>&1 | tee "$root/review-evidence/input-lock.log"
+          python - <<'PY'
+          import json,os
+          d=json.load(open(os.environ['CORP_RESULT_DIR']+'/11-inputlock.json'))
+          def mats(city):return {x[0]:x[1] for x in city['materials']}
+          def delta(e,names,sign):
+            a={x['city']:mats(x) for x in e['before']['cities']};b={x['city']:mats(x) for x in e['after']['cities']}
+            return sum(max(0,(b[k][n]-a[k][n])*sign) for k in a.keys()&b.keys() for n in names)
+          sale=next(e for e in d['flowTrace'] if e['kind']=='SALE' and delta(e,['Water','Chemicals'],-1)>0)
+          prod=next(e for e in d['flowTrace'] if e['kind']=='PRODUCTION' and e['after']['seconds']>sale['after']['seconds'] and delta(e,['Food','Plants'],1)>0)
+          output=next(e for e in d['flowTrace'] if e['kind']=='SALE' and e['after']['seconds']>prod['after']['seconds'] and delta(e,['Food','Plants'],-1)>0)
+          assert sale['after']['seconds']==30 and abs(delta(sale,['Water','Chemicals'],-1)-432)<1e-6
+          assert prod['after']['seconds']==36 and delta(prod,['Food','Plants'],1)==3514
+          assert output['after']['seconds']==40 and delta(output,['Food','Plants'],-1)==3514
+          assert not d['result']['errors'] and not d['result']['consoleErrors']
+          print('ROUND1_INPUT_HEADROOM_LOCK_GATE',json.dumps({'actualInputSold':432,'saleAt':30,'actualOutputCreated':3514,'productionAt':36,'actualOutputSold':3514,'outputSaleAt':40,'priorNativeCases':44}))
+          PY
+          git -C "$root" show ce4c427adccd0fae6aaf7337e41fe2fbe07d0961:tools/corp-only-harness/NativeCorpR3Fixture.test.ts > "$engine/test/jest/NativeCorpR3Fixture.test.ts"
+          git -C "$root" show 85741b76620421e2230fcacc51a435bb29e1a925:tools/corp-only-harness/NativeCorpR3OppositeFixture.test.ts > "$engine/test/jest/NativeCorpR3OppositeFixture.test.ts"
+          test "$(git hash-object "$engine/test/jest/NativeCorpR3Fixture.test.ts")" = 6bfa09f0b6d5a02fac8e2b4b46fee3cd223c1378
+          test "$(git hash-object "$engine/test/jest/NativeCorpR3OppositeFixture.test.ts")" = 56a73323bcb997d1b4af7320dbfdea06d7c20b65
+          export CORP_GOAL=ipo CORP_R3_FIXTURE=1 HACK_SEED=0 CORP_CASE=3-fresh
+          for mode in qualifying missing insufficient; do
+            export CORP_R3_FIXTURE_MODE="$mode" CORP_HORIZON=7200 CORP_RESULT_DIR="$root/review-evidence/$mode"
+            mkdir -p "$CORP_RESULT_DIR"
+            if [ "$mode" = qualifying ]; then fixture=NativeCorpR3Fixture.test.ts; else fixture=NativeCorpR3OppositeFixture.test.ts; fi
+            if [ "$mode" = insufficient ]; then export CORP_HORIZON=900; fi
+            timeout --kill-after=10s 7m ./node_modules/.bin/jest --config "$engine/jest.runner-rng.config.cjs" --runInBand "test/jest/$fixture" 2>&1 | tee "$CORP_RESULT_DIR/native.log"
+          done
+          gh api repos/${{ github.repository }}/actions/artifacts/18193792639/zip > /tmp/old-r3-qualifying.zip
+          echo '631b5693b48601541258e3cfc766a2c61312ab13efa192e2b6ef956e81231e72  /tmp/old-r3-qualifying.zip' | sha256sum -c
+          gh api repos/${{ github.repository }}/actions/artifacts/18193587226/zip > /tmp/old-r3-missing.zip
+          echo 'cb6b152ddc4d83ef97a73af2baddee1a2a33d7fddf1dc0bca621bb3fcb330f84  /tmp/old-r3-missing.zip' | sha256sum -c
+          gh api repos/${{ github.repository }}/actions/artifacts/18193267715/zip > /tmp/old-r3-insufficient.zip
+          echo '79e9d42a49bf34058fb8af60ea29c1816b85d890692c9b555ac16dc6d07f1e5d  /tmp/old-r3-insufficient.zip' | sha256sum -c
+          python - <<'PY'
+          import json,os,zipfile
+          root=os.path.join(os.environ['CORP_RESULT_DIR'],'..')
+          for mode in ('qualifying','missing','insufficient'):
+            z=zipfile.ZipFile('/tmp/old-r3-'+mode+'.zip');old=json.loads(z.read('3-fresh.json'))
+            new=json.load(open(os.path.join(root,mode,'3-fresh.json')))
+            a,b=old['result'],new['result']
+            assert old['rows']==new['rows'] and old['last']==new['last'] and old['logJournal']==new['logJournal']
+            assert all(a[k]==b[k] for k in ['fixtureStart','cashEvents','events','workers','spend','terminal','bestByRound','firstPublic','dividendEvents','dividendTotal','dividendOther'])
+            assert not b['errors'] and not b['consoleErrors']
+            f=b['fixtureStart'];credits=[e for e in b['cashEvents'] if e['source']=='private equity' and e['round']==3 and e['at']>=f['at']]
+            if mode=='insufficient':assert not f['qualifying'] and not credits and not b['last']['public']
+            else:assert credits and credits[0]['after']>=150e9 and b['terminal']=='public-dividends-observed' and b['dividendTotal']>0
+            print('ROUND3_FIXED_READINESS_NATIVE_EXACT_GATE',json.dumps({'mode':mode,'terminal':b['terminal'],'credits':credits,'firstPublic':b['firstPublic'],'dividendTotal':b['dividendTotal'],'rows':len(new['rows'])}))
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: r2-adaptive-release-evidence
+          path: review-evidence/
+,x)]
+          a=inherited('/tmp/validated-r2-wait.js');b=inherited('corp/corp-round2-wait-adaptive.js')
+          assert len(a)==10 and a==b
+          PY
           test "$(git hash-object manifest.json)" = 0fc4f0b8524ceb62604e695709e25200ba891ab7
           for f in autopilot.js corp/corp-price-worker-adaptive.js corp/corp-round2-wait-adaptive.js corp/corp-round2-wait.js corp/r2-adaptive-policy.js;do node --check "$f"; done
           test "$(git hash-object autopilot.js)" = 8bd3597645b8a99f397420f57d433dfde86d427f
