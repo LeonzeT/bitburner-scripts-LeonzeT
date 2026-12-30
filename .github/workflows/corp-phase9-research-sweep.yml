@@ -1,0 +1,167 @@
+name: Native phase9 research bundles fixed common 36 hour horizon
+on:
+  push:
+    branches: [bb-corporation-native-matrix-pilot]
+    paths: [.github/workflows/corp-phase9-research-sweep.yml]
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 70
+    strategy:
+      fail-fast: false
+      max-parallel: 14
+      matrix:
+        include:
+          - {trial: 314159-3-fresh, profile: balanced, arm: control}
+          - {trial: 314159-3-fresh, profile: balanced, arm: rp-only}
+          - {trial: 314159-3-fresh, profile: balanced, arm: pi8}
+          - {trial: 314159-3-fresh, profile: balanced, arm: pi12}
+          - {trial: 314159-3-fresh, profile: balanced, arm: pi20}
+          - {trial: 314159-3-fresh, profile: balanced, arm: pi16-staff}
+          - {trial: 314159-3-fresh, profile: balanced, arm: pi12-cash}
+          - {trial: 271828-5-fresh, profile: reinvest, arm: control}
+          - {trial: 271828-5-fresh, profile: reinvest, arm: rp-only}
+          - {trial: 271828-5-fresh, profile: reinvest, arm: pi8}
+          - {trial: 271828-5-fresh, profile: reinvest, arm: pi12}
+          - {trial: 271828-5-fresh, profile: reinvest, arm: pi20}
+          - {trial: 271828-5-fresh, profile: reinvest, arm: pi16-staff}
+          - {trial: 271828-5-fresh, profile: reinvest, arm: pi12-cash}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Pinned actual native profile policy
+        env:
+          TRIAL: ${{ matrix.trial }}
+          ARM: ${{ matrix.arm }}
+          CORP_R2_PROFILE: ${{ matrix.profile }}
+          CORP_GOAL: ipo
+          CORP_HORIZON: 129600
+          CORP_PHASE9_PROFILE: ${{ matrix.arm }}
+        run: |
+          set -euo pipefail
+          root="$PWD"
+          engine="$RUNNER_TEMP/corp-native-engine"
+          scripts="$RUNNER_TEMP/corp-native-scripts"
+          mkdir -p "$root/evidence"
+          base=81c2977f8f0b97965a6fec6b5c7424730baa1fe4
+          candidate=da2ed27d4aa5d784aab0307772ffc604f42df67d
+          ref="$candidate"
+          git worktree add --detach "$scripts" "$ref"
+          test "$(git -C "$scripts" rev-parse HEAD)" = "$ref"
+          test "$(git diff --name-only "$base" "$candidate")" = corp/corp-round3.js
+          node --check "$scripts/corp/corp-round3.js"
+          cd "$root"
+          git clone --quiet --depth 1 --branch v3.0.2 https://github.com/bitburner-official/bitburner-src.git "$engine"
+          test "$(git -C "$engine" rev-parse HEAD)" = 5b36fe243bf74d3b667a9224f3a8579e61b24f28
+          test "$(git hash-object tools/corp-only-harness/NativeCorpPhase9SweepFixed.test.ts)" = c25cbdd7a7d6255af1e8ea552372432a88886bd0
+          cp tools/corp-only-harness/NativeCorpPhase9SweepFixed.test.ts "$engine/test/jest/NativeCorpPhase9SweepFixed.test.ts"
+          liq=cb9c6cce989931309e2b62301eedb82e6b57d040
+          git show "$liq:tools/corp-liquidity-review/RunnerSeedBootstrap.cjs" > "$engine/test/jest/RunnerSeedBootstrap.cjs"
+          git show "$liq:tools/corp-liquidity-review/jest.runner-rng.config.cjs" > "$engine/jest.runner-rng.config.cjs"
+          cd "$engine"
+          python - <<'PY'
+          from pathlib import Path
+          p=Path('src/NetscriptFunctions/Corporation.ts')
+          s=p.read_text()
+          anchor='      const result = corporation.purchaseUpgrade(upgradeName, 1);'
+          assert s.count(anchor)==1
+          before='      const phase9Before = corporation.funds; const phase9Level = corporation.upgrades[upgradeName].level;'
+          after='      if (result.success && upgradeName==="Project Insight") (globalThis as any).__phase9NativeUpgrades?.push({at:Date.now(),level:phase9Level,afterLevel:corporation.upgrades[upgradeName].level,before:phase9Before,after:corporation.funds,debit:phase9Before-corporation.funds});'
+          p.write_text(s.replace(anchor,before+'\n'+anchor+'\n'+after))
+          PY
+          npm ci --cache "$RUNNER_TEMP/corp-native-npm-cache" --ignore-scripts --no-audit --no-fund > "$root/evidence/npm.log" 2>&1
+          node - <<'JS'
+          const fs=require('node:fs');
+          const file='node_modules/@sinonjs/fake-timers/src/fake-timers-src.js';
+          if(JSON.parse(fs.readFileSync('node_modules/@sinonjs/fake-timers/package.json','utf8')).version!=='10.3.0')throw Error('version');
+          const source=fs.readFileSync(file,'utf8'),anchor='const originalSetTimeout = _global.setImmediate || _global.setTimeout;';
+          if(source.split(anchor).length!==2)throw Error('anchor');
+          fs.writeFileSync(file,source.replace(anchor,'const originalSetTimeout = require("node:timers").setImmediate;'));
+          JS
+          export HACK_SCRIPTS="$scripts" CORP_RESULT_DIR="$root/evidence" CORP_JOURNAL=1
+          export HACK_SEED=${TRIAL%%-*} CORP_CASE=${TRIAL#*-}
+          timeout --kill-after=10s 65m ./node_modules/.bin/jest --config "$engine/jest.runner-rng.config.cjs" --runInBand test/jest/NativeCorpPhase9SweepFixed.test.ts 2>&1 | tee "$root/evidence/native.log"
+          python - <<'PY'
+          import json,os
+          d=json.load(open(os.path.join(os.environ['CORP_RESULT_DIR'],os.environ['CORP_CASE']+'.json')))
+          r=d['result'];assert not r['errors'] and not r['consoleErrors']
+          assert d['last']['seconds']==129600 and r['terminal'] in ('fixed-horizon-public','censored')
+          assert (r['firstPublic'] is not None)==(r['terminal']=='fixed-horizon-public')
+          assert r['phase9Profile']==os.environ['CORP_PHASE9_PROFILE']
+          assert all(any(s['seconds']==t for s in d['rows']+[d['last']]) for t in (86400,108000,129600))
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: phase9-research-sweep-${{ matrix.arm }}-${{ matrix.trial }}
+          path: evidence/
+  summarize:
+    needs: native
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: phase9-research-sweep-*
+          path: evidence
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import json,pathlib
+          out=[]
+          def etime(x):return x.get('at',x.get('current',{}).get('seconds',0))
+          def load(trial,arm):
+            return json.load(open('evidence/phase9-research-sweep-'+arm+'-'+trial+'/'+trial.split('-',1)[1]+'.json'))
+          profiles={'control':(False,0,0,False,0),'rp-only':(True,0,0,False,0),'pi8':(True,8,.02,False,0),'pi12':(True,12,.02,False,0),'pi20':(True,20,.05,False,0),'pi16-staff':(True,16,.025,True,0),'pi12-cash':(True,12,.03,False,.15)}
+          def actual(d):
+            r=d['result'];l=d['last'];credits=[x for x in r['cashEvents'] if x['source']=='private equity'];r3=credits[2]['at'] if len(credits)>=3 else None
+            ta2=next((x['seconds'] for x in d['rows'] if r3 is not None and x['seconds']>=r3 and any(y['name']=='Tobacco' and 'Market-TA.II' in y['research'] for y in x['divisions'])),None)
+            logs={tag:[json.loads(e['line'].split(tag+' ',1)[1]) for e in d['logJournal'] if tag+' ' in e['line']] for tag in ['PHASE9_SWEEP_ACTIVE','PHASE9_RESEARCH_BUDGET','PHASE9_RESEARCH_UPGRADE','PHASE9_TA2_OBSERVED']}
+            def checkpoint(t):
+              z=next(x for x in d['rows']+[l] if x['seconds']==t)
+              return {'seconds':t,'public':z['public'],'round':z['round'],'funds':z['funds'],'revenue':z['revenue'],'expenses':z['expenses'],'dividends':z['nativeDividendTotal'],'dividendEvents':z['nativeDividendEvents'],'shares':z['shares'],'totalShares':z['totalShares'],'dividendRate':z['dividendRate'],'ledger':z['ledger'],'projectInsight':z['upgrades']['Project Insight'],'TobaccoRP':next((x['rp'] for x in z['divisions'] if x['name']=='Tobacco'),None)}
+            return {'terminal':r['terminal'],'seconds':l['seconds'],'r3':r3,'r3Credit':credits[2]['delta'] if len(credits)>=3 else None,'ta2Sample':ta2,'firstPublic':r['firstPublic'],'funds':l['funds'],'revenue':l['revenue'],'expenses':l['expenses'],'dividends':r['dividendTotal'],'dividendEvents':r['dividendEvents'],'nativePI':r['nativePI'],'receipts':logs,'checkpoints':[checkpoint(t) for t in [86400,108000,129600]],'spend':r['spend'],'errors':r['errors'],'consoleErrors':r['consoleErrors']}
+          for trial in ['314159-3-fresh','271828-5-fresh']:
+            c=load(trial,'control');cr=c['result'];ce=[x for x in cr['cashEvents'] if x['source']=='private equity']
+            cut=ce[2]['at'] if len(ce)>=3 else 129601
+            baseline=actual(c)
+            for name,(priority,cap,fraction,staffing,cashFloor) in profiles.items():
+              d=load(trial,name);dr=d['result'];de=[x for x in dr['cashEvents'] if x['source']=='private equity']
+              assert not dr['errors'] and not dr['consoleErrors'] and ce[:3]==de[:3]
+              assert [x for x in c['rows'] if x['seconds']<cut]==[x for x in d['rows'] if x['seconds']<cut]
+              for k in ['events','cashEvents','workers']:assert [x for x in cr[k] if etime(x)<cut]==[x for x in dr[k] if etime(x)<cut],k
+              assert [x for x in c['logJournal'] if x['at']<cut]==[x for x in d['logJournal'] if x['at']<cut]
+              a=actual(d);rr=a['receipts'];expected={'name':name,'priority':priority,'cap':cap,'budgetFraction':fraction,'staffing':staffing,'cashFloorFraction':cashFloor}
+              if len(ce)>=3:
+                assert rr['PHASE9_SWEEP_ACTIVE']==[expected]
+                if priority:
+                  assert len(rr['PHASE9_RESEARCH_BUDGET'])==1
+                  budget=rr['PHASE9_RESEARCH_BUDGET'][0];assert abs(budget['limit']-budget['entryCash']*fraction)<1
+                  for u in rr['PHASE9_RESEARCH_UPGRADE']:
+                    assert u['afterLevel']==u['level']+1<=cap and abs(u['debit']-u['quote'])<1 and u['after']>=u['reserve'] and u['spent']<=budget['limit']+1
+                    hits=[p for p in dr['nativePI'] if p['level']==u['level'] and abs(p['before']-u['before'])<1 and abs(p['after']-u['after'])<1 and abs(p['debit']-u['debit'])<1]
+                    assert len(hits)==1,'native PI debit proof absent'
+                else:assert not rr['PHASE9_RESEARCH_BUDGET'] and not rr['PHASE9_RESEARCH_UPGRADE']
+              else:assert not any(rr.values()),'no R3 credit cannot open phase9 policy'
+              out.append({'trial':trial,'profile':name,'preR3RowsExact':sum(x['seconds']<cut for x in c['rows']),'baseline':baseline,'result':a})
+          print('PHASE9_SWEEP_FIXED_MATRIX '+json.dumps(out))
+          pathlib.Path('phase9-research-sweep-summary.json').write_text(json.dumps({'arms':out},indent=2))
+          assert len(out)==14
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: phase9-research-sweep-summary
+          path: phase9-research-sweep-summary.json
