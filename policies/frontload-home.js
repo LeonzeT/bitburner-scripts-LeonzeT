@@ -1,5 +1,5 @@
 // Optional fresh BN3 two-payout hardware bootstrap. No modeled payout,
-// infiltration, save injection or UI replacement. All money and upgrades are native.
+// save injection or UI replacement. Managed seed infiltration requires native receipt. All money/upgrades are native.
 export const FRONTLOAD_HOME_RECORD = 'frontload-home-pilot.txt';
 export const FRONTLOAD_CALLBACK = '/policies/frontload-casino-return.js';
 export const TARGET_RAM = 2048;
@@ -76,13 +76,21 @@ for(const host of hosts)for(const p of ns.ps(host)){
 const work=ns.singularity.getCurrentWork();
 const snap={node:e.currentNode,nodeReset:e.lastNodeReset,epoch:e.lastAugReset,restricted:!!e.bitNodeOptions?.restrictHomePCUpgrade,
     installed,queued,ram:home.maxRam,cores:home.cpuCores,cash:ns.getServerMoneyAvailable("home"),
-    casino:ledger.casino,serversSpent:ledger.servers,productive,positions,corp:ns.corporation.hasCorporation(),other,work:work?.type||null};
+    casino:ledger.casino,serversSpent:ledger.servers,infiltration:ledger.infiltration||0,productive,positions,corp:ns.corporation.hasCorporation(),other,work:work?.type||null};
 `;
 const snapshotCommand=`(()=>{${snapshotBody}return snap})()`;
+function seededProductive(s,r) {
+    const receipt=r?.seedInfiltration;
+    if(!receipt)return s.productive.length===0;
+    return !!(receipt&&receipt.epoch===s.epoch&&receipt.nodeReset===s.nodeReset&&receipt.armedAt===r.armedAt&&
+        Number.isFinite(receipt.cashBefore)&&receipt.cashBefore>=0&&receipt.cashBefore<=1e6&&Number.isFinite(receipt.cashAfter)&&
+        Number.isFinite(receipt.gain)&&receipt.gain>0&&Math.abs(receipt.cashAfter-receipt.cashBefore-receipt.gain)<=.01&&receipt.gain===s.infiltration&&s.productive.length===1&&
+        s.productive[0][0]==="infiltration"&&s.productive[0][1]===receipt.gain);
+}
 const cleanBody=`
-const clean=snap.node===3&&!snap.restricted&&snap.installed.length===0&&snap.queued===0&&
-    !snap.positions&&!snap.corp&&snap.productive.length===0&&snap.other.length===0&&(!snap.work||snap.work==="CRIME");
 const record=JSON.parse(ns.read("frontload-home-pilot.txt")||"null");
+const clean=snap.node===3&&!snap.restricted&&snap.installed.length===0&&snap.queued===0&&
+    !snap.positions&&!snap.corp&&(${seededProductive.toString()})(snap,record)&&snap.other.length===0&&(!snap.work||snap.work==="CRIME");
 const match=record&&record.version===1&&record.nodeReset===snap.nodeReset&&record.nodeReset===ns.args[1]&&
     snap.epoch===ns.args[2]&&record.token===ns.args[3]&&record.stage===ns.args[4];
 `;
@@ -137,9 +145,9 @@ export function nativeResetCommand() {
         ns.singularity.softReset("/autopilot.js");
     `;
 }
-function clean(s,ram,casino=0) {
+function clean(s,ram,casino=0,r=null) {
     return s && s.node===3&&!s.restricted&&s.installed.length===0&&s.queued===0&&
-        s.ram===ram&&s.cores===1&&s.casino===casino&&s.serversSpent===0&&!s.positions&&!s.corp&&s.productive.length===0&&s.other.length===0&&
+        s.ram===ram&&s.cores===1&&s.casino===casino&&s.serversSpent===0&&!s.positions&&!s.corp&&seededProductive(s,r)&&s.other.length===0&&
         (!s.work||s.work==='CRIME');
 }
 const stageEpoch=r=>r.stage.startsWith('second')?r.secondEpoch:r.firstEpoch;
@@ -181,7 +189,7 @@ export async function frontloadHomeBootstrap(ns,c) {
             return abortRecord(ns,r||{version:1,nodeReset:e.lastNodeReset,firstEpoch:e.lastAugReset},"fresh hardware/augs/cash/worker guard",c.report);
         r=reportWrite(ns,{...r,version:1,nodeReset:e.lastNodeReset,firstEpoch:second?r.firstEpoch:e.lastAugReset,
             ...(second?{secondEpoch:e.lastAugReset}:{}),stage:second?'second-armed':'first-armed',
-            armedAt:now,seedDeadline:now+SEED_WINDOW,initial:s},c);
+            armedAt:now,seedDeadline:now+SEED_WINDOW,seedInfiltration:null,initial:s},c);
         return true;
     }
     if(r.stage==='ram-pending'||r.stage==='core-pending')return abortRecord(ns,r,"interrupted purchase; never repeat",c.report);
@@ -220,12 +228,33 @@ export async function frontloadHomeBootstrap(ns,c) {
     if(!receipt?.ok||receipt.end!==2)return abortRecord(ns,{...r,core:receipt??null},"core target unavailable",c.report);
     reportWrite(ns,{...r,stage:"done",core:receipt},c);return false;
 }
+// Permit only the exact native infiltration ledger and cash delta from an
+// already armed, current-epoch, single managed attempt. No solver text trusted.
+export async function frontloadRecordInfiltration(ns,c,seedTicket) {
+    const {ok,value:r}=readRecord(ns),now=Date.now();
+    if(!ok||!validContext(c)||!r||!r.stage.endsWith('-armed')||r.seedInfiltration||
+        r.nodeReset!==c.resetInfo.lastNodeReset||stageEpoch(r)!==c.resetInfo.lastAugReset||
+        seedTicket.nodeReset!==r.nodeReset||seedTicket.epoch!==stageEpoch(r)||seedTicket.armedAt!==r.armedAt||
+        !Number.isInteger(seedTicket.pid)||seedTicket.pid<=0||seedTicket.finished||
+        !Number.isFinite(seedTicket.started)||seedTicket.started<r.armedAt||now<seedTicket.started||now>seedTicket.deadline||
+        seedTicket.deadline!==seedTicket.started+210000||now>r.seedDeadline||
+        seedTicket.ledger!==0||!Number.isFinite(seedTicket.cash)||seedTicket.cash<0||seedTicket.cash>1e6)return false;
+    const s=await snapshot(c,ns);
+    if(!s)return false;
+    const receipt={epoch:seedTicket.epoch,nodeReset:seedTicket.nodeReset,armedAt:r.armedAt,pid:seedTicket.pid,
+        cashBefore:seedTicket.cash,cashAfter:s.cash,gain:s.infiltration};
+    const updated={...r,seedInfiltration:receipt,[r.stage==="first-armed"?"firstSeedInfiltration":"secondSeedInfiltration"]:receipt};
+    if(!clean(s,r.stage==="first-armed"?32:2048,0,updated)||s.epoch!==seedTicket.epoch||s.nodeReset!==seedTicket.nodeReset||
+        !Number.isFinite(s.infiltration)||s.infiltration<=0||Math.abs(s.cash-seedTicket.cash-s.infiltration)>.01||
+        s.cash<(c.city==='Aevum'?100000:300000))return false;
+    reportWrite(ns,updated,c);return true;
+}
 export async function frontloadCasinoArgs(ns,c) {
     const {ok,value:r}=readRecord(ns),now=Date.now();
     if(!ok||!validContext(c)||!r||!r.stage.endsWith('-armed')||r.nodeReset!==c.resetInfo.lastNodeReset||stageEpoch(r)!==c.resetInfo.lastAugReset)return null;
     const first=r.stage==='first-armed',s=await snapshot(c,ns);
-    if(now>r.seedDeadline||!clean(s,first?32:2048)||s.epoch!==stageEpoch(r)||s.nodeReset!==r.nodeReset||
-        s.cash<(c.city==='Aevum'?100000:300000)||s.cash>1e6) {
+    if(now>r.seedDeadline||!clean(s,first?32:2048,0,r)||s.epoch!==stageEpoch(r)||s.nodeReset!==r.nodeReset||
+        s.cash<(c.city==='Aevum'?100000:300000)||s.cash>1e6+(r.seedInfiltration?.gain||0)) {
         abortRecord(ns,r,"casino prelaunch fresh/native guard",c.report);return null;
     }
     const token=[r.nodeReset,s.epoch,now,ns.pid,first?1:2].join(':');

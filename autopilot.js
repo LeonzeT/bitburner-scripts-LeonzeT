@@ -1,4 +1,5 @@
-import { FRONTLOAD_HOME_RECORD, frontloadHomeBootstrap, frontloadCasinoArgs, frontloadAfterCasinoPass, frontloadFail } from '/policies/frontload-home.js';
+import { chooseBootstrapTarget, bootstrapAllowed, uiConflict } from '/Infil/bootstrap-policy.js';
+import { FRONTLOAD_HOME_RECORD, frontloadHomeBootstrap, frontloadCasinoArgs, frontloadAfterCasinoPass, frontloadFail, frontloadRecordInfiltration } from '/policies/frontload-home.js';
 import { corporateRequestPath, corporatePrice } from '/corp/liquidity.js';
 import { profile as corpProfile, funding as planFunding, trend as corpTrend, opportunity as corpOpportunity } from '/corp/economics.js';
 import {
@@ -32,6 +33,7 @@ const argsSchema = [ // The set of all command line arguments
     ['wait-for-4s-threshold', 0.9], // Set to 0 to not reset until we have 4S. If money is above this ratio of the 4S Tix API cost, don't reset until we buy it.
     ['disable-wait-for-4s', false], // If true, will doesn't wait for the 4S Tix API to be acquired under any circumstantes
     ['disable-rush-gangs', false], // Set to true to disable focusing work-for-faction on Karma until gangs are unlocked
+    ['infiltration-mode', 'off'], // off or bootstrap: one bounded current-city cash infiltration for casino seed
     ['disable-casino-crimes', false], // Don't start a background crime for casino money.
     ['disable-casino', false], // Set to true to disable running the casino.js script automatically
     ['spend-hashes-on-server-hacking-threshold', 0.1], // Threshold for how good hacking multipliers must be to merit spending hashes for boosting hack income. Set to a large number to disable this entirely.
@@ -105,6 +107,7 @@ export async function main(ns) {
     let playerInBladeburner = false; // Whether we've joined bladeburner
     let wdHack = (/**@returns{null|number}*/() => null)(); // If the WD server is available (i.e. TRP is installed), caches the required hack level
     let seedActive = false, seedRetry = 0;
+    const seedInfilFile = '/Temp/casino-infiltration-attempt.txt', seedInfilWorker = '/Infil/direct-infil.js';
     let ranCasino = false; // Flag to indicate whether we've stolen 10b from the casino yet
     let reservedPurchase = 0; // The amount of player money that has been reserved to purchase augmentations
     let alreadyJoinedDaedalus = false, autoJoinDaedalusUnavailable = false, reservingMoneyForDaedalus = false, disableStockmasterForDaedalus = false; // Flags to indicate that we should be keeping 100b cash on hand to earn an invite to Daedalus
@@ -171,6 +174,7 @@ export async function main(ns) {
             log(ns, "WARNING: Invalid --corp-r2-policy; using off (original R2 strategy).", true, 'warning');
             runOptions['corp-r2-policy'] = 'off';
         }
+        if (!['off','bootstrap'].includes(runOptions['infiltration-mode'])) { ns.tprint('ERROR: infiltration-mode must be off or bootstrap.'); return; }
         options = runOptions; // We don't set the global "options" until we're sure this is the only running instance
         if (ns.read(corporateRequestPath)) ns.write(corporateRequestPath, '', 'w');
         initScriptPaths(ns); // Load script-paths.json so getFilePath() resolves reorganized paths (0 GB)
@@ -325,7 +329,7 @@ export async function main(ns) {
         // Use available helper RAM before starting other resident scripts.
         try {
             const result=await maybeDoCasino(ns, player, stocksValue, frontloadOwn?frontload:null);
-            if(result==='frontload-aborted')return shouldWeKeepRunning(ns);
+            if(result==='frontload-aborted'||result==='infiltration-attempted')return shouldWeKeepRunning(ns);
         }
         catch (error) {
             log_once(ns, 'WARNING: Casino startup deferred. ' + String(error).split('\n')[0]);
@@ -1563,7 +1567,70 @@ export async function main(ns) {
         return true;
     }
 
+    function seedAttempt(ns) {
+        try {
+            const row=JSON.parse(ns.read(seedInfilFile)||"null");
+            return row?.epoch===resetInfo.lastAugReset && row?.nodeReset===resetInfo.lastNodeReset ? row : null;
+        } catch { return null; }
+    }
+    function writeSeedAttempt(ns,row) { ns.write(seedInfilFile,JSON.stringify(row),"w"); }
+    // A previous launch in this epoch remains bounded across Autopilot restarts.
+    async function checkBootstrapInfiltration(ns,frontload) {
+        const row=seedAttempt(ns);
+        if (!row?.pid || row.finished) return false;
+        const running=await getRunningScripts(ns);
+        const worker=running.find(p=>p.pid===row.pid&&p.filename.replace(/^\//,"")===seedInfilWorker.slice(1));
+        if (worker) {
+            if (Date.now()<=row.deadline) return true;
+            await getNsDataThroughFile(ns,'ns.kill(ns.args[0])','/Temp/casino-infil-timeout.txt',[row.pid]);
+            // Recheck actual worker exit on following pass, never launch overlapping UI.
+            return true;
+        }
+        if (frontload) await frontloadRecordInfiltration(ns,frontload,row);
+        writeSeedAttempt(ns,{...row,finished:true});
+        seedRetry=0;
+        return false;
+    }
+    async function tryBootstrapInfiltration(ns,player,goal,frontload) {
+        const moneyMult=bitNodeMults?.InfiltrationMoney;
+        if(!bootstrapAllowed({mode:options['infiltration-mode'],node:resetInfo.currentNode,moneyMult,goal,player,
+            attempted:!!seedAttempt(ns),elapsed:getTimeInAug(),reservedPurchase,reservingMoneyForDaedalus}))return false;
+        const deficit=goal-player.money,target=chooseBootstrapTarget(player,deficit,moneyMult);
+        if(!target)return false;
+        const ram=getScriptRamSafe(seedInfilWorker);
+        if(!ram||getFreeHomeRam()<Math.max(ram,helperRam(ns,'ps')))return false;
+        const running=await getRunningScripts(ns);
+        if(!Array.isArray(running))return false;
+        if(running.some(p=>/(?:^|\/)(?:direct-infil|infiltrator|autoinfil)(?:\.js)?$/i.test(p.filename)))return true;
+        if(uiConflict(running))return false;
+        if(4 in unlockedSFs) {
+            if(getFreeHomeRam()<helperRam(ns,'singularity.getCurrentWork'))return false;
+            if(await getNsDataThroughFile(ns,'ns.singularity.getCurrentWork()','/Temp/casino-infil-work.txt')!==null)return false;
+        }
+        if(getFreeHomeRam()<ram)return false;
+        const before=await getPlayerInfo(ns),beforeSources=await getPlayerMoneySources(ns);
+        if(before.money>=goal||before.city!==player.city)return false;
+        const row={epoch:resetInfo.lastAugReset,nodeReset:resetInfo.lastNodeReset,cash:before.money,
+            ledger:Number(beforeSources.sinceInstall.infiltration||0),started:Date.now(),deadline:Date.now()+210000,
+            pid:0,company:target.company,finished:false};
+        // When frontload is armed, tie this bounded attempt to its admission.
+        if(frontload)try { row.armedAt=JSON.parse(ns.read(FRONTLOAD_HOME_RECORD)).armedAt; } catch {}
+        writeSeedAttempt(ns,row);
+        const reserve=Number(ns.read('reserve.txt')||0);
+        if(reserve<goal)ns.write('reserve.txt',goal,'w');
+        const args=['--bootstrap','--start','--reward','money','--company',target.company,'--runs',1,
+            '--min-cash',Math.ceil(goal-before.money),'--max-final-difficulty',3.5,'--wait',90];
+        log(ns,'INFO: Trying one infiltration at '+target.company+' for casino seed money.',true);
+        const pid=launchScriptHelper(ns,seedInfilWorker,args,false);
+        writeSeedAttempt(ns,{...row,pid:pid||0,finished:!pid});
+        if(!pid)return false;
+        seedActive=true;
+        seedRetry=0;
+        return true;
+    }
+
     async function maybeDoCasino(ns, player, stocksValue, frontload=null) {
+        if ((options['infiltration-mode']==='bootstrap'||seedAttempt(ns)?.pid) && await checkBootstrapInfiltration(ns,frontload)) return 'infiltration-attempted';
         if (ranCasino || options['disable-casino']) return;
         invalidateCorporateLiquidity('casino priority');
         const goal = player.city === 'Aevum' ? 100000 : 300000;
@@ -1580,6 +1647,7 @@ export async function main(ns) {
         }
         if (player.money < goal) {
             seedRetry = Date.now()+10000;
+            if (options['infiltration-mode']==='bootstrap'&&await tryBootstrapInfiltration(ns,player,goal,frontload)) return 'infiltration-attempted';
             seedActive = await earnCasinoSeed(ns,player,goal);
             if (!seedActive) log_once(ns,'INFO: Waiting for '+formatMoney(goal)+' cash for the casino.');
             return;
@@ -1588,6 +1656,7 @@ export async function main(ns) {
         if (resetInfo.currentNode !== 8 && elapsed < 60000 && wealth >= 5e9) return;
         const running = await getRunningScripts(ns);
         if (findScriptHelper('casino.js',running)) return;
+        if(options['infiltration-mode']==='bootstrap'&&running.some(p=>/(?:^|\/)(?:direct-infil|infiltrator|autoinfil)(?:\.js)?$/i.test(p.filename)))return 'infiltration-attempted';
         const casinoRam = getScriptRamSafe('casino.js');
         const reclaim = ['work-for-factions','daemon'].reduce((sum,name)=>
             sum+(findScriptHelper(name,running) ? getScriptRamSafe(name) : 0),0);
