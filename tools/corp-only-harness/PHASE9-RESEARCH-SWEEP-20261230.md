@@ -20,3 +20,24 @@
 | 271828-5-fresh | pi12-cash | 38403 | 66902.2 | 66610 | 12 | 3.253 | 9.362 | 16.751 | 21.506 |
 
 BN3 pi12 strongest 1.605T by36h vs95.302B control; pi16-staff fastest IPO but only41.218B. pi20 and pi8 much faster IPO but disastrous payout; avoid optimization on IPO alone. BN5 pi16-staff 265.569B, pi12 250.713B, pi20 218.781B vs0.882B control. Single fresh seed per BN so not proven robust. Next predeclared independent 13-arm [52647232706](https://github.com/LeonzeT/bitburner-scripts-LeonzeT/actions/runs/52647232706): BN3 seed141421 balanced, BN5 seed173205 reinvest, BN9 seed223607 flow-drive, BN10 seed244949 balanced; each control/pi12/pi16-staff, BN5 additionally pi20. Same exact source, fixed36h and real common horizon cumulative dividends. No production deployment.
+
+## Independent four-node finalist holdout
+[52647232706](https://github.com/LeonzeT/bitburner-scripts-LeonzeT/actions/runs/52647232706/job/162924688176) strict all13 native and summary PASS. Same frozen da2ed27d source, exact pre-R3 raw rows/cash/events/workers/logs and real credit, actual native PI budget/debits, genuine common fixed36h cumulative dividends. BN9/10 both did not reach actual R3 credit, all three arms each identical entire native trajectory; no intervention or outcome claim.
+
+| Node/seed | Profile | R3 credit time | IPO seconds | TA2 first sample | PI native count | Dividends24h B | 30h B | 36h B | End cash B |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 141421-3-fresh | control | 24243 | 70713.2 | 70750 | 0 | 0.804 | 1.480 | 2.207 | 8.142 |
+| 141421-3-fresh | pi12 | 24243 | 54642.2 | 54730 | 11 | 27.137 | 50.419 | 92.244 | 334.120 |
+| 141421-3-fresh | pi16-staff | 24243 | 51200.2 | 51310 | 15 | 0.564 | 0.722 | 0.878 | 0.005 |
+| 173205-5-fresh | control | 45553 | 93946.2 | 93970 | 0 | 0.000 | 2.516 | 3.366 | 0.006 |
+| 173205-5-fresh | pi12 | 45553 | 73223.2 | 73270 | 12 | 0.599 | 0.865 | 1.126 | 0.003 |
+| 173205-5-fresh | pi16-staff | 45553 | 69077.2 | 69130 | 16 | 64.304 | 318.828 | 1300.104 | 1948.149 |
+| 173205-5-fresh | pi20 | 45553 | 66781.2 | 66790 | 20 | 2.336 | 3.337 | 19.616 | 27.778 |
+| 223607-9-fresh | control | — | — | — | 0 | 0.000 | 0.000 | 0.000 | 673.927 |
+| 223607-9-fresh | pi12 | — | — | — | 0 | 0.000 | 0.000 | 0.000 | 673.927 |
+| 223607-9-fresh | pi16-staff | — | — | — | 0 | 0.000 | 0.000 | 0.000 | 673.927 |
+| 244949-10-fresh | control | — | — | — | 0 | 0.000 | 0.000 | 0.000 | 863.790 |
+| 244949-10-fresh | pi12 | — | — | — | 0 | 0.000 | 0.000 | 0.000 | 863.790 |
+| 244949-10-fresh | pi16-staff | — | — | — | 0 | 0.000 | 0.000 | 0.000 | 863.790 |
+
+BN3 pi12 again dominates at 36h (92.244B vs2.207B control); pi16-staff earlier IPO but only0.878B. BN5 pi16-staff again dominates (1.300T vs3.366B control), pi12 faster IPO but worse income1.126B, pi20 19.616B. Extreme trajectory sensitivity, no universal policy. Independent latest-release confirmation [52649283358](https://github.com/LeonzeT/bitburner-scripts-LeonzeT/actions/runs/52649283358) exact latest298a376 and only Phase9 source0742e116, public maintenance repair common both, actual packaged adaptive R2 config. Three untouched BN3 seeds100003/100019/100043 (control vs pi12), three BN5 seeds100049/100057/100069 (control vs pi16-staff), 12 arms fixed36h actual personal payouts; same strict holdouts, no untested low-node generalization or production change.
