@@ -1,4 +1,5 @@
-import { chooseBootstrapTarget, bootstrapAllowed, uiConflict } from '/Infil/bootstrap-policy.js';
+import { NMI, POST_MODE, POST_RAID, POST_GOALS, POST_FOCUS_REQUEST, seedMode, isPostNmi, readJson, raidLeaseValid, safePostWork, classifyPostBlockers, freshGoals, postPlan, sampleIncome } from '/Infil/post-install-policy.js';
+import { chooseBootstrapTarget, bootstrapAllowed, uiConflict, raidSafety } from '/Infil/bootstrap-policy.js';
 import { FRONTLOAD_HOME_RECORD, frontloadHomeBootstrap, frontloadCasinoArgs, frontloadAfterCasinoPass, frontloadFail, frontloadRecordInfiltration } from '/policies/frontload-home.js';
 import { corporateRequestPath, corporatePrice } from '/corp/liquidity.js';
 import { profile as corpProfile, funding as planFunding, trend as corpTrend, opportunity as corpOpportunity } from '/corp/economics.js';
@@ -33,7 +34,7 @@ const argsSchema = [ // The set of all command line arguments
     ['wait-for-4s-threshold', 0.9], // Set to 0 to not reset until we have 4S. If money is above this ratio of the 4S Tix API cost, don't reset until we buy it.
     ['disable-wait-for-4s', false], // If true, will doesn't wait for the 4S Tix API to be acquired under any circumstantes
     ['disable-rush-gangs', false], // Set to true to disable focusing work-for-faction on Karma until gangs are unlocked
-    ['infiltration-mode', 'off'], // off or bootstrap: one bounded current-city cash infiltration for casino seed
+    ['infiltration-mode', 'off'], // off, bootstrap, post-nmi: casino seed + reachable NMI priority + post-install loop
     ['disable-casino-crimes', false], // Don't start a background crime for casino money.
     ['disable-casino', false], // Set to true to disable running the casino.js script automatically
     ['spend-hashes-on-server-hacking-threshold', 0.1], // Threshold for how good hacking multipliers must be to merit spending hashes for boosting hack income. Set to a large number to disable this entirely.
@@ -108,6 +109,7 @@ export async function main(ns) {
     let wdHack = (/**@returns{null|number}*/() => null)(); // If the WD server is available (i.e. TRP is installed), caches the required hack level
     let seedActive = false, seedRetry = 0;
     const seedInfilFile = '/Temp/casino-infiltration-attempt.txt', seedInfilWorker = '/Infil/direct-infil.js';
+    let postNext=0,postIncome=null,postStarted=Date.now();
     let ranCasino = false; // Flag to indicate whether we've stolen 10b from the casino yet
     let reservedPurchase = 0; // The amount of player money that has been reserved to purchase augmentations
     let alreadyJoinedDaedalus = false, autoJoinDaedalusUnavailable = false, reservingMoneyForDaedalus = false, disableStockmasterForDaedalus = false; // Flags to indicate that we should be keeping 100b cash on hand to earn an invite to Daedalus
@@ -174,7 +176,7 @@ export async function main(ns) {
             log(ns, "WARNING: Invalid --corp-r2-policy; using off (original R2 strategy).", true, 'warning');
             runOptions['corp-r2-policy'] = 'off';
         }
-        if (!['off','bootstrap'].includes(runOptions['infiltration-mode'])) { ns.tprint('ERROR: infiltration-mode must be off or bootstrap.'); return; }
+        if (!['off','bootstrap',POST_MODE].includes(runOptions['infiltration-mode'])) { ns.tprint('ERROR: infiltration-mode must be off, bootstrap or post-nmi.'); return; }
         options = runOptions; // We don't set the global "options" until we're sure this is the only running instance
         if (ns.read(corporateRequestPath)) ns.write(corporateRequestPath, '', 'w');
         initScriptPaths(ns); // Load script-paths.json so getFilePath() resolves reorganized paths (0 GB)
@@ -304,6 +306,7 @@ export async function main(ns) {
         if (liquidityEnabled()) holdCorporateLiquidity();
         const player = await getPlayerInfo(ns);
         await updateCachedData(ns);
+        if ((options['infiltration-mode']===POST_MODE||ns.read(POST_RAID)) && await keepPostRaid(ns)) return shouldWeKeepRunning(ns);
         let stocksValue = 0, stocksKnown = true;
         try { stocksValue = await getStocksValue(ns); } catch { stocksKnown=false; /* Existing ordinary flow assumes no stocks */ }
         // Optional hardware bootstrap must arm before the actual real casino
@@ -359,6 +362,7 @@ export async function main(ns) {
             await checkOnRunningScripts(ns, player);
             await maybeInstallAugmentations(ns, player);
         }
+        if(options['infiltration-mode']===POST_MODE)try{await tryPostRaid(ns)}catch(error){log_once(ns,'INFO: Post-NMI infiltration deferred: '+String(error).split('\n')[0]);}
         return shouldWeKeepRunning(ns); // Return false to shut down autopilot.js if we installed augs, or don't have enough home RAM
     }
     /** Ram-dodge getting player info.
@@ -1115,6 +1119,7 @@ export async function main(ns) {
             }
             // Prevent daemon from starting "work-for-faction.js" since we now manage that script
             if (seedActive) daemonArgs.push('--initial-study-time', 0);
+            if(options['infiltration-mode']===POST_MODE)daemonArgs.push('--post-nmi-ui-cooperative');
             daemonArgs.push('--disable-script', getFilePath(resolveScript('work-for-factions')));
             daemonArgs.push('--disable-script', getFilePath(resolveScript('stockmaster')));
             // When hwgw-manager.js is installed:
@@ -1197,6 +1202,7 @@ export async function main(ns) {
         // AND prevents working for them even if already joined.
         if (options['skip-factions']?.length > 0)
             workForFactionsArgs.push('--skip', ...options['skip-factions']);
+        if(options['infiltration-mode']===POST_MODE)workForFactionsArgs.push('--post-nmi-ui-cooperative');
         // Relay the options to suppress tail windows and ignore bladeburner
         if (options['no-tail-windows']) workForFactionsArgs.push('--no-tail-windows');
         if (options['disable-bladeburner']) workForFactionsArgs.push("--no-bladeburner-check")
@@ -1629,8 +1635,134 @@ export async function main(ns) {
         return true;
     }
 
+    function postWrite(ns,row){ns.write(POST_RAID,JSON.stringify(row),'w')}
+    async function postWork(ns){
+        if(getFreeHomeRam()<helperRam(ns,'singularity.getCurrentWork','singularity.isFocused'))return null;
+        return await getNsDataThroughFile(ns,'[ns.singularity.getCurrentWork(),ns.singularity.isFocused()]','/Temp/post-nmi-work.txt');
+    }
+    async function keepPostRaid(ns){
+        const row=readJson(ns,POST_RAID),now=Date.now();
+        if(!row||!['arming','active'].includes(row.phase))return false;
+        if(row.epoch!==resetInfo.lastAugReset||row.nodeReset!==resetInfo.lastNodeReset){ns.write(POST_RAID,'','w');return false;}
+        if(row.phase==='arming'){postWrite(ns,{...row,phase:'closed',ended:now,next:now+30000});return false;}
+        const running=await getRunningScripts(ns);
+        if(!Array.isArray(running))return raidLeaseValid(row,now);
+        const w=running.find(p=>p.pid===row.pid&&p.filename.replace(/^\//,'')===seedInfilWorker.slice(1));
+        if(w){
+            // No other worker is stopped or unfocused. Only the exact managed PID
+            // is stopped at its hard deadline or after explicit opt-out.
+            if(raidLeaseValid(row,now)&&options['infiltration-mode']===POST_MODE)return true;
+            await getNsDataThroughFile(ns,'ns.kill(ns.args[0])','/Temp/post-nmi-timeout.txt',[row.pid]);return true;
+        }
+        const telemetry=readJson(ns,'/Temp/infiltration-last.json');
+        const success=telemetry?.pid===row.pid&&telemetry.ended>=row.started&&telemetry.completed===1&&!telemetry.error;
+        const nowPlayer=await getPlayerInfo(ns);let nativeGain=null;
+        if(row.mode==='money')try{const sources=await getPlayerMoneySources(ns);nativeGain=Number(sources.sinceInstall.infiltration||0)-row.ledgerBefore;}catch{}
+        else if(getFreeHomeRam()>=helperRam(ns,'singularity.getFactionRep'))try{nativeGain=await getNsDataThroughFile(ns,'ns.singularity.getFactionRep(ns.args[0])','/Temp/post-nmi-rep-after.txt',[row.faction])-row.repBefore;}catch{}
+        // Rep delta includes any ongoing faction work; it is not attribution to UI success.
+        postNext=now+(success&&nativeGain>0?15000:60000);
+        postWrite(ns,{...row,phase:'closed',ended:now,next:postNext,uiReportedSuccess:!!success,nativeGain,workspaceMoney:nowPlayer.money});
+        return false;
+    }
+    async function tryPostRaid(ns){
+        const now=Date.now(),old=readJson(ns,POST_RAID);
+        if(now<Math.max(postNext,old?.epoch===resetInfo.lastAugReset?old.next||0:0))return false;
+        postNext=now+30000;
+        if(!(4 in unlockedSFs)||!(ranCasino||options['disable-casino'])||getTimeInAug()<60000||homeRam<32||resetInfo.currentNode===8||
+            reservedPurchase||reservingMoneyForDaedalus||prioritizeHackForWd||prioritizeHackForDaedalus||ns.read('/Temp/Daedalus-rep-grind-active.txt'))return false;
+        const installed=isPostNmi(options['infiltration-mode'],installedAugmentations);
+        const player=await getPlayerInfo(ns),snapshot=readJson(ns,POST_GOALS);
+        const skip=options['skip-factions'].map(f=>String(f).replaceAll('_',' '));
+        let rows=freshGoals(snapshot,resetInfo.lastAugReset,now,player.factions,skip);
+        if(rows.length||!installed){
+            if(getFreeHomeRam()<helperRam(ns,'singularity.getOwnedAugmentations'))return false;
+            const owned=await getNsDataThroughFile(ns,'ns.singularity.getOwnedAugmentations(true)','/Temp/post-nmi-owned.txt');
+            if(!Array.isArray(owned)||(!installed&&owned.includes(NMI)))return false;
+            rows=rows.filter(r=>!owned.includes(r.aug));
+        }
+        if(!installed){
+            // Only a reachable native NMI goal before installation. If NMI is
+            // queued, inaccessible, or already ready to buy, normal work/install wins.
+            rows=rows.filter(r=>r.aug===NMI&&r.faction==='Tian Di Hui');
+            if(!rows.length||rows.every(r=>player.money>=r.price&&r.rep>=r.required))return false;
+        }
+        const ram=getScriptRamSafe(seedInfilWorker);
+        if(!ram||getFreeHomeRam()<Math.max(ram,helperRam(ns,'ps'),helperRam(ns,'singularity.getCurrentWork','singularity.isFocused')))return false;
+        const moneySources=await getPlayerMoneySources(ns),measurement=sampleIncome(postIncome,moneySources?.sinceInstall,now);postIncome=measurement.sample;
+        // Refresh every selected potential faction's reputation from native state,
+        // rather than trade for already-satisfied or no-longer-joined goals.
+        if(rows.length&&getFreeHomeRam()>=helperRam(ns,'singularity.getFactionRep')){
+            const fs=[...new Set(rows.map(r=>r.faction))];
+            const reps=await getNsDataThroughFile(ns,'Object.fromEntries(ns.args.map(f=>[f,ns.singularity.getFactionRep(f)]))','/Temp/post-nmi-reps.txt',fs);
+            rows=rows.filter(r=>Number.isFinite(reps?.[r.faction])).map(r=>({...r,rep:reps[r.faction]}));
+        }else if(rows.length)return false;
+        if(!installed&&!rows.length){if(ns.read(POST_FOCUS_REQUEST))ns.write(POST_FOCUS_REQUEST,'','w');return false;}
+        const plan=postPlan({player,installed:installedAugmentations,rows,telemetry:readJson(ns,'/Temp/infiltration-last.json'),now,epoch:resetInfo.lastAugReset,
+            moneyMult:bitNodeMults?.InfiltrationMoney,repMult:bitNodeMults?.InfiltrationRep,incomeRate:measurement.rate});
+        if(!installed){
+            // Advertise a freshly feasible NMI raid to the tagged faction worker.
+            // It can choose unfocused on its NEXT owned action; do not un-focus
+            // current manual work or globally apply the pre-NMI focus penalty.
+            if(['run','wait'].includes(plan.action)&&plan.goal?.aug===NMI)ns.write(POST_FOCUS_REQUEST,JSON.stringify({epoch:resetInfo.lastAugReset,goal:NMI,time:now,until:now+90000}),"w");
+            else if(ns.read(POST_FOCUS_REQUEST))ns.write(POST_FOCUS_REQUEST,'','w');
+        }
+        if(plan.action==='wait'){postNext=now+Math.max(5000,Math.min(30000,Math.ceil(plan.wait*1000)));return false;}
+        if(plan.action!=='run'||(!installed&&plan.goal?.aug!==NMI))return false;
+        const state=await postWork(ns);if(!Array.isArray(state)||!safePostWork(state[0],state[1]))return false;
+        const base={version:1,phase:'arming',pid:ns.pid,epoch:resetInfo.lastAugReset,nodeReset:resetInfo.lastNodeReset,
+            started:now,until:now+90000,mode:plan.mode,goal:plan.goal?.aug??null,faction:plan.goal?.faction??null,company:plan.target.name};
+        let adopted=false;postWrite(ns,base);
+        try{
+            const maturity=Math.max(daemonStartTime,postStarted);
+            const inactiveBB=(7 in unlockedSFs)&&['strength','defense','dexterity','agility'].some(k=>player.skills[k]<90)&&getFreeHomeRam()>=helperRam(ns,'bladeburner.inBladeburner')&&!(await getNsDataThroughFile(ns,'ns.bladeburner.inBladeburner()','/Temp/post-nmi-bladeburner.txt'));
+            const drainUntil=Date.now()+5000;
+            while(true){
+                const running=await getRunningScripts(ns);
+                const blockers=classifyPostBlockers(running,{daemonMature:Date.now()-maturity>=60000,bladeburnerInactive:inactiveBB});
+                if(blockers.hard.length)return false;
+                if(!blockers.soft.length)break;
+                if(Date.now()>=drainUntil)return false;
+                await ns.sleep(250);
+            }
+            const recheck=await postWork(ns);if(!Array.isArray(recheck)||!safePostWork(recheck[0],recheck[1]))return false;
+            const live=await getPlayerInfo(ns);if(live.city!==player.city||!raidSafety(live,plan.target,{damageMultiplier:installedAugmentations.includes('SoA - phyzical WKS harmonizer')?.5:1}).safe)return false;
+            let repBefore=null;
+            if(plan.goal){
+                if(getFreeHomeRam()<helperRam(ns,'singularity.getAugmentationPrice','singularity.getAugmentationRepReq'))return false;
+                const quote=await getNsDataThroughFile(ns,'[ns.singularity.getAugmentationPrice(ns.args[0]),ns.singularity.getAugmentationRepReq(ns.args[0])]','/Temp/post-nmi-quote.txt',[plan.goal.aug]);
+                if(!Array.isArray(quote)||quote[0]!==plan.goal.price||quote[1]!==plan.goal.required)return false;
+            }
+            if(plan.mode==='rep'){
+                if(!live.factions.includes(plan.goal.faction)||getFreeHomeRam()<helperRam(ns,'singularity.getFactionRep'))return false;
+                repBefore=await getNsDataThroughFile(ns,'ns.singularity.getFactionRep(ns.args[0])','/Temp/post-nmi-rep-before.txt',[plan.goal.faction]);
+                if(!Number.isFinite(repBefore)||repBefore>=plan.goal.required)return false;
+            }
+            // If no faction worker is managing an action, an explicitly idle
+            // player can train/earn karma in the background. Never interrupt a
+            // user or another worker, and use native (unfocused) crime APIs.
+            if(recheck[0]===null&&!(await getRunningScripts(ns)).some(p=>/(?:^|\/)work-for-factions\.js$/i.test(p.filename))&&
+                !options['disable-casino-crimes']&&getFreeHomeRam()>=helperRam(ns,'singularity.getCrimeStats','singularity.getCrimeChance','singularity.getCurrentWork','singularity.commitCrime')){
+                try{
+                    const crimeNames=['Shoplift','Mug','Rob Store','Larceny','Deal Drugs','Homicide'];
+                    const result=await getNsDataThroughFile(ns,`(()=>{if(ns.singularity.getCurrentWork()!==null)return null;const rank=ns.args.slice(1).map(name=>{const x=ns.singularity.getCrimeStats(name),p=ns.singularity.getCrimeChance(name);return {name,score:(ns.args[0]?Math.abs(x.karma||0)*p*20:0)+(x.strength_exp+x.defense_exp+x.dexterity_exp+x.agility_exp)*(0.25+0.75*p)};}).map(r=>({...r,score:r.score/ns.singularity.getCrimeStats(r.name).time})).sort((a,b)=>b.score-a.score);return rank.length&&ns.singularity.getCurrentWork()===null&&ns.singularity.commitCrime(rank[0].name,false)>0?rank[0].name:null;})()`,'/Temp/post-nmi-background-crime.txt',[!playerInGang&&!options['disable-rush-gangs'],...crimeNames]);
+                    if(result)log(ns,'INFO: Infiltration background crime: '+result,true);
+                }catch{/* Optional background benefit; raid can still run. */}
+            }
+            if(getFreeHomeRam()<ram)return false;
+            const args=['--bootstrap','--priority','--start','--reward',plan.mode,'--company',plan.target.name,'--runs',1,
+                '--min-demand',Math.max(.5,plan.target.optimal.minimumActualDemand-.02),'--max-final-difficulty',plan.target.safety.maxFinalDifficulty,'--wait',60];
+            if(plan.mode==='rep')args.push('--faction',plan.goal.faction,'--min-rep',Math.max(1,Math.min(plan.minReward,Math.ceil(plan.goal.required-repBefore))));
+            else args.push('--min-cash',plan.minReward);
+            const sources=await getPlayerMoneySources(ns);
+            const pid=launchScriptHelper(ns,seedInfilWorker,args,false);if(!pid)return false;
+            postWrite(ns,{...base,phase:'active',pid,ledgerBefore:Number(sources?.sinceInstall?.infiltration||0),repBefore});adopted=true;
+            log(ns,'INFO: '+(installed?'Post-NMI':'NMI priority')+' infiltration at '+base.company+' for '+(plan.mode==='rep'?base.faction+' rep':'cash')+(base.goal?' ('+base.goal+')':''),true);
+            return true;
+        }finally{if(!adopted)postWrite(ns,{...base,phase:'closed',ended:Date.now(),next:postNext});}
+    }
+
     async function maybeDoCasino(ns, player, stocksValue, frontload=null) {
-        if ((options['infiltration-mode']==='bootstrap'||seedAttempt(ns)?.pid) && await checkBootstrapInfiltration(ns,frontload)) return 'infiltration-attempted';
+        if ((seedMode(options['infiltration-mode'])||seedAttempt(ns)?.pid) && await checkBootstrapInfiltration(ns,frontload)) return 'infiltration-attempted';
         if (ranCasino || options['disable-casino']) return;
         invalidateCorporateLiquidity('casino priority');
         const goal = player.city === 'Aevum' ? 100000 : 300000;
@@ -1647,7 +1779,7 @@ export async function main(ns) {
         }
         if (player.money < goal) {
             seedRetry = Date.now()+10000;
-            if (options['infiltration-mode']==='bootstrap'&&await tryBootstrapInfiltration(ns,player,goal,frontload)) return 'infiltration-attempted';
+            if (seedMode(options['infiltration-mode'])&&await tryBootstrapInfiltration(ns,player,goal,frontload)) return 'infiltration-attempted';
             seedActive = await earnCasinoSeed(ns,player,goal);
             if (!seedActive) log_once(ns,'INFO: Waiting for '+formatMoney(goal)+' cash for the casino.');
             return;
@@ -1656,7 +1788,7 @@ export async function main(ns) {
         if (resetInfo.currentNode !== 8 && elapsed < 60000 && wealth >= 5e9) return;
         const running = await getRunningScripts(ns);
         if (findScriptHelper('casino.js',running)) return;
-        if(options['infiltration-mode']==='bootstrap'&&running.some(p=>/(?:^|\/)(?:direct-infil|infiltrator|autoinfil)(?:\.js)?$/i.test(p.filename)))return 'infiltration-attempted';
+        if(seedMode(options['infiltration-mode'])&&running.some(p=>/(?:^|\/)(?:direct-infil|infiltrator|autoinfil)(?:\.js)?$/i.test(p.filename)))return 'infiltration-attempted';
         const casinoRam = getScriptRamSafe('casino.js');
         const reclaim = ['work-for-factions','daemon'].reduce((sum,name)=>
             sum+(findScriptHelper(name,running) ? getScriptRamSafe(name) : 0),0);
@@ -1747,6 +1879,9 @@ export async function main(ns) {
         let resetStatus = `Reserving ${formatMoney(totalCost)} to install ${augSummary}`
         let shouldReset = options['install-for-augs'].some(a => facman.affordable_augs.includes(a)) ||
             pendingAugCount >= augsNeeded || pendingAugInclNfCount >= augsNeededInclNf;
+        if(options['infiltration-mode']===POST_MODE&&!installedAugmentations.includes(NMI)&&augsToInstall.includes(NMI)&&pendingAugCount>=3) {
+            shouldReset=true;resetStatus='NMI is ready with other useful augmentations: '+resetStatus;
+        }
         // If we are in Daedalus, and we do not yet have enough favour to unlock rep donations with Daedalus,
         // but we DO have enough rep to earn that favor on our next restart, trigger an install immediately (need at least 1 aug)
         // (doesn't apply in BN8, since we can immediately donate to all factions)

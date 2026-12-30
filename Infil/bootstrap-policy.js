@@ -74,7 +74,7 @@ export function chooseBootstrapTarget(player, deficit, moneyMult) {
     return options.sort((a,b)=>a.floors-b.floors || a.difficulty-b.difficulty || b.estimatedCash-a.estimatedCash)[0] || null;
 }
 export function bootstrapAllowed({mode,node,moneyMult,goal,player,attempted,elapsed,reservedPurchase,reservingMoneyForDaedalus}) {
-    return ["bootstrap","adaptive","reputation"].includes(mode) && node !== 8 && moneyMult > 0 &&
+    return ["bootstrap","adaptive","reputation","post-nmi"].includes(mode) && node !== 8 && moneyMult > 0 &&
         !attempted && elapsed >= 0 && elapsed <= 15*60*1000 &&
         !reservedPurchase && !reservingMoneyForDaedalus && player.money < goal;
 }

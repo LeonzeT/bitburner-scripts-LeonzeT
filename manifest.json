@@ -1,9 +1,11 @@
 {
+  "Infil/adaptive-policy.js": "1482286ea3371953b569f8040525778c89bfaf0648223d9e1a213a31f4bc7bfe",
   "Infil/autoinfil.js": "be260958a708345a7c7cc6f1ba382a8a9a94674c75886956b46edf8acea54d3d",
-  "Infil/bootstrap-policy.js": "0ee8e958caf0a0f73350a4649171aaa27db707f76d0b3ce08524eda121cbd758",
+  "Infil/bootstrap-policy.js": "f6d5a47651aec90d1e9841fded8b3398dd7bf7116b09cd0646643b849483f6c7",
   "Infil/direct-infil.js": "fb21b93bef1e4e6b60a3102a1c700466b8d68ca8236b28e2e6776fddec436944",
   "Infil/infil-nav.js": "27711eeae948991508046456e13f1c0bda798ffe649949dedb694d28328f6f9f",
   "Infil/infiltrator.js": "6c61d1abc3f4d579784a239980568d23b662bbe28b68f2f071a4341f10609a27",
+  "Infil/post-install-policy.js": "12fa3b9bc099e9210a94ae2bee0fc1f6051b9721b020f9c94a2c4fbafb460e2f",
   "Remote/grow-target.js": "34699ba7548699bdfe6f8176eac613938d96ff21fad70cc726d8882f0180e704",
   "Remote/hack-target.js": "0be8f3d20ac86f9ee6ec2255bf8967206b94d7ff6c98011096a90bb697766cd6",
   "Remote/manualhack-target.js": "24144a4ba7a796c71d41bc829ba52b1ecaf016f24a3bed2d4c43e2bb13ab6374",
@@ -27,7 +29,7 @@
   "analysis/profit-scan.js": "c83332b6bfbf72915060b1e4f2a33a36d77ca61d62104a060dc495a702fa15a4",
   "analyze-hack.js": "37c81eb7b03348caf35ddf31f1d2f41e1eb28fdb1eadb1de063f249d18b1804f",
   "ascend.js": "19642df01fc9f5c2080e97e375fb43b5a9b7f33260e2379c2fa598f703053496",
-  "autopilot.js": "3964758407defeb7f86d55284870dafb1bc00e8daf35fd39bba52c2cd609c8f9",
+  "autopilot.js": "e0ee753cdf54b1cfbe2b160e553cc38ed1873d07bbe4079884264250650213c5",
   "bitburner-update.js": "cad42c96d11f5211351f5cbba98720911f8156dec5c9090377345d8a351aa972",
   "bladeburner/bladeburner.js": "9160205836e00cc4c4090d270896c95c15a89b69ed2190fc3b81465db0a3e8cc",
   "casino.js": "43216151aaecd6c2fab45fa1c149755bc98428129b7b33761214ec95288f4077",
@@ -57,7 +59,7 @@
   "corp/r2-adaptive-policy.js": "b3a3e49cc68e8bc0aa16bb0d7f1678ce3904061412640c81bbcd2d5cd96e0f9d",
   "corp/setup-state.js": "17d5cb3f7dc65bccd4f7b3bd2900416cd0d67432ece2cbe2049d08bc3129b854",
   "crime.js": "6a3584b75402e6e09ad083089bff58fb9e60094164a06b9232fb99ba6c24d9bb",
-  "daemon/daemon.js": "c07c17cce199d2f07f4b7a9c0ead3ca53d266664245c99e56acdaf2222b2526c",
+  "daemon/daemon.js": "a4d63b6e57a0e4c1ac1e67355fa147bce1574136a6c6c9ed6d1c2a403a6425b3",
   "darknet/darknet-actions.js": "b4758d0610ba286d919850622c761d413bcfb13f8d884bb518533077de27dec6",
   "darknet/darknet-crawler.js": "5e85cff08364029a6328394da7bec5b16c7d2ab35fd02bdc9629f63d5e901618",
   "darknet/darknet-promote.js": "d87305addffad9eae6e6d7201b2ea6ea7096f58efb50e0a517d5712bcdb823c7",
@@ -77,7 +79,7 @@
   "delete-server.js": "9e1504cd324094c68f471c3a5130f2e1955a2b6bbc3773852a7e39e64c503ec1",
   "dev-console.js": "8c49976d05dd9fcf7c5a1487b99cdfde9885e5b3b21ce80d2f7a2e9db61e4a2f",
   "dump-ns-namespace.js": "e1b06f81f3dd289de493d92a925015d996ba41b2656052f286684194b96d22eb",
-  "faction-manager.js": "b92bc65cd6f8aac06a71d1bd90bec6cfc84c793978841d4eee185644fd2b2b06",
+  "faction-manager.js": "4cbff2f29563f5e634bb3b5754a9ffdf52b0ee4fdc186b692a92bcdc335621fa",
   "farm-intelligence.js": "2eb0757c962f5178445075e6742943423590ce73fbe7f7f41f77c3a7efbe1fc1",
   "fleet.js": "b1600f2192fda1117a056e2bac0349567a204c50a85214c5c0670852e0a9f1df",
   "force-scp.js": "fdd92ba9a30189ef7b5ec118f34bf6470e714d09fa0b7d6cbf4c7be9db2472dd",
@@ -130,5 +132,5 @@
   "utils/list-pservs.js": "56fce8eb65605731370c7faa090bd12cee1e474319478256d48616e2135baf84",
   "utils/server-info.js": "98c6b4d94e42fb9f21048bae18049908f6539bbe8b748868c9fe78e8dd312324",
   "utils/share-ram.js": "915903bac57e641cb328347ff28f3c8152fc0ea19cf343785a9bc0440ebff026",
-  "work-for-factions.js": "107ecf99be1beea944c54814b928dd76363c03fdd4434be1383d8e1ed7274e1c"
+  "work-for-factions.js": "2e0a5d94673a0c936b671224f5cdfcf4038a6a9365a677e514b8003563545d33"
 }

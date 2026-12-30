@@ -1,0 +1,18 @@
+import assert from 'node:assert/strict';
+import {freshGoals,postPlan,isPostNmi,NMI,POST_MODE,seedMode,safePostWork,raidLeaseValid,classifyPostBlockers,guardedUiCommand} from '../Infil/post-install-policy.js';
+const now=1767225700000,epoch=now-100000,player={city:'Sector-12',money:6e8,skills:{strength:100,defense:100,dexterity:100,agility:100,charisma:100,intelligence:1},hp:{current:100,max:100},factions:['Tian Di Hui','CyberSec']};
+const row={aug:NMI,faction:'Tian Di Hui',price:5.5e8,required:75000,rep:74000,priority:true};
+const snapshot={time:now,epoch,rows:[row]};assert.deepEqual(freshGoals(snapshot,epoch,now,player.factions),[row]);assert.deepEqual(freshGoals(snapshot,epoch+1,now,player.factions),[]);assert.deepEqual(freshGoals(snapshot,epoch,now+120001,player.factions),[]);assert.deepEqual(freshGoals(snapshot,epoch,now,['CyberSec']),[]);
+assert.equal(isPostNmi(POST_MODE,[NMI]),true);assert.equal(isPostNmi(POST_MODE,[]),false);assert.equal(isPostNmi('bootstrap',[NMI]),false);assert.equal(seedMode(POST_MODE),true);assert.equal(seedMode('off'),false);
+const common={player,installed:[],rows:[row],telemetry:null,now,epoch,moneyMult:1,repMult:1,incomeRate:1000};
+const rep=postPlan(common);assert.equal(rep.mode,'rep');assert.equal(rep.goal.aug,NMI);assert.ok(rep.minReward>0);assert.ok(rep.target.safety.safe);assert.ok(rep.target.floors<=15);
+const cash=postPlan({...common,player:{...player,money:1e6},rows:[{...row,rep:75000}]});assert.equal(cash.mode,'money');assert.equal(cash.goal.aug,NMI);assert.ok(cash.minReward>0);
+const both=postPlan({...common,player:{...player,money:1e6},incomeRate:1e8});assert.equal(both.mode,'rep');
+assert.equal(postPlan({...common,player:{...player,hp:{current:1,max:10}}}).action,'defer');
+assert.equal(postPlan({...common,rows:[],incomeRate:null}).action,'defer');
+assert.equal(safePostWork({type:'CRIME'},false),true);assert.equal(safePostWork({type:'FACTION'},false),true);assert.equal(safePostWork({type:'CLASS'},false),true);assert.equal(safePostWork({type:'GRAFTING'},false),false);assert.equal(safePostWork({type:'CRIME'},true),false);assert.equal(safePostWork(null,false),true);assert.equal(safePostWork(null,undefined),false);
+const lease={version:1,phase:'active',pid:42,started:now,until:now+90000};assert.ok(raidLeaseValid(lease,now));assert.equal(raidLeaseValid(lease,now+90000),false);assert.equal(raidLeaseValid({...lease,until:now+90001},now),false);
+const p=(filename,args=[])=>({filename,args});const tag=['--post-nmi-ui-cooperative'];assert.deepEqual(classifyPostBlockers([p('daemon/daemon.js',tag),p('work-for-factions.js',tag),p('/Tasks/backdoor-all-servers.js'),p('/stocks/stockmaster.js')],{daemonMature:true}),{hard:[],soft:['/Tasks/backdoor-all-servers.js']});
+assert.deepEqual(classifyPostBlockers([p('daemon/daemon.js'),p('work-for-factions.js'),p('casino.js')],{daemonMature:true}).hard,['daemon/daemon.js','work-for-factions.js','casino.js']);
+const execute=new Function('ns','Date',`return ${guardedUiCommand('ns.singularity.stopAction()')}`);let stopped=0;const ns={read:()=>JSON.stringify(lease),singularity:{stopAction:()=>++stopped}};assert.equal(execute(ns,{now:()=>now}),false);assert.equal(stopped,0);assert.equal(execute(ns,{now:()=>now+90000}),1);
+console.log('POST_NMI_POLICY_GATE',JSON.stringify({rep:{company:rep.target.name,expected:rep.expected,eta:rep.eta},cash:{company:cash.target.name,expected:cash.expected,eta:cash.eta},dualGap:both.mode,negativeControls:true}));

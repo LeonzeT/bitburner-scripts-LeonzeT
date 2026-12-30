@@ -1,0 +1,296 @@
+// Synthetic startup/reset configuration plumbing fixture ONLY, not competitive gameplay evidence.
+// Actual compiled production autopilot and helpers; native NS flags, native getResetInfo, native
+// augmentation installation and daemon destruction callbacks. No live save.
+import { writeFileSync, readFileSync, readdirSync, mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { resolve, relative } from "node:path";
+import { pathToFileURL } from "node:url";
+import { Player } from "../../src/Player";
+import { enterBitNode } from "../../src/RedPill";
+import { getDefaultBitNodeOptions } from "../../src/BitNode/BitNodeUtils";
+import { GetServerOrThrow } from "../../src/Server/AllServers";
+import { SpecialServers } from "../../src/Server/data/SpecialServers";
+import type { ScriptFilePath } from "../../src/Paths/ScriptFilePath";
+import type { TextFilePath } from "../../src/Paths/TextFilePath";
+import { RunningScript } from "../../src/Script/RunningScript";
+import { config as compilerConfig } from "../../src/NetscriptJSEvaluator";
+import { startWorkerScript } from "../../src/NetscriptWorker";
+import { fixDoImportIssue, initGameEnvironment, setupBasicTestingEnvironment } from "./Utilities";
+import { ErrorState } from "../../src/ErrorHandling/ErrorState";
+import { workerScripts } from "../../src/Netscript/WorkerScripts";
+import { killWorkerScript } from "../../src/Netscript/killWorkerScript";
+import { Settings } from "../../src/Settings/Settings";
+import { initStockMarket, isStockMarketInitialized, initSymbolToStockMap } from "../../src/StockMarket/StockMarket";
+import { PlayerOwnedAugmentation } from "../../src/Augmentation/PlayerOwnedAugmentation";
+import { AugmentationName } from "../../src/Augmentation/Enums";
+import { FactionName } from "../../src/Faction/Enums";
+import { Factions } from "../../src/Faction/Factions";
+import { resetPidCounter } from "../../src/Netscript/Pid";
+fixDoImportIssue();
+initGameEnvironment();
+const dir=mkdtempSync(resolve(tmpdir(),"bb-sequence-native-"));
+let counter=0;
+const dataModule=(source:string)=>{
+    const filename=resolve(dir,"module-"+(++counter)+".mjs");
+    writeFileSync(filename,source,"utf8");
+    return pathToFileURL(filename).href;
+};
+const clockSource=`
+let hooks;
+export let ClockMap;
+export function install(h){hooks=h;ClockMap=h.mapCtor}
+const RealDate=globalThis.Date, RealMath=globalThis.Math, RealPerformance=globalThis.performance;
+export function ClockDate(...args){
+    if(!new.target)return new RealDate(hooks.now()).toString();
+    return Reflect.construct(RealDate,args.length?args:[hooks.now()],new.target);
+}
+Object.setPrototypeOf(ClockDate,RealDate);
+ClockDate.prototype=RealDate.prototype;
+ClockDate.now=()=>hooks.now();
+export const ClockMath=Object.create(RealMath,{random:{value:()=>hooks.random()}});
+export const ClockPerformance=new Proxy(RealPerformance,{get(target,key){
+    if(key==="now")return ()=>hooks.performanceNow();
+    if(key==="timeOrigin")return hooks.timeOrigin;
+    const value=Reflect.get(target,key,target);
+    return typeof value==="function"?value.bind(target):value;
+}});
+`;
+const clockUrl=dataModule(clockSource);
+async function installWorkerClock(){
+    const timeOrigin=Date.now();
+    const bridge=await compilerConfig.doImport(clockUrl as any) as unknown as {install:(x:any)=>void};
+    bridge.install({now:()=>Date.now(),random:()=>Math.random(),performanceNow:()=>Date.now()-timeOrigin,timeOrigin,mapCtor:Map});
+    const imports='import {ClockDate as Date,ClockMath as Math,ClockPerformance as performance,ClockMap as Map} from "'+clockUrl+'";\n';
+    global.URL.createObjectURL=(blob)=>dataModule(imports+String((blob as unknown as {code:string}).code));
+}
+
+
+const KEY="install-at-aug-plus-nf-count";
+const CONFIG="autopilot.js.config.txt" as TextFilePath;
+const retained={"corp-mode":"off","disable-casino":true,"disable-casino-crimes":true,"disable-auto-destroy-bn":true,"install-at-aug-count":9,"reduced-aug-requirement-per-hour":0.25};
+const noLoadDirs=new Set([".git","node_modules","tests","docs","analysis","deploy","tools","Temp",".github"]);
+function installRepo() {
+    const root=process.env.HACK_SCRIPTS!;
+    if(!root)throw Error("Missing actual script checkout");
+    const home=Player.getHomeComputer();
+    function load(dir:string){
+        for(const e of readdirSync(dir,{withFileTypes:true})){
+            const path=resolve(dir,e.name);
+            if(e.isDirectory()){if(!noLoadDirs.has(e.name))load(path);}
+            else if(e.isFile()&&e.name.endsWith(".js"))
+                home.writeToScriptFile(relative(root,path) as ScriptFilePath,readFileSync(path,"utf8"));
+        }
+    }
+    load(root);
+    home.writeToTextFile("script-paths.json" as TextFilePath,readFileSync(resolve(root,"script-paths.json"),"utf8"));
+    home.writeToScriptFile("fixture-reset.js" as ScriptFilePath,
+        'export async function main(ns){ns.singularity.installAugmentations("autopilot.js");}');
+    home.writeToScriptFile("fixture-destroy.js" as ScriptFilePath,
+        'export async function main(ns){ns.singularity.destroyW0r1dD43m0n(Number(ns.args[0]),"autopilot.js",{sourceFileOverrides:new Map()});}');
+}
+function launch(name:string,args:(number|string|boolean)[]=[]){
+    const h=Player.getHomeComputer(),file=h.scripts.get(name as ScriptFilePath)!;
+    expect(file).toBeDefined();
+    const ram=file.getRamUsage(h.scripts)!;
+    expect(ram).toBeGreaterThan(0);
+    expect(h.maxRam-h.ramUsed).toBeGreaterThanOrEqual(ram);
+    const pid=startWorkerScript(new RunningScript(file,ram,args),h);
+    expect(pid).toBeGreaterThan(0);
+    return {pid,ram};
+}
+function killAll(){for(const w of [...workerScripts.values()])killWorkerScript(w);}
+function currentConfig(){const raw=Player.getHomeComputer().textFiles.get(CONFIG)?.text;return raw?Object.fromEntries(JSON.parse(raw)):{};}
+
+const RECORD="frontload-home-pilot.txt" as TextFilePath;
+const pilotArgs=["--frontload-home-pilot","--disable-auto-destroy-bn","--disable-hacknet","--no-tail-windows"];
+const root=()=>Player.getHomeComputer();
+function record(){const raw=root().textFiles.get(RECORD)?.text;return raw?JSON.parse(raw):null;}
+async function until(pred:()=>boolean,ms:number){for(let i=0;i<ms;i+=50){if(pred())return true;await jest.advanceTimersByTimeAsync(50);}return pred()}
+async function init(node=3,opts:any={}){
+    jest.useFakeTimers({now:Date.UTC(2026,0,1)});
+    await installWorkerClock();
+    setupBasicTestingEnvironment();resetPidCounter();
+    Player.sourceFiles.clear();for(const [n,l] of [[1,3],[2,3],[3,3],[4,3],[5,3],[7,1],[8,2],[9,1],[10,1],[13,1],[14,2]])if(!(opts.noSF4&&n===4))Player.sourceFiles.set(n,l);
+    if(opts.stock)Player.sourceFiles.set(8,2);
+    enterBitNode(true,Player.bitNodeN,node,{...getDefaultBitNodeOptions(),...(opts.restricted?{restrictHomePCUpgrade:true}:{})});
+    Settings.AutosaveInterval=0;Settings.SuppressAutosaveDisabledWarnings=true;
+    installRepo();
+    if(opts.home)root().maxRam=opts.home;
+    if(opts.installed)Player.augmentations.push(new PlayerOwnedAugmentation(AugmentationName.NeuroFluxGovernor));
+    if(opts.queued)Player.queuedAugmentations.push(new PlayerOwnedAugmentation(AugmentationName.NeuroFluxGovernor));
+    if(opts.late)jest.setSystemTime(Date.now()+61000);
+    // Explicit synthetic fixture seed: no claim about live crime/casino timing.
+    // The production AP seed and original casino UI scripts remain unchanged.
+    if(!opts.noSeed)Player.gainMoney(300000,"crime");
+    else Player.money=1262;
+}
+function noErrors(){expect(ErrorState.Errors.map(x=>({script:x.scriptName,message:x.message}))).toEqual([]);}
+function capture(stageHook?:(r:any)=>void,holdSeed=false){
+    const original=RunningScript.prototype.log,casino:any[]=[],stages:any[]=[],apLogs:string[]=[],seeds:any[]=[];
+    RunningScript.prototype.log=function(t){
+        original.call(this,t);const line=String(t);
+        if(this.filename!=="autopilot.js")return;
+        if(apLogs.length<300)apLogs.push(line);
+        if(line.includes("FRONTLOAD_HOME ")){
+            const msg=line.slice(line.indexOf("FRONTLOAD_HOME ")+15);
+            try{const row=JSON.parse(msg);stages.push(row);stageHook?.(row);
+                if(["done","aborted"].includes(row.stage)){const ap=workerScripts.get(this.pid);if(ap)killWorkerScript(ap);}
+            }catch{if(msg.includes("skip:")||msg.includes("invalid record")){const ap=workerScripts.get(this.pid);if(ap)killWorkerScript(ap);}}
+        }
+        // Capture ACTUAL compiled UI worker launch synchronously before the
+        // headless model can return. Production writes its native PID ticket
+        // immediately after launch; the test subsequently observes that ticket.
+        const infiltration=[...workerScripts.values()].find(w=>w.name.replace(/^\//,'')==='Infil/direct-infil.js');
+        if(infiltration&&line.includes('Launched /Infil/direct-infil.js')){
+            seeds.push({w:infiltration,epoch:Player.lastAugReset});
+            if(!holdSeed)killWorkerScript(infiltration);
+        }
+        // Capture ACTUAL original casino worker launch. Headless boundary:
+        // stop that real worker before its browser-only UI, and mimic only the
+        // normal casino cleanup before separately supplying a synthetic ledger.
+        const c=[...workerScripts.values()].find(w=>w.name.split("/").pop()==="casino.js");
+        if(c&&line.includes("Launched")&&line.includes("casino.js")){
+            const args=[...c.scriptRef.args];const row=record();
+            casino.push({args,epoch:Player.lastAugReset,node:Player.bitNodeN,record:row,pid:c.pid,wallet:Player.money});
+            killWorkerScript(c);
+            const ap=workerScripts.get(this.pid);if(ap)killWorkerScript(ap);
+        }
+    };
+    return {casino,stages,apLogs,seeds,restore:()=>RunningScript.prototype.log=original};
+}
+function diagnostics(obs:any){return {casino:obs.casino,stages:obs.stages,record:record(),apLogs:obs.apLogs,
+    errors:ErrorState.Errors.map(x=>({script:x.scriptName,message:x.message})),workers:[...workerScripts.values()].map(w=>({name:w.name,logs:w.scriptRef.logs.slice(-5)}))};}
+async function waitCasino(obs:any,n:number){
+    if(!(await until(()=>obs.casino.length>=n,20000)))throw Error("actual casino launch missing "+JSON.stringify(diagnostics(obs)));
+    const x=obs.casino[n-1];
+    expect(x.node).toBe(3);expect(x.record.stage).toBe(n===1?"first-casino":"second-casino");
+    expect(x.args).toEqual(["--kill-all-scripts","--on-completion-script","/policies/frontload-casino-return.js","--on-completion-script-args",x.record.token]);
+    expect(x.record.nodeReset).toBe(Player.lastNodeReset);
+    return x;
+}
+async function verifyCasinoArgs(c:any){
+    root().writeToScriptFile('fixture-casino-args.js' as ScriptFilePath,`import {getConfiguration} from '/helpers.js'; export async function main(ns){const o=getConfiguration(ns,[['kill-all-scripts',false],['on-completion-script',null],['on-completion-script-args',[]]]);ns.write('fixture-casino-args.txt',JSON.stringify(o),'w')}`);
+    launch('fixture-casino-args.js',c.args);
+    expect(await until(()=>!!root().textFiles.get('fixture-casino-args.txt' as TextFilePath)?.text,5000)).toBe(true);
+    const o=JSON.parse(root().textFiles.get('fixture-casino-args.txt' as TextFilePath)!.text);
+    expect(o['kill-all-scripts']).toBe(true);expect(o['on-completion-script']).toBe('/policies/frontload-casino-return.js');expect(o['on-completion-script-args']).toEqual([c.record.token]);
+}
+function payAndCallback(c:any,spend=0,token=c.record.token){
+    // Native ledger credit exclusively in this test fixture, never in shipped
+    // AP/callback/policy. The actual casino UI is NOT tested headlessly.
+    Player.gainMoney(1e10,"casino");
+    if(spend)Player.loseMoney(spend,"other");
+    launch("policies/frontload-casino-return.js",[token]);
+}
+// Actual compiled AP and native engine. The UI-only solver and unrelated
+// resident launches are observed and stopped at their headless boundary. No
+// personal save, no claimed browser win; fixture state/credits are synthetic.
+const NMI=AugmentationName.NeuroreceptorManager;
+const postFile='Temp/post-nmi-infiltration.txt' as TextFilePath;
+const goalsFile='Temp/post-nmi-aug-goals.txt' as TextFilePath;
+const readPost=()=>JSON.parse(root().textFiles.get(postFile)?.text||'null');
+const readGoals=()=>JSON.parse(root().textFiles.get(goalsFile)?.text||'null');
+const args=(mode='post-nmi')=>['--infiltration-mode',mode,'--disable-casino','--corp-mode','off','--disable-auto-destroy-bn','--disable-hacknet','--disable-bladeburner','--disable-rush-gangs','--no-tail-windows'];
+function postObserve(allowAscend=false,holdRaid=false){const orig=RunningScript.prototype.log,raids:any[]=[],logs:string[]=[],other:any[]=[],ascends:any[]=[];
+ RunningScript.prototype.log=function(t){orig.call(this,t);if(this.filename!=='autopilot.js')return;const line=String(t);if(logs.length<500)logs.push(line);const m=line.match(/Launched .*?\(pid: (\d+)\)/);if(!m)return;
+ const w=workerScripts.get(Number(m[1]));if(!w)return;
+ if(w.name.replace(/^\//,'')==='Infil/direct-infil.js'){raids.push({pid:w.pid,args:[...w.scriptRef.args],at:Date.now(),work:Player.currentWork,focus:Player.focus});if(!holdRaid)killWorkerScript(w);}
+ else if(w.name==='ascend.js'||w.name==='/ascend.js'){ascends.push({pid:w.pid,args:[...w.scriptRef.args]});if(!allowAscend)killWorkerScript(w);}
+ else if(!w.name.startsWith('Temp/')&&!w.name.startsWith('/Temp/')){other.push(w.name);killWorkerScript(w);}
+ };return {raids,logs,other,ascends,restore:()=>RunningScript.prototype.log=orig};}
+function debugPost(obs:any){return JSON.stringify({post:readPost(),goals:readGoals(),logs:obs.logs.slice(-50),other:obs.other,errors:ErrorState.Errors.map(x=>({script:x.scriptName,message:x.message}))})}
+async function advancePost(pred:()=>boolean,ms:number){for(let i=0;i<ms;i+=250){if(pred())return true;await jest.advanceTimersByTimeAsync(250);}return pred()}
+async function initPost({installed=false,queued=false,joined=true,money=6e9,focused=false,work=true,goal=NMI}:any={}){
+ await init(3,{noSeed:true,home:2048});Player.money=money;
+ for(const k of ['strength','defense','dexterity','agility','charisma'] as const)Player.skills[k]=100;
+ Player.hp.max=100;Player.hp.current=100;
+ if(installed)Player.augmentations.push(new PlayerOwnedAugmentation(NMI));if(queued)Player.queuedAugmentations.push(new PlayerOwnedAugmentation(NMI));
+ const faction=goal===NMI?FactionName.TianDiHui:FactionName.CyberSec;
+ if(joined){Player.factions.push(faction);Factions[faction].isMember=true;Factions[faction].playerReputation=0;}
+ // Quote via actual native APIs; fixture explicitly supplies starting membership.
+ root().writeToScriptFile('fixture-post-goal.js' as ScriptFilePath,`export async function main(ns){const [f,a]=ns.args;const r=ns.singularity.getFactionRep(f);ns.write('Temp/post-nmi-aug-goals.txt',JSON.stringify({time:Date.now(),epoch:ns.getResetInfo().lastAugReset,rows:[{aug:a,faction:f,price:ns.singularity.getAugmentationPrice(a),required:ns.singularity.getAugmentationRepReq(a),rep:r,priority:true}]}),'w')}`);
+ launch('fixture-post-goal.js',[faction,goal]);expect(await advancePost(()=>!!readGoals(),5000)).toBe(true);
+ if(work){root().writeToScriptFile('fixture-post-work.js' as ScriptFilePath,`export async function main(ns){ns.singularity.commitCrime('Shoplift',ns.args[0])}`);launch('fixture-post-work.js',[focused]);expect(await advancePost(()=>!!Player.currentWork,5000)).toBe(true);}
+ return {faction,work:Player.currentWork,goal:readGoals().rows[0]};
+}
+async function waitPost(obs:any,count=1){if(!(await advancePost(()=>obs.raids.length>=count,125000)))throw Error('post raid missing '+debugPost(obs));const x=obs.raids[count-1];expect(x.args).toContain('--priority');expect(x.args).toContain('--bootstrap');expect(x.args).toContain('--min-demand');return x;}
+function postGate(kind:string,obs:any){noErrors();console.log('POST_NMI_NATIVE_GATE '+JSON.stringify({kind,raids:obs.raids.map((x:any)=>({pid:x.pid,args:x.args,at:x.at,focus:x.focus,work:x.work?.type})),otherStopped:obs.other,record:readPost(),actualHome:root().maxRam,focus:Player.focusPenalty(),installed:Player.augmentations.some(a=>a.name===NMI),queued:Player.queuedAugmentations.some(a=>a.name===NMI)}))}
+test('native post-install AP loop with real installed NMI and same unfocused crime, rep goal then bounded recheck',async()=>{
+ let obs:any;try{const f=await initPost({installed:true,goal:AugmentationName.BitWire});expect(Player.focusPenalty()).toBe(1);obs=postObserve();const ap=launch('autopilot.js',args());expect(ap.ram).toBe(3.35);const x=await waitPost(obs);expect(x.work).toBe(f.work);expect(x.focus).toBe(false);expect(x.args).toContain('rep');expect(x.args).toContain(FactionName.CyberSec);expect(Player.currentWork).toBe(f.work);
+ // No real UI payout: synthetic native rep ledger progression only.
+ Factions[f.faction].playerReputation+=200;expect(await advancePost(()=>readPost()?.phase==='closed',5000)).toBe(true);expect(readPost().nativeGain).toBe(200);expect(Player.currentWork).toBe(f.work);expect(readPost().next-readPost().ended).toBe(60000);launch('fixture-post-goal.js',[f.faction,AugmentationName.BitWire]);const y=await waitPost(obs,2);expect(y.pid).not.toBe(x.pid);expect(y.work).toBe(f.work);expect(y.at-x.at).toBeGreaterThanOrEqual(60000);postGate('installed-repeated-rep',obs);
+ }finally{obs?.restore();killAll();jest.useRealTimers()}
+},120000);
+
+test('native reachable pre-NMI Tian Di Hui priority with actual discounted unfocused crime and native quote',async()=>{
+ let obs:any;try{const f=await initPost();expect(Player.focusPenalty()).toBeLessThan(1);expect(f.goal.price).toBeGreaterThan(0);expect(f.goal.required).toBeGreaterThan(0);obs=postObserve();launch('autopilot.js',args());const x=await waitPost(obs);expect(readPost().goal).toBe(NMI);expect(x.args).toContain('rep');expect(x.args).toContain(FactionName.TianDiHui);expect(x.work).toBe(f.work);expect(Player.currentWork).toBe(f.work);postGate('pre-nmi-rep',obs)}finally{obs?.restore();killAll();jest.useRealTimers()}
+},120000);
+
+test.each([{name:'queued-not-installed',queued:true,joined:true},{name:'unavailable-nmi',queued:false,joined:false},{name:'manual-focused',queued:false,joined:true,focused:true},{name:'disabled',installed:true,joined:true,mode:'off'},{name:'bootstrap-only',installed:true,joined:true,mode:'bootstrap'}])('native post raid negative $name',async c=>{
+ let obs:any;try{const f=await initPost(c);obs=postObserve();launch('autopilot.js',args(c.mode||'post-nmi'));await advancePost(()=>false,80000);expect(obs.raids).toHaveLength(0);expect(Player.currentWork).toBe(f.work);if(c.focused)expect(Player.focus).toBe(true);postGate(c.name,obs)}finally{obs?.restore();killAll();jest.useRealTimers()}
+},90000);
+// Real faction-manager quote/purchase path. Test membership, available money,
+// and reputation are synthetic fixture prerequisites; game prices, purchase
+// calls, and actual install callback remain native.
+async function prepareNmiBatch(onlyNmi=false){
+ await init(3,{noSeed:true,home:2048});Player.money=6e9;
+ const factions=[FactionName.TianDiHui,FactionName.CyberSec];for(const f of factions){Player.factions.push(f);Factions[f].isMember=true;Factions[f].playerReputation=1e6;}
+ const keep=onlyNmi?[NMI]:[NMI,AugmentationName.BitWire,AugmentationName.Neurotrainer1];
+ const omit=[...new Set(factions.flatMap(f=>Factions[f].augmentations))].filter(a=>!keep.includes(a));
+ root().writeToTextFile(CONFIG,JSON.stringify([['infiltration-mode','post-nmi'],['disable-casino',true],['corp-mode','off'],['disable-auto-destroy-bn',true],['disable-hacknet',true],['disable-bladeburner',true],['disable-rush-gangs',true],['disable-wait-for-4s',true],['install-countdown',0],['install-at-aug-count',9],['install-at-aug-plus-nf-count',12],['no-tail-windows',true]]));
+ root().writeToTextFile('faction-manager.js.config.txt' as TextFilePath,JSON.stringify([['neuroflux-disabled',true],['omit-aug',omit],['aug-desired',keep],['priority-aug',keep],['verbose',false]]));
+ const x=launch('faction-manager.js');expect(await advancePost(()=>!workerScripts.has(x.pid),20000)).toBe(true);
+ const fm=JSON.parse(root().textFiles.get('Temp/affordable-augs.txt' as TextFilePath)?.text||'null');expect(fm).toBeTruthy();expect(fm.affordable_augs.sort()).toEqual(keep.slice().sort());expect(fm.affordable_count_ex_nf).toBe(keep.length);expect(readGoals()?.rows.some((r:any)=>r.aug===NMI)).toBe(true);noErrors();return {keep,fm};
+}
+test('native NMI plus two useful augs invokes real ascend and purchases/installs them through native APIs',async()=>{
+ let obs:any;try{const f=await prepareNmiBatch();const epoch=Player.lastAugReset,node=Player.lastNodeReset;obs=postObserve(true);launch('autopilot.js');
+ if(!(await advancePost(()=>Player.lastAugReset>epoch,100000)))throw Error('real NMI batch reset missing '+debugPost(obs)+' ascend='+JSON.stringify(obs.ascends)+' workers='+JSON.stringify([...workerScripts.values()].map(w=>({name:w.name,logs:w.scriptRef.logs.slice(-5)}))));
+ expect(obs.ascends).toHaveLength(1);expect(Player.lastNodeReset).toBe(node);expect(Player.augmentations.map(a=>a.name)).toEqual(expect.arrayContaining(f.keep));expect(Player.queuedAugmentations).toHaveLength(0);expect(Player.focusPenalty()).toBe(1);expect(currentConfig()['infiltration-mode']).toBe('post-nmi');
+ // The native reset really restarted AP. Supply explicitly synthetic new-epoch
+ // membership/skills/funds, then ask the real faction manager for a fresh goal.
+ Player.money=6e9;for(const k of ['strength','defense','dexterity','agility','charisma'] as const)Player.skills[k]=100;Player.hp.max=100;Player.hp.current=100;
+ if(!Player.factions.includes(FactionName.CyberSec))Player.factions.push(FactionName.CyberSec);Factions[FactionName.CyberSec].isMember=true;Factions[FactionName.CyberSec].playerReputation=0;
+ const next=AugmentationName.SynapticEnhancement,omit=Factions[FactionName.CyberSec].augmentations.filter(a=>a!==next);
+ root().writeToTextFile('faction-manager.js.config.txt' as TextFilePath,JSON.stringify([['neuroflux-disabled',true],['omit-aug',omit],['aug-desired',[next]],['priority-aug',[next]],['verbose',false]]));
+ const fm=launch('faction-manager.js');expect(await advancePost(()=>!workerScripts.has(fm.pid),15000)).toBe(true);expect(readGoals()?.epoch).toBe(Player.lastAugReset);expect(readGoals()?.rows.some((r:any)=>r.aug===next)).toBe(true);
+ root().writeToScriptFile('fixture-post-work.js' as ScriptFilePath,`export async function main(ns){ns.singularity.commitCrime('Shoplift',false)}`);launch('fixture-post-work.js');expect(await advancePost(()=>!!Player.currentWork,5000)).toBe(true);const work=Player.currentWork;
+ const raid=await waitPost(obs);expect(raid.args).toContain('rep');expect(readPost().goal).toBe(next);expect(readPost().epoch).toBe(Player.lastAugReset);expect(raid.work).toBe(work);postGate('actual-nmi-batch-install-and-post-reset-loop',obs);
+ }finally{obs?.restore();killAll();jest.useRealTimers()}
+},150000);
+
+test('native NMI alone ready to buy does not force premature reset or unnecessary infiltration',async()=>{
+ let obs:any;try{await prepareNmiBatch(true);const epoch=Player.lastAugReset;obs=postObserve();launch('autopilot.js');await advancePost(()=>false,75000);expect(Player.lastAugReset).toBe(epoch);expect(obs.ascends).toHaveLength(0);expect(obs.raids).toHaveLength(0);postGate('nmi-alone-no-forced-reset',obs)}finally{obs?.restore();killAll();jest.useRealTimers()}
+},90000);
+test('native pre-NMI cash deficit chooses money and observes only actual native ledger delta',async()=>{
+ let obs:any;try{const f=await initPost({money:1e6});Factions[f.faction].playerReputation=f.goal.required;launch('fixture-post-goal.js',[f.faction,NMI]);expect(await advancePost(()=>readGoals()?.rows[0]?.rep===f.goal.required,5000)).toBe(true);
+ obs=postObserve();launch('autopilot.js',args());const x=await waitPost(obs);expect(x.args).toContain('money');expect(x.args).toContain('--min-cash');expect(readPost().goal).toBe(NMI);expect(x.work).toBe(f.work);
+ Player.gainMoney(4.7e6,'infiltration');expect(await advancePost(()=>readPost()?.phase==='closed',5000)).toBe(true);expect(readPost().nativeGain).toBe(4.7e6);expect(Player.currentWork).toBe(f.work);postGate('pre-nmi-money',obs);
+ }finally{obs?.restore();killAll();jest.useRealTimers()}
+},120000);
+
+test('native post-NMI watchdog kills exact hanging managed worker and not existing crime',async()=>{
+ let obs:any;try{const f=await initPost({installed:true,goal:AugmentationName.BitWire});root().writeToScriptFile('Infil/direct-infil.js' as ScriptFilePath,'export async function main(ns){while(true)await ns.sleep(1000)}');
+ obs=postObserve(false,true);launch('autopilot.js',args());const x=await waitPost(obs);expect(workerScripts.has(x.pid)).toBe(true);const r=readPost();expect(r.until-r.started).toBe(90000);jest.setSystemTime(r.until+1);expect(await advancePost(()=>!workerScripts.has(x.pid)&&readPost()?.phase==='closed',15000)).toBe(true);expect(Player.currentWork).toBe(f.work);expect(readPost().next-readPost().ended).toBe(60000);postGate('timeout-owned-worker-only',obs);
+ }finally{obs?.restore();killAll();jest.useRealTimers()}
+},120000);
+test('native real faction worker respects bounded UI lease while existing unfocused crime remains intact',async()=>{
+ let obs:any;try{const f=await initPost({installed:true,goal:AugmentationName.BitWire});const now=Date.now();root().writeToTextFile(postFile,JSON.stringify({version:1,phase:'active',pid:99999,epoch:Player.lastAugReset,nodeReset:Player.lastNodeReset,started:now,until:now+90000}));
+ const wff=launch('work-for-factions.js',['--post-nmi-ui-cooperative','--no-tail-windows','--no-bladeburner-check']);await advancePost(()=>false,20000);expect(workerScripts.has(wff.pid)).toBe(true);expect(Player.currentWork).toBe(f.work);expect(Player.focus).toBe(false);noErrors();obs=postObserve();postGate('real-faction-worker-preserves-native-background',obs);
+ }finally{obs?.restore();killAll();jest.useRealTimers()}
+},60000);
+// Native work-cycle benefit, not a headless claim of simultaneous UI payout.
+test('native 10-second equivalent background crime benefits with and without installed NMI',async()=>{
+ const results:any[]=[];
+ for(const installed of [false,true]){try{await initPost({installed,joined:false,work:true});Player.skills.dexterity=10000;Player.skills.agility=10000;
+ const work=Player.currentWork;expect(work?.type).toBe('CRIME');expect(Player.focus).toBe(false);const before={money:Player.money,karma:Player.karma,dex:Player.exp.dexterity,agi:Player.exp.agility};
+ Player.processWork(50); // 50 native 200 ms cycles, i.e. five 2s Shoplift attempts.
+ const after={money:Player.money,karma:Player.karma,dex:Player.exp.dexterity,agi:Player.exp.agility};expect(Player.currentWork).toBe(work);const gain={installed,focus:Player.focusPenalty(),money:after.money-before.money,karma:before.karma-after.karma,dex:after.dex-before.dex,agi:after.agi-before.agi};expect(gain.karma).toBeGreaterThan(0);expect(gain.dex).toBeGreaterThan(0);expect(gain.agi).toBeGreaterThan(0);expect(gain.money).toBeGreaterThan(0);results.push(gain);noErrors();
+ }finally{killAll();jest.useRealTimers()}}
+ const [a,b]=results;expect(a.focus).toBe(.8);expect(b.focus).toBe(1);expect(b.dex/a.dex).toBeCloseTo(1.25);expect(b.karma/a.karma).toBeCloseTo(1.25);expect(b.money/a.money).toBeCloseTo(1);console.log('POST_NMI_BACKGROUND_BENEFIT '+JSON.stringify(results));
+},60000);
+
+test('native static AP/daemon/faction-manager/faction-worker RAM is unchanged from integrated release',async()=>{
+ const candidate=process.env.HACK_SCRIPTS!,prior=process.env.BASE_SCRIPTS!;expect(prior).toBeTruthy();const names=['autopilot.js','daemon/daemon.js','faction-manager.js','work-for-factions.js','Infil/direct-infil.js'];const rows:any[]=[];
+ for(const source of [prior,candidate]){try{process.env.HACK_SCRIPTS=source;await init(3,{noSeed:true,home:2048});rows.push(Object.fromEntries(names.map(name=>[name,root().scripts.get(name as ScriptFilePath)!.getRamUsage(root().scripts)])));noErrors();}finally{killAll();jest.useRealTimers();}}
+ process.env.HACK_SCRIPTS=candidate;expect(rows[1]).toEqual(rows[0]);console.log('POST_NMI_NATIVE_RAM_PARITY '+JSON.stringify(rows));
+},60000);

@@ -1,3 +1,4 @@
+import { raidLeaseActive, uiSensitiveTool, guardedUiCommand } from '/Infil/post-install-policy.js';
 import { position } from '../hacking/hwgw-plan.js';
 import {
     fitsHome, factionRam, stockRam,
@@ -57,6 +58,7 @@ const argsSchema = [
 
     ['x', false], // Focus on a strategy that produces the most hack EXP rather than money
     ['xp-only', false], // Same as above
+    ['post-nmi-ui-cooperative', false], // Cooperative in-game UI lease during managed infiltration
     ['initial-study-time', 10], // Seconds. Set to 0 to not do any studying at startup. By default, if early in an augmentation, will start with a little study to boost hack XP
     ['initial-hack-xp-time', 10], // Seconds. Set to 0 to not do any hack-xp grinding at startup. By default, if early in an augmentation, will start with a little study to boost hack XP
 
@@ -520,7 +522,7 @@ export async function main(ns) {
     async function kickstartHackXp(ns) {
         let startedStudying = false;
         try {
-            if (4 in dictSourceFiles && options['initial-study-time'] > 0) {
+            if (4 in dictSourceFiles && options['initial-study-time'] > 0 && !(options['post-nmi-ui-cooperative']&&raidLeaseActive(ns))) {
                 // The safe/cheap thing to do is to study for free at the local university in our current town
                 // The most effective thing is to study Algorithms at ZB university in Aevum.
                 // Depending on our money, try to do the latter.
@@ -531,7 +533,7 @@ export async function main(ns) {
                     const { CityName, LocationName, UniversityClassType } = ns.enums
                     if (money >= 200000) { // If we can afford to travel, we're probably far enough along that it's worthwhile going to Volhaven where ZB university is.
                         log(ns, `INFO: Travelling to Volhaven for best study XP gain rate.`);
-                        await getNsDataThroughFile(ns, `ns.singularity.travelToCity(ns.args[0])`, null, [CityName.Volhaven]);
+                        await getNsDataThroughFile(ns, options['post-nmi-ui-cooperative']?guardedUiCommand(`ns.singularity.travelToCity(ns.args[0])`):`ns.singularity.travelToCity(ns.args[0])`, null, [CityName.Volhaven]);
                     }
                     const playerInfo = await getPlayerInfo(ns); // Update player stats to be certain of our new location.
                     const university = playerInfo.city == CityName.Sector12 ? LocationName.Sector12RothmanUniversity :
@@ -542,7 +544,7 @@ export async function main(ns) {
                     else {
                         const course = playerInfo.city == CityName.Sector12 ? UniversityClassType.computerScience : UniversityClassType.algorithms; // Assume if we are still in Sector-12 we are poor and should only take the free course
                         log(ns, `INFO: Studying "${course}" at "${university}" because we are in city "${playerInfo.city}".`);
-                        startedStudying = await getNsDataThroughFile(ns, `ns.singularity.universityCourse(ns.args[0], ns.args[1], ns.args[2])`, null, [university, course, false]);
+                        startedStudying = await getNsDataThroughFile(ns, options['post-nmi-ui-cooperative']?guardedUiCommand(`ns.singularity.universityCourse(ns.args[0], ns.args[1], ns.args[2])`):`ns.singularity.universityCourse(ns.args[0], ns.args[1], ns.args[2])`, null, [university, course, false]);
                         if (startedStudying)
                             await ns.sleep(studyTime * 1000); // Wait for studies to affect Hack XP. This will often greatly reduce time-to-hack/grow/weaken, and avoid a slow first cycle
                         else
@@ -577,7 +579,7 @@ export async function main(ns) {
             log(ns, 'WARNING: Encountered an error while trying to kickstart hack XP (low RAM issues perhaps?)', false, 'warning');
         } finally {
             // Ensure we stop studying (in case no other running scripts end up stealing focus, so we don't keep studying forever)
-            if (startedStudying) await getNsDataThroughFile(ns, `ns.singularity.stopAction()`);
+            if (startedStudying) await getNsDataThroughFile(ns, options['post-nmi-ui-cooperative']?guardedUiCommand(`ns.singularity.stopAction()`):`ns.singularity.stopAction()`);
             studying = false; // This will allow work-for-faction to launch
         }
     }
@@ -619,6 +621,7 @@ export async function main(ns) {
             // Only run this tool if it's been more than <task.interval> milliseconds since it was last run
             const timeSinceLastRun = Date.now() - (script.lastRun || 0);
             if (timeSinceLastRun <= script.interval) continue;
+            if(options['post-nmi-ui-cooperative']&&raidLeaseActive(ns)&&uiSensitiveTool(script.name))continue;
             script.lastRun = Date.now(); // Update the last run date whether we successfully ran it or not           
             if (await tryRunTool(ns, getTool(script))) // Try to run the task
                 if (++launched > 1) await ns.sleep(1); // If we successfully launch more than 1 script at a time, yeild execution a moment to give them a chance to complete, so many aren't all fighting for temp RAM at the same time.
@@ -641,6 +644,7 @@ export async function main(ns) {
      * @param {NS} ns
      * @param {Tool} tool */
     async function tryRunTool(ns, tool) {
+        if(options['post-nmi-ui-cooperative']&&raidLeaseActive(ns)&&uiSensitiveTool(tool.name))return false;
         if (options['disable-script'].includes(tool.name)) { // Ensure the script hasn't been disabled
             if (verbose) log(ns, `Tool ${tool.name} was not launched as it was specified with --disable-script`);
             return false;
@@ -683,6 +687,7 @@ export async function main(ns) {
             if (homeServer.ramAvailable(true) < tool.cost) return false;
         }
         const lowHomeRam = homeServer.totalRam(true) < 32; // Special-case. In early BN1.1, when home RAM is <32 GB, allow certain scripts to be run on any host
+        if(options['post-nmi-ui-cooperative']&&raidLeaseActive(ns)&&uiSensitiveTool(tool.name))return false;
         const runResult = lowHomeRam ?
             (await arbitraryExecution(ns, tool, 1, args, getServerByName(backupServerName).hasRoot() ? backupServerName : daemonHost)) :
             (await exec(ns, tool.name, daemonHost, tool.runOptions, ...args));
