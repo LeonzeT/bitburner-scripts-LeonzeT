@@ -1,0 +1,80 @@
+name: Native R2 adaptive static RAM matched measurement
+on:
+  push:
+    branches: [bb-corporation-native-matrix-pilot]
+    paths: [.github/workflows/corp-r2-adaptive-ram-check.yml]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 70
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include:
+          - {arm: control}
+          - {arm: candidate}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Pinned actual native profile policy
+        env:
+          ARM: ${{ matrix.arm }}
+          TRIAL: 1618-3-fresh
+          CORP_R2_PROFILE: none
+          CORP_GOAL: ipo
+          CORP_HORIZON: 10
+          CORP_CONFIG_MODE: array
+          CORP_ADAPTIVE_RESTART: '0'
+        run: |
+          set -euo pipefail
+          root="$PWD"
+          engine="$RUNNER_TEMP/corp-native-engine"
+          scripts="$RUNNER_TEMP/corp-native-scripts"
+          mkdir -p "$root/evidence"
+          base=66299fe4a8c1d1822f592df60e822eb18685f657
+          ref=8c4f9d9e0ca301ca26ad56bb4b590a47c912b45f
+          if [ "$ARM" = control ]; then ref="$base"; fi
+          git worktree add --detach "$scripts" "$ref"
+          test "$(git -C "$scripts" rev-parse HEAD)" = "$ref"
+          cd "$root"
+          git clone --quiet --depth 1 --branch v3.0.2 https://github.com/bitburner-official/bitburner-src.git "$engine"
+          test "$(git -C "$engine" rev-parse HEAD)" = 5b36fe243bf74d3b667a9224f3a8579e61b24f28
+          test "$(git hash-object tools/corp-only-harness/NativeCorpR2AdaptiveRelease.test.ts)" = 3bf781f9e3ff620a7f661668037d1ca6237c429b
+          cp tools/corp-only-harness/NativeCorpR2AdaptiveRelease.test.ts "$engine/test/jest/NativeCorpR2AdaptiveRelease.test.ts"
+          liq=cb9c6cce989931309e2b62301eedb82e6b57d040
+          git show "$liq:tools/corp-liquidity-review/RunnerSeedBootstrap.cjs" > "$engine/test/jest/RunnerSeedBootstrap.cjs"
+          git show "$liq:tools/corp-liquidity-review/jest.runner-rng.config.cjs" > "$engine/jest.runner-rng.config.cjs"
+          test "$(git hash-object tools/corp-only-harness/NativeR2AdaptiveConfig.test.ts)" = a0b847262b16cf42947a3f8907fa6304e655eb11
+          cp tools/corp-only-harness/NativeR2AdaptiveConfig.test.ts "$engine/test/jest/NativeR2AdaptiveConfig.test.ts"
+          cd "$engine"
+          npm ci --cache "$RUNNER_TEMP/corp-native-npm-cache" --ignore-scripts --no-audit --no-fund > "$root/evidence/npm.log" 2>&1
+          node - <<'JS'
+          const fs=require('node:fs');
+          const file='node_modules/@sinonjs/fake-timers/src/fake-timers-src.js';
+          if(JSON.parse(fs.readFileSync('node_modules/@sinonjs/fake-timers/package.json','utf8')).version!=='10.3.0')throw Error('version');
+          const source=fs.readFileSync(file,'utf8'),anchor='const originalSetTimeout = _global.setImmediate || _global.setTimeout;';
+          if(source.split(anchor).length!==2)throw Error('anchor');
+          fs.writeFileSync(file,source.replace(anchor,'const originalSetTimeout = require("node:timers").setImmediate;'));
+          JS
+          export HACK_SCRIPTS="$scripts" CORP_RESULT_DIR="$root/evidence" CORP_JOURNAL=1
+          export HACK_SEED=${TRIAL%%-*} CORP_CASE=${TRIAL#*-}
+          timeout --kill-after=10s 5m ./node_modules/.bin/jest --config "$engine/jest.runner-rng.config.cjs" --runInBand test/jest/NativeCorpR2AdaptiveRelease.test.ts 2>&1 | tee "$root/evidence/native.log"
+          python - <<'PY'
+          import json,os
+          d=json.load(open(os.path.join(os.environ['CORP_RESULT_DIR'],'3-fresh.json')))
+          r=d['result'];assert not r['errors'] and not r['consoleErrors']
+          print('R2_ADAPTIVE_RAM_NATIVE '+json.dumps({'arm':os.environ['ARM'],'ram':r['ramReceipt']}))
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: r2-adaptive-ram-${{ matrix.arm }}
+          path: evidence/
