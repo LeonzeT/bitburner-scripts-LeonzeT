@@ -75,20 +75,24 @@ export function parseR2AdaptivePolicy(raw) {
         return values.length===1&&values[0]==="adaptive"?"adaptive":"off";
     } catch { return "off"; }
 }
+function profileForNode(node,name) {
+    // Experimental classic route only. Native spending/payback/flow and acceptance gates unchanged.
+    return {name,explicit:true,...PROFILES[name],...([9,10].includes(node)?{sfCap:32,employeeCap:12}: {})};
+}
 export function getR2AdaptiveProfile(ns) {
     try {
         if(parseR2AdaptivePolicy(ns.read("autopilot.js.config.txt"))!=="adaptive") return null;
         const node=Number(ns.getResetInfo().currentNode);
         const name=NODE_PROFILE[node];
-        return name?{name,explicit:true,...PROFILES[name]}:null;
+        return name?profileForNode(node,name):null;
     } catch { return null; }
 }
 export function getR2AdaptiveWorkerProfile(ns) {
     // The stage selects configuration once. Only accept its matching native node profile.
     try {
-        const name=NODE_PROFILE[Number(ns.getResetInfo().currentNode)];
+        const node=Number(ns.getResetInfo().currentNode),name=NODE_PROFILE[node];
         if(ns.args.length!==1||ns.args[0]!==name||!name)return null;
-        return {name,explicit:true,...PROFILES[name]};
+        return profileForNode(node,name);
     } catch { return null; }
 }
 export function r2PriorityWeight(profile,id) {
