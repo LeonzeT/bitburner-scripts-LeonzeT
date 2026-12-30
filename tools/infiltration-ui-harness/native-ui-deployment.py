@@ -62,6 +62,7 @@ try:
   else:
    cmd='run autopilot.js --infiltration-mode post-nmi --disable-casino --corp-mode off --disable-auto-destroy-bn --disable-hacknet --no-tail-windows'+(' --disable-infiltration-travel' if 'notravel' in CASE else '')
    if 'nmi' in CASE:cmd+=' --install-for-augs "Neuroreceptor Management Implant"'
+   if 'fastinstall' in CASE:cmd+=' --install-countdown 10000'
    command(page,cmd);record('started-ap',cmd);t=time.monotonic();last=None
    while time.monotonic()-t<int(os.environ.get("UI_AP_SECONDS","260")):
     page.wait_for_timeout(1000);s=state(page);sig=(s['city'],s['worker'],s['raid'],s['ledger'],s['rep'],s['lease'],s['last'],s['dialogs'],s['queued'],s['aug'])
