@@ -41,3 +41,23 @@ BN3 pi12 strongest 1.605T by36h vs95.302B control; pi16-staff fastest IPO but on
 | 244949-10-fresh | pi16-staff | — | — | — | 0 | 0.000 | 0.000 | 0.000 | 863.790 |
 
 BN3 pi12 again dominates at 36h (92.244B vs2.207B control); pi16-staff earlier IPO but only0.878B. BN5 pi16-staff again dominates (1.300T vs3.366B control), pi12 faster IPO but worse income1.126B, pi20 19.616B. Extreme trajectory sensitivity, no universal policy. Independent latest-release confirmation [52649283358](https://github.com/LeonzeT/bitburner-scripts-LeonzeT/actions/runs/52649283358) exact latest298a376 and only Phase9 source0742e116, public maintenance repair common both, actual packaged adaptive R2 config. Three untouched BN3 seeds100003/100019/100043 (control vs pi12), three BN5 seeds100049/100057/100069 (control vs pi16-staff), 12 arms fixed36h actual personal payouts; same strict holdouts, no untested low-node generalization or production change.
+
+## Latest-release six-seed confirmation
+[52649283358](https://github.com/LeonzeT/bitburner-scripts-LeonzeT/actions/runs/52649283358/job/162931575915) strict all12 native +summary PASS. exact0742e116 Phase9 source copied onto latest298a376, public repairs and actual persisted adaptive R2 selection common both. Real R3 credit and pre-R3 raw rows/cash/events/workers/logs exact; actual native R2 and Phase9 configuration receipts and PI debit/budget. Fixed36h actual cumulative personal dividends, all12 actual IPO. No generalized rollout due substantial varied payout outcomes.
+
+| Node/seed | Profile | R3 credit time | IPO seconds | TA2 first sample | PI native count | Dividends24h B | 30h B | 36h B | End cash B |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 100003-3-fresh | control | 26013 | 76206.2 | 76330 | 0 | 22.896 | 48.555 | 84.403 | 319.906 |
+| 100003-3-fresh | pi12 | 26013 | 56666.2 | 56710 | 10 | 15.232 | 29.658 | 491.738 | 2459.171 |
+| 100019-3-fresh | control | 22123 | 72303.2 | 72370 | 0 | 0.945 | 1.350 | 1.756 | 0.002 |
+| 100019-3-fresh | pi12 | 22123 | 55029.2 | 55090 | 12 | 144.638 | 618.727 | 1774.407 | 8295.468 |
+| 100043-3-fresh | control | 31073 | 79878.2 | 79930 | 0 | 1.016 | 7.035 | 13.535 | 64.560 |
+| 100043-3-fresh | pi12 | 31073 | 58963.2 | 59050 | 12 | 3.613 | 7.746 | 13.309 | 10.510 |
+| 100049-5-fresh | control | 42000 | 90712.2 | 90370 | 0 | 0.000 | 13.741 | 25.318 | 69.359 |
+| 100049-5-fresh | pi16-staff | 42000 | 66893.2 | 66970 | 12 | 1.754 | 3.562 | 5.733 | 6.709 |
+| 100057-5-fresh | control | 45893 | 95522.2 | 95590 | 0 | 0.000 | 24.066 | 45.592 | 84.475 |
+| 100057-5-fresh | pi16-staff | 45893 | 70726.2 | 70750 | 16 | 10.222 | 30.506 | 68.379 | 114.974 |
+| 100069-5-fresh | control | 36093 | 87053.2 | 87130 | 0 | 0.000 | 6.271 | 15.481 | 29.461 |
+| 100069-5-fresh | pi16-staff | 36093 | 65081.2 | 65170 | 16 | 1.060 | 1.436 | 1.808 | 0.008 |
+
+BN3 pi12: faster IPO all three (19540/17274/20915s), 2/3 payouts strongly higher and third slightly lower (-1.66%). BN5 pi16-staff: faster all three (23819/24796/21972s) but payouts markedly lower on 100049 and100069, one improved 100057. Strategy may amplify downstream public investment regimes, stage-time improvement does not imply payout. Parent investigating actual post-IPO strategy/conditioning. No rollout from this mixed measure.
