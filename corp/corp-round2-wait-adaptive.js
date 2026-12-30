@@ -48,6 +48,17 @@ export async function main(ns, sweep = null) {
     const CORP_PRODUCT_WORKER_INTERVAL_MS = 30000;
     const c = ns.corporation;
     const policy = readProfile(ns);
+    const plateauRequested=String(ns.read('/Temp/r2-plateau-profile.txt')||'control').trim()||'control';
+    if(!['control','conditional','always'].includes(plateauRequested))throw new Error('Invalid classic plateau profile: '+plateauRequested);
+    const plateauNode=Number(ns.getResetInfo().currentNode);
+    const plateauProfile=[9,10].includes(plateauNode)?plateauRequested:'control';
+    const PLATEAU_MIN_PHASE_MS=6*3600*1000;
+    const PLATEAU_MIN_STAGNANT_MS=2.5*3600*1000;
+    const PLATEAU_NEXT_PURCHASE_MS=10*60*1000;
+    const PLATEAU_BEST_RATIO=.85;
+    const PLATEAU_MEANINGFUL_GAIN=.005;
+    const plateauState={entryAt:0,best:0,meaningfulBest:0,meaningfulAt:0,profitableFrom:0,lastPurchaseAt:-Infinity};
+    if(plateauRequested!=='control')ns.print('INFO: R2_PLATEAU_ACTIVE '+JSON.stringify({name:plateauProfile,node:plateauNode,minPhaseMs:PLATEAU_MIN_PHASE_MS,minStagnantMs:PLATEAU_MIN_STAGNANT_MS,nextPurchaseMs:PLATEAU_NEXT_PURCHASE_MS,bestRatio:PLATEAU_BEST_RATIO,meaningfulGain:PLATEAU_MEANINGFUL_GAIN}));
     function log(ns, message, _terminal = false, _level = 'info') {
         ns.print(String(message));
     }
@@ -6451,6 +6462,31 @@ export async function main(ns, sweep = null) {
         // Classic route has no expanded dynamic allocator. A small cash-backed
         // production package competes only after actual material fill, profitable
         // output and real warehouse headroom. Never touches investment targets.
+        function updateClassicPlateauObserved(offer) {
+            if(plateauProfile!=='conditional'||useBn3ExpandedTobaccoRound2())return;
+            const now=Date.now(), quote=Number(offer?.funds??0);
+            if(!plateauState.entryAt){plateauState.entryAt=now;plateauState.meaningfulAt=now;}
+            if(offer.round!==2||!Number.isFinite(quote)||quote<=0){plateauState.profitableFrom=0;return;}
+            plateauState.best=Math.max(plateauState.best,quote);
+            if(!plateauState.meaningfulBest||quote>=plateauState.meaningfulBest+Math.max(1e9,plateauState.meaningfulBest*PLATEAU_MEANINGFUL_GAIN)){
+                plateauState.meaningfulBest=quote;plateauState.meaningfulAt=now;
+            }
+            const stats=getStableCorpCycleStats();
+            if(Number(stats.revenue)>Number(stats.expenses)&&isAgriRealizedProfitDominant()){
+                if(!plateauState.profitableFrom)plateauState.profitableFrom=now;
+            }else plateauState.profitableFrom=0;
+        }
+        function getClassicPlateauEligibility(goal,materialFilled) {
+            const now=Date.now(),offer=c.getInvestmentOffer(),quote=Number(offer.funds??0);
+            const phaseAge=now-plateauState.entryAt, stagnantAge=now-plateauState.meaningfulAt;
+            if(plateauProfile!=='conditional'||offer.round!==2||!plateauState.entryAt||!materialFilled||
+                !isBn3Round2OfficeBuiltOut()||!isBn3Round2UpgradeBuiltOut()||!isBn3Round2WarehouseBuiltOut()||
+                !(Number.isFinite(goal)&&goal>0&&plateauState.best>=goal*PLATEAU_BEST_RATIO&&quote>0&&quote<goal*.90)||
+                phaseAge<PLATEAU_MIN_PHASE_MS||stagnantAge<PLATEAU_MIN_STAGNANT_MS||
+                !plateauState.profitableFrom||now-plateauState.profitableFrom<60*1000||
+                now-plateauState.lastPurchaseAt<PLATEAU_NEXT_PURCHASE_MS)return null;
+            return {phaseAge,stagnantAge,profitableAge:now-plateauState.profitableFrom,best:plateauState.best,meaningfulBest:plateauState.meaningfulBest,quote,goal};
+        }
         function tryClassicProductionLedSpend(reserve,bestOffer,materialFilled) {
             if (useBn3ExpandedTobaccoRound2() || !materialFilled ||
                 !isAgriRealizedProfitDominant() || !sustainedFactoryFlowHeadroom()) return null;
@@ -6461,24 +6497,47 @@ export async function main(ns, sweep = null) {
             const floor=Math.max(reserve+sweep.classicExtraReserve,funds*sweep.classicReservePct);
             if (!(funds>floor && profit>0)) return null;
             const options=[];
-            for (const name of ['Smart Factories',...C.ROUND2_BN3_LATE_EMPLOYEE_UPGRADES]) {
-                const level=c.getUpgradeLevel(name), cap=name==='Smart Factories'?sweep.sfCap:sweep.employeeCap;
-                if(level>=cap)continue;
-                const cost=c.getUpgradeLevelCost(name);
-                const gain=name==='Smart Factories'?estimateBn3SmartFactoriesRelativeGain():estimateBn3EmployeeUpgradeRelativeGain(name);
-                if (!(cost>0 && gain>0 && Number.isFinite(gain) && canSpend(cost,floor)))continue;
-                const payback=cost/(profit*gain);
-                if(payback<=sweep.classicPaybackHours*3600) options.push({name,level,cost,gain,payback});
+            function gatherClassicCandidates(extended=false,aboveOriginal=false){
+                for (const name of ['Smart Factories',...C.ROUND2_BN3_LATE_EMPLOYEE_UPGRADES]) {
+                    const level=c.getUpgradeLevel(name), originalCap=name==='Smart Factories'?sweep.sfCap:sweep.employeeCap;
+                    const cap=extended?(name==='Smart Factories'?32:12):originalCap;
+                    if(level>=cap||(aboveOriginal&&level<originalCap))continue;
+                    const cost=c.getUpgradeLevelCost(name);
+                    const gain=name==='Smart Factories'?estimateBn3SmartFactoriesRelativeGain():estimateBn3EmployeeUpgradeRelativeGain(name);
+                    if (!(cost>0 && gain>0 && Number.isFinite(gain) && canSpend(cost,floor)))continue;
+                    const payback=cost/(profit*gain);
+                    if(payback<=sweep.classicPaybackHours*3600) options.push({name,level,cost,gain,payback});
+                }
+            }
+            gatherClassicCandidates(plateauProfile==='always');
+            // Preserve all eligible original-cap purchases. Escape only if no
+            // original action qualifies, and only for a native upgrade already at its old cap.
+            let escape=null;
+            if(options.length===0&&plateauProfile==='conditional'){
+                escape=getClassicPlateauEligibility(goal,materialFilled);
+                if(escape)gatherClassicCandidates(true,true);
             }
             options.sort((a,b)=>a.payback/(a.name==='Smart Factories'?sweep.factoryWeight:sweep.employeeWeight)-b.payback/(b.name==='Smart Factories'?sweep.factoryWeight:sweep.employeeWeight)||a.cost-b.cost||a.name.localeCompare(b.name));
             const chosen=options[0];
-            if (!chosen || !readFactoryFlowHeadroom() || !canSpend(chosen.cost,floor))return null;
+            const flow=chosen?readFactoryFlowHeadroom():null;
+            if (!chosen || !flow || !canSpend(chosen.cost,floor))return null;
             if(c.getUpgradeLevel(chosen.name)!==chosen.level || c.getUpgradeLevelCost(chosen.name)!==chosen.cost)return null;
+            const oldCap=chosen.name==='Smart Factories'?sweep.sfCap:sweep.employeeCap;
+            const aboveCap=chosen.level>=oldCap;
+            if(aboveCap&&plateauProfile==='conditional'){
+                escape=getClassicPlateauEligibility(goal,materialFilled);
+                if(!escape)return null;
+            }
             const before=Number(c.getCorporation().funds);
             c.levelUpgrade(chosen.name);
             if(c.getUpgradeLevel(chosen.name)!==chosen.level+1)return null;
+            const after=Number(c.getCorporation().funds);
             factoryFlowChecks=0;factoryFlowLastAt=-Infinity;
-            log(ns,'INFO: classic production-led upgrade '+JSON.stringify({...chosen,floor,before,after:Number(c.getCorporation().funds)}));
+            log(ns,'INFO: classic production-led upgrade '+JSON.stringify({...chosen,floor,before,after}));
+            if(aboveCap){
+                plateauState.lastPurchaseAt=Date.now();
+                log(ns,'INFO: R2_PLATEAU_PURCHASE '+JSON.stringify({profile:plateauProfile,...chosen,oldCap,newCap:chosen.name==='Smart Factories'?32:12,before,after,debit:before-after,floor,...(escape??{}),flow}),true,'info');
+            }
             return `${chosen.name} -> ${chosen.level+1}`;
         }
         function getBn3DynamicLateCandidates(reserve, bestOffer, materialFilled, stagnantChecks) {
@@ -8046,6 +8105,7 @@ export async function main(ns, sweep = null) {
             bn3DynamicLateRecoveryLabel = '';
             bn3DynamicLateRecoveryRatio = C.ROUND2_BN3_DYNAMIC_RECOVERY_RATIO;
             bn3DynamicLateRecoveryStagnation = C.ROUND2_BN3_DYNAMIC_RECOVERY_STAGNATION;
+            if(plateauProfile==='conditional'){plateauState.entryAt=Date.now();plateauState.meaningfulAt=plateauState.entryAt;}
             while (true) {
                 await waitCycles(1);
                 // Tick down the pre-spike dummy settle counter each cycle.
@@ -8148,6 +8208,7 @@ export async function main(ns, sweep = null) {
                     catch { }
                 }
                 const offer = c.getInvestmentOffer();
+                updateClassicPlateauObserved(offer);
                 if (offer.funds > bestRound2Offer) {
                     bestRound2Offer = offer.funds;
                 }
