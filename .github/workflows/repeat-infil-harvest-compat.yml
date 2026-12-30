@@ -1,0 +1,141 @@
+name: Integrated repeat infiltration + Default harvest exact prior corporation compatibility
+on:
+  push:
+    branches: [bb-corporation-native-matrix-pilot]
+    paths: [.github/workflows/repeat-infil-harvest-compat.yml]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: 7876ddfec2a396f066dc7a333208a859d9182942
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.24.0
+      - name: Exact prior corporation and historical adaptive source parity
+        run: |
+          set -euo pipefail
+          mkdir -p review-evidence
+          base=909d573409dd72126f88b5ea3926772cad1dbb5f
+          ref=7876ddfec2a396f066dc7a333208a859d9182942
+          test "$(git rev-parse HEAD)" = "$ref"
+          test "$(git diff --name-only "$base" HEAD | sort | tr '\n' ' ')" = "corp/corp-autopilot.js manifest.json "
+          test "$(git hash-object corp/corp-autopilot.js)" = bd5ae4d518093b8466375e63b0068b715098c652
+          test "$(git hash-object corp/corp-round2-wait.js)" = 52fb223376f467444b5c584d153287713651a064
+          test "$(git hash-object corp/corp-round2-wait-adaptive.js)" = 11f8c2450e3499e94b8359e618b6b45f760251c1
+          test "$(git hash-object corp/corp-price-worker-adaptive.js)" = a20514e8723cb3ba1f3abe2ea7b8783b8584364d
+          test "$(git hash-object corp/r2-adaptive-policy.js)" = e99bde516dfc53bf964a9ac578d65fcf5bdee6d2
+          git worktree add --detach "$RUNNER_TEMP/previous-integrated" b3b54388e402308afc1faf800ae62813fc5f93f0
+          echo 'HARVEST_CORP_SOURCE_PARITY one public file changed, exact historical adaptive blobs' | tee review-evidence/source.txt
+      - name: Actual adaptive config and restart, prior public native fixture, paired 36h reserve replay and pre-IPO parity
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          root="$PWD"
+          engine="$RUNNER_TEMP/combined-native-engine"
+          git clone --quiet --depth 1 --branch v3.0.2 https://github.com/bitburner-official/bitburner-src.git "$engine"
+          test "$(git -C "$engine" rev-parse HEAD)" = 5b36fe243bf74d3b667a9224f3a8579e61b24f28
+          liq=cb9c6cce989931309e2b62301eedb82e6b57d040
+          git show "$liq:tools/corp-liquidity-review/RunnerSeedBootstrap.cjs" > "$engine/test/jest/RunnerSeedBootstrap.cjs"
+          git show "$liq:tools/corp-liquidity-review/jest.runner-rng.config.cjs" > "$engine/jest.runner-rng.config.cjs"
+          git show 04c80b18a70f80bbe0b7de78db9d03b163f51810:tools/corp-only-harness/NativeCorpR2AdaptiveRelease.test.ts > "$engine/test/jest/NativeCorpR2AdaptiveRelease.test.ts"
+          test "$(git hash-object "$engine/test/jest/NativeCorpR2AdaptiveRelease.test.ts")" = 3bf781f9e3ff620a7f661668037d1ca6237c429b
+          git show 46096b077128a3c6fb15decef3a5e2f9ee6169f4:tools/corp-only-harness/NativeR2AdaptiveConfig.test.ts > "$engine/test/jest/NativeR2AdaptiveConfig.test.ts"
+          test "$(git hash-object "$engine/test/jest/NativeR2AdaptiveConfig.test.ts")" = a0b847262b16cf42947a3f8907fa6304e655eb11
+          git show 82285d2317861c1f9ca2bb3742c3f8fb1255d4ef:tools/corp-only-harness/NativeCorpPublicSalesFixture.test.ts > "$engine/test/jest/NativeCorpPublicSalesFixture.test.ts"
+          test "$(git hash-object "$engine/test/jest/NativeCorpPublicSalesFixture.test.ts")" = 292c077d646bd11d5b81f757c6b841dc94f05032
+          cd "$engine"
+          npm ci --cache "$RUNNER_TEMP/combined-native-npm-cache" --ignore-scripts --no-audit --no-fund > "$root/review-evidence/npm.log" 2>&1
+          node - <<'JS'
+          const fs=require('node:fs');
+          const file='node_modules/@sinonjs/fake-timers/src/fake-timers-src.js';
+          if(JSON.parse(fs.readFileSync('node_modules/@sinonjs/fake-timers/package.json','utf8')).version!=='10.3.0')throw Error('version');
+          const source=fs.readFileSync(file,'utf8'),anchor='const originalSetTimeout = _global.setImmediate || _global.setTimeout;';
+          if(source.split(anchor).length!==2)throw Error('anchor');
+          fs.writeFileSync(file,source.replace(anchor,'const originalSetTimeout = require("node:timers").setImmediate;'));
+          JS
+          export HACK_SCRIPTS="$root"
+          timeout --kill-after=10s 5m ./node_modules/.bin/jest --config "$engine/jest.runner-rng.config.cjs" --runInBand test/jest/NativeR2AdaptiveConfig.test.ts -t 'adaptive policy native autopilot persistence' 2>&1 | tee "$root/review-evidence/config.log"
+          test "$(grep -c 'ADAPTIVE_NATIVE_CONFIG {' "$root/review-evidence/config.log")" = 5
+          export CORP_RESULT_DIR="$root/review-evidence/restart" HACK_SEED=1618 CORP_HORIZON=7200 CORP_CASE=3-fresh CORP_GOAL=ipo CORP_JOURNAL=1 CORP_R2_PROFILE=balanced CORP_CONFIG_MODE=dict CORP_ADAPTIVE_RESTART=1
+          mkdir -p "$CORP_RESULT_DIR"
+          timeout --kill-after=10s 5m ./node_modules/.bin/jest --config "$engine/jest.runner-rng.config.cjs" --runInBand test/jest/NativeCorpR2AdaptiveRelease.test.ts 2>&1 | tee "$CORP_RESULT_DIR/native.log"
+          python - <<'PY'
+          import os,json
+          d=json.load(open(os.path.join(os.environ['CORP_RESULT_DIR'],'3-fresh.json')));r=d['result']
+          assert not r['errors'] and not r['consoleErrors'] and r['terminal']=='restart-observed'
+          receipts=[(e['pid'],json.loads(e['line'].split('R2_SWEEP_ACTIVE ',1)[1])) for e in d['logJournal'] if 'R2_SWEEP_ACTIVE ' in e['line']]
+          a,b=r['restartReceipts'];assert a['kind']=='adaptive' and b['kind']=='off' and a['round']==b['round']==1
+          assert len(receipts)==2 and [p for p,x in receipts]==[a['oldPid'],a['newPid']] and all(x['name']=='balanced' for p,x in receipts)
+          assert all(p!=b['newPid'] for p,x in receipts) and len([e for e in r['cashEvents'] if e['source']=='private equity'])==1
+          print('COMBINED_NATIVE_ADAPTIVE_RESTART_GATE '+json.dumps({'receipts':r['restartReceipts'],'profiles':receipts}))
+          PY
+          unset CORP_R2_PROFILE CORP_CONFIG_MODE CORP_ADAPTIVE_RESTART
+          python - <<'PY'
+          from pathlib import Path
+          p=Path('src/NetscriptFunctions/Corporation.ts');s=p.read_text()
+          anchor='      sellProduct(product, cityName, amt, price, all);'
+          assert s.count(anchor)==1
+          p.write_text(s.replace(anchor,anchor+'\n      (globalThis as any).__publicOrderCalls?.push({at:Date.now(),divisionName,cityName,productName,amt,price,all});'))
+          PY
+          export CORP_RESULT_DIR="$root/review-evidence/public-fixture" HACK_SEED=0 CORP_HORIZON=600 CORP_CASE=3-fresh CORP_R3_FIXTURE=1 CORP_GOAL=ipo CORP_JOURNAL=1
+          mkdir -p "$CORP_RESULT_DIR"
+          timeout --kill-after=10s 7m ./node_modules/.bin/jest --config "$engine/jest.runner-rng.config.cjs" --runInBand test/jest/NativeCorpPublicSalesFixture.test.ts 2>&1 | tee "$CORP_RESULT_DIR/native.log"
+          gh api repos/${{ github.repository }}/actions/artifacts/18193843920/zip > /tmp/old-public-fixture.zip
+          echo 'bf29e923507c8d1d0c607a9305923ce8844e9cb654ae75fcb89925b05026ca02  /tmp/old-public-fixture.zip' | sha256sum -c
+          python - <<'PY'
+          import json,zipfile,os
+          old=json.loads(zipfile.ZipFile('/tmp/old-public-fixture.zip').read('3-fresh.json'));new=json.load(open(os.path.join(os.environ['CORP_RESULT_DIR'],'3-fresh.json')))
+          a,b=old['result'],new['result']
+          assert old['rows']==new['rows'] and old['last']==new['last'] and old['logJournal']==new['logJournal']
+          assert all(a[k]==b[k] for k in ['fixtureStart','cashEvents','events','workers','spend','terminal','nativeOrderCalls'])
+          assert not b['errors'] and not b['consoleErrors']
+          assert len(b['nativeOrderCalls'])==6 and len({x['cityName'] for x in b['nativeOrderCalls']})==6 and all(not x['all'] and x['productName']=='Fixture-native-v2' for x in b['nativeOrderCalls'])
+          print('COMBINED_PUBLIC_NATIVE_EXACT_FIXTURE_GATE '+json.dumps({'rows':len(new['rows']),'nativeCalls':b['nativeOrderCalls'],'lastFunds':new['last']['funds']}))
+          PY
+          git checkout HEAD -- src/NetscriptFunctions/Corporation.ts
+          unset CORP_R3_FIXTURE CORP_R3_FIXTURE_MODE
+          git -C "$root" show 0bf96419dc0661182c78298946dbd2538304e5ed:tools/corp-only-harness/NativeCorpR2LowCapLifecycle.test.ts > "$engine/test/jest/NativeCorpR2LowCapLifecycle.test.ts"
+          test "$(git hash-object "$engine/test/jest/NativeCorpR2LowCapLifecycle.test.ts")" = ebbb166c792c3af5e1a8eed25a8163d39a1c567f
+          export HACK_SEED=100057 CORP_HORIZON=129600 CORP_CASE=5-fresh CORP_GOAL=ipo CORP_R2_PROFILE=reinvest CORP_CONFIG_MODE=dict CORP_ADAPTIVE_RESTART=0 CORP_JOURNAL=1
+          pair="$root/review-evidence/reserve-pair"
+          for version in base merged; do
+            export CORP_RESULT_DIR="$pair/$version"
+            mkdir -p "$CORP_RESULT_DIR"
+            if [ "$version" = base ]; then export HACK_SCRIPTS="$RUNNER_TEMP/previous-integrated"; else export HACK_SCRIPTS="$root"; fi
+            timeout --kill-after=10s 15m ./node_modules/.bin/jest --config "$engine/jest.runner-rng.config.cjs" --runInBand test/jest/NativeCorpR2LowCapLifecycle.test.ts 2>&1 | tee "$CORP_RESULT_DIR/native.log"
+          done
+          gh api repos/${{ github.repository }}/actions/artifacts/18199782368/zip > /tmp/reserve-natural.zip
+          echo '4f21619ce7bee3befe2e6c898566f09e8cf1040bf49f41766e8c335d8e313366  /tmp/reserve-natural.zip' | sha256sum -c
+          export PAIR_DIR="$pair"
+          python - <<'PY'
+          import os,json,zipfile
+          pair=os.environ['PAIR_DIR'];case=os.environ['CORP_CASE']
+          base=json.load(open(pair+'/base/'+case+'.json'));new=json.load(open(pair+'/merged/'+case+'.json'))
+          old=json.loads(zipfile.ZipFile('/tmp/reserve-natural.zip').read(case+'.json'))
+          a,b,c=old['result'],new['result'],base['result']
+          assert old['rows']==new['rows'] and old['last']==new['last'] and old['logJournal']==new['logJournal']
+          assert all(a[k]==b[k] for k in ['cashEvents','events','workers','spend','terminal','bestByRound','firstPublic','dividendEvents','dividendTotal','dividendOther','configBytes','finalConfig'])
+          assert not b['errors'] and not b['consoleErrors'] and not c['errors'] and not c['consoleErrors']
+          assert b['terminal']==c['terminal']=='fixed-horizon-public' and b['dividendTotal']>0 and c['dividendTotal']>=0
+          assert new['last']['seconds']==base['last']['seconds']==129600
+          cutoff=b['firstPublic'];assert cutoff==c['firstPublic'] and cutoff>0
+          pre=lambda d:[x for x in d['rows'] if x['seconds']<cutoff]
+          logs=lambda d:[x for x in d['logJournal'] if x['at']<cutoff]
+          assert pre(base)==pre(new),'same-host pre-IPO rows including RNG mismatch'
+          assert logs(base)==logs(new),'same-host pre-IPO logs mismatch'
+          assert [x for x in c['cashEvents'] if x['at']<cutoff]==[x for x in b['cashEvents'] if x['at']<cutoff]
+          print('NMI_RESERVE_NATIVE_PAIRED_EXACT_GATE '+json.dumps({'seed':b['seed'],'case':case,'preIpoRowsExact':len(pre(new)),'preIpoLogsExact':len(logs(new)),'firstPublic':cutoff,'nativeSeconds':new['last']['seconds'],'baseDividend':c['dividendTotal'],'mergedDividend':b['dividendTotal'],'historicalReserveRowsExact':len(new['rows']),'mergedLastFunds':new['last']['funds']}))
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: harvest-corp-compatibility-evidence
+          path: review-evidence/
