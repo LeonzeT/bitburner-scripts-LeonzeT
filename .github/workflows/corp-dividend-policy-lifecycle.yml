@@ -1,0 +1,198 @@
+name: Native dividend retain/harvest policy common 72h lifecycle
+on:
+  push:
+    branches: [bb-corporation-native-matrix-pilot]
+    paths: [.github/workflows/corp-dividend-policy-lifecycle.yml]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 70
+    strategy:
+      fail-fast: false
+      max-parallel: 15
+      matrix:
+        include:
+          - {trial: 100189-3-fresh, profile: balanced, arm: control}
+          - {trial: 100189-3-fresh, profile: balanced, arm: retain}
+          - {trial: 100189-3-fresh, profile: balanced, arm: harvest}
+          - {trial: 100207-5-fresh, profile: reinvest, arm: control}
+          - {trial: 100207-5-fresh, profile: reinvest, arm: retain}
+          - {trial: 100207-5-fresh, profile: reinvest, arm: harvest}
+          - {trial: 100237-9-fresh, profile: flow-drive, arm: control}
+          - {trial: 100237-9-fresh, profile: flow-drive, arm: retain}
+          - {trial: 100237-9-fresh, profile: flow-drive, arm: harvest}
+          - {trial: 100169-10-fresh, profile: balanced, arm: control}
+          - {trial: 100169-10-fresh, profile: balanced, arm: retain}
+          - {trial: 100169-10-fresh, profile: balanced, arm: harvest}
+          - {trial: 100333-10-fresh, profile: balanced, arm: control}
+          - {trial: 100333-10-fresh, profile: balanced, arm: retain}
+          - {trial: 100333-10-fresh, profile: balanced, arm: harvest}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Pinned actual native profile policy
+        env:
+          TRIAL: ${{ matrix.trial }}
+          CORP_R2_PROFILE: ${{ matrix.profile }}
+          CORP_GOAL: ipo
+          CORP_HORIZON: 259200
+          CORP_CONFIG_MODE: dict
+          CORP_ADAPTIVE_RESTART: '0'
+          ARM: ${{ matrix.arm }}
+          CORP_DIVIDEND_PROFILE: ${{ matrix.arm }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          root="$PWD"
+          engine="$RUNNER_TEMP/corp-native-engine"
+          scripts="$RUNNER_TEMP/corp-native-scripts"
+          mkdir -p "$root/evidence"
+          base=5b634b4b02e572b265d7f9384b5605deb64432f3
+          ref="$base"
+          if [ "$ARM" != control ]; then ref=b8da62938ee03b289a06834f56ab7c7847398f40; fi
+          git worktree add --detach "$scripts" "$ref"
+          test "$(git -C "$scripts" rev-parse HEAD)" = "$ref"
+          test "$(git diff --name-only "$base" b8da62938ee03b289a06834f56ab7c7847398f40)" = corp/corp-autopilot.js
+          if [ "$ARM" != control ]; then test "$(git -C "$scripts" hash-object corp/corp-autopilot.js)" = 120900e66f84e3cc99e4f2993ffc01d598d49a04; fi
+          node --check "$scripts/corp/corp-autopilot.js"
+          node --check "$scripts/corp/r2-adaptive-policy.js"
+          cd "$scripts"
+          NODE_ID=$(echo "$TRIAL" | cut -d- -f2) node --input-type=module - <<'JS' > "$root/evidence/expected-profile.json"
+          import {getR2AdaptiveProfile} from './corp/r2-adaptive-policy.js';
+          const p=getR2AdaptiveProfile({read:()=>JSON.stringify({"corp-r2-policy":"adaptive"}),getResetInfo:()=>({currentNode:Number(process.env.NODE_ID)})});
+          if(!p||p.name!==process.env.CORP_R2_PROFILE)throw Error('wrong native-map profile');
+          console.log(JSON.stringify(p));
+          JS
+          cd "$root"
+          cd "$root"
+          git clone --quiet --depth 1 --branch v3.0.2 https://github.com/bitburner-official/bitburner-src.git "$engine"
+          test "$(git -C "$engine" rev-parse HEAD)" = 5b36fe243bf74d3b667a9224f3a8579e61b24f28
+          test "$(git hash-object tools/corp-only-harness/NativeCorpDividendPolicyLifecycle.test.ts)" = 34d5803e47eafb079712e135d0b2c4c1e14b15c6
+          cp tools/corp-only-harness/NativeCorpDividendPolicyLifecycle.test.ts "$engine/test/jest/NativeCorpDividendPolicyLifecycle.test.ts"
+          liq=cb9c6cce989931309e2b62301eedb82e6b57d040
+          git show "$liq:tools/corp-liquidity-review/RunnerSeedBootstrap.cjs" > "$engine/test/jest/RunnerSeedBootstrap.cjs"
+          git show "$liq:tools/corp-liquidity-review/jest.runner-rng.config.cjs" > "$engine/jest.runner-rng.config.cjs"
+          cd "$engine"
+          npm ci --cache "$RUNNER_TEMP/corp-native-npm-cache" --ignore-scripts --no-audit --no-fund > "$root/evidence/npm.log" 2>&1
+          node - <<'JS'
+          const fs=require('node:fs');
+          const file='node_modules/@sinonjs/fake-timers/src/fake-timers-src.js';
+          if(JSON.parse(fs.readFileSync('node_modules/@sinonjs/fake-timers/package.json','utf8')).version!=='10.3.0')throw Error('version');
+          const source=fs.readFileSync(file,'utf8'),anchor='const originalSetTimeout = _global.setImmediate || _global.setTimeout;';
+          if(source.split(anchor).length!==2)throw Error('anchor');
+          fs.writeFileSync(file,source.replace(anchor,'const originalSetTimeout = require("node:timers").setImmediate;'));
+          JS
+          export HACK_SCRIPTS="$scripts" CORP_RESULT_DIR="$root/evidence" CORP_JOURNAL=1
+          export HACK_SEED=${TRIAL%%-*} CORP_CASE=${TRIAL#*-}
+          timeout --kill-after=10s 65m ./node_modules/.bin/jest --config "$engine/jest.runner-rng.config.cjs" --runInBand test/jest/NativeCorpDividendPolicyLifecycle.test.ts 2>&1 | tee "$root/evidence/native.log"
+          python - <<'PY'
+          import json,os
+          d=json.load(open(os.path.join(os.environ['CORP_RESULT_DIR'],os.environ['CORP_CASE']+'.json')))
+          r=d['result'];assert not r['errors'] and not r['consoleErrors']
+          receipts=[json.loads(e['line'].split('R2_SWEEP_ACTIVE ',1)[1]) for e in d['logJournal'] if 'R2_SWEEP_ACTIVE ' in e['line']]
+          if any(w['name']=='corp/corp-round2-wait.js' for w in r['workers']):assert receipts and all(x==json.load(open(os.path.join(os.environ['CORP_RESULT_DIR'],'expected-profile.json'))) for x in receipts)
+          else:assert not receipts and r['terminal']=='censored'
+          assert r['dividendProfile']==os.environ['CORP_DIVIDEND_PROFILE']
+          assert r['configBytes']==r['finalConfig']
+          assert d['last']['seconds']==259200 and r['terminal'] in ('fixed-horizon-public','censored')
+          assert (r['firstPublic'] is not None)==(r['terminal']=='fixed-horizon-public')
+          assert all(any(s['seconds']==t for s in d['rows']+[d['last']]) for t in (129600,172800,259200))
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: dividend-policy-lifecycle-${{ matrix.arm }}-${{ matrix.trial }}
+          path: evidence/
+  summarize:
+    needs: native
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: dividend-policy-lifecycle-*
+          path: evidence
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import json,pathlib,statistics,collections
+          def etime(x):return x.get('at',x.get('current',{}).get('seconds',0))
+          def load(trial,arm):
+            p='evidence/dividend-policy-lifecycle-'+arm+'-'+trial+'/'
+            return json.load(open(p+trial.split('-',1)[1]+'.json')),json.load(open(p+'expected-profile.json'))
+          # Same actual latest public reserve formula, applied to sampled
+          # native cash/expense and last native dashboard economic mode.
+          def operating_reserve(z):
+            mode=(z['publicEconomic'] or {}).get('mode')
+            if not mode:return None
+            f=z['funds'];r=z['revenue'];e=z['expenses'];p=r-e;m=p/r if r>0 else 0
+            reserve=max(5e9,f*.08)
+            if p<0:reserve=max(reserve,min(max(e*600,5e9),max(f*.35,reserve)))
+            elif m<.20:reserve=max(reserve,min(max(e*300,3e9),max(f*.20,reserve)))
+            else:reserve=max(reserve,min(max(e*180,2e9),max(f*.10,reserve)))
+            if mode=='income-auto':reserve=max(reserve,15e9,f*.18)
+            elif mode=='income-forced':reserve=max(reserve,25e9,f*.25)
+            return max(reserve,min(max(20e9,e*30),max(20e9,f*.25)))
+          def actual(d):
+            r=d['result'];l=d['last'];prev=next((x for x in reversed(d['rows']) if l['seconds']-x['seconds']>=1800),None)
+            def credit(s,k):return s['spend'].get(k,{}).get('credit',0)
+            def debit(s,k):return s['spend'].get(k,{}).get('debit',0)
+            def net(s):return credit(s,'operating revenue')-debit(s,'operating expenses')-debit(s,'tea')-debit(s,'parties')
+            def cp(t):
+              z=next(x for x in d['rows']+[l] if x['seconds']==t);v=next((v for v in z['divisions'] if v['name']=='Tobacco'),None)
+              offices=[x['office'] for x in v['cities'] if x['office']] if v else []
+              products=[p for p in v['products'] if p['finished']] if v else []
+              return {'seconds':t,'public':z['public'],'round':z['round'],'funds':z['funds'],'reserve':operating_reserve(z) if z['public'] else None,'revenue':z['revenue'],'expenses':z['expenses'],'dividends':z['nativeDividendTotal'],'dividendEvents':z['nativeDividendEvents'],'shares':z['shares'],'issuedShares':z['issuedShares'],'totalShares':z['totalShares'],'dividendRate':z['dividendRate'],'TobaccoMorale':statistics.mean(x['morale'] for x in offices) if offices else None,'TobaccoSale':sum(x['actualSellAmount'] for p in products for x in p['cityData'].values()),'TobaccoStock':sum(x['stored'] for p in products for x in p['cityData'].values()),'productRatings':[p['rating'] for p in products]}
+            public=[z for z in d['rows']+[l] if z['public']]
+            valid=[z for z in public if operating_reserve(z) is not None]
+            under=sum(z['funds']<operating_reserve(z) for z in valid)
+            rates=collections.Counter(str(z['dividendRate']) for z in public)
+            pairs=list(zip(public,public[1:]))
+            dur=sum(max(0,y['seconds']-x['seconds']) for x,y in pairs if operating_reserve(x) is not None)
+            underDur=sum(max(0,y['seconds']-x['seconds']) for x,y in pairs if operating_reserve(x) is not None and x['funds']<operating_reserve(x))
+            return {'firstPublic':r['firstPublic'],'dividendTotal':r['dividendTotal'],'checkpoints':[cp(t) for t in [129600,172800,259200]],'terminal':r['terminal'],'seconds':l['seconds'],'funds':l['funds'],'offer':l['offer'],'equities':[x for x in r['cashEvents'] if x['source']=='private equity'],'sustainedNet':(net(l)-net(prev))/(l['seconds']-prev['seconds']) if prev else None,'publicSamples':len(public),'reserveSamples':len(valid),'belowReserveSamples':under,'fractionOfSampledPublicBelowReserve':under/len(valid) if valid else None,'sampledRateDistribution':dict(rates),'sampledPublicReserveDuration':dur,'estimatedPublicTimeFractionBelowReserve':underDur/dur if dur else None,'spend':r['spend'],'flows':[{'name':v['name'],'revenue':v['revenue'],'expenses':v['expenses']} for v in l['divisions']],'errors':r['errors'],'consoleErrors':r['consoleErrors']}
+          out=[]
+          for trial in ["100189-3-fresh","100207-5-fresh","100237-9-fresh","100169-10-fresh","100333-10-fresh"]:
+            c,cp=load(trial,'control');cr=c['result'];baseline=actual(c);cut=cr['firstPublic'] if cr['firstPublic'] is not None else c['last']['seconds']+1
+            assert not cr['dividendReceipts']
+            for name in ['control','retain','harvest']:
+              d,dp=load(trial,name);dr=d['result'];a=actual(d);assert cp==dp and a['equities']==baseline['equities'] and a['firstPublic']==baseline['firstPublic']
+              pre=lambda z:[x for x in z['rows'] if x['seconds']<cut]
+              assert pre(c)==pre(d)
+              for k in ['events','cashEvents','workers']:assert [x for x in cr[k] if etime(x)<cut]==[x for x in dr[k] if etime(x)<cut],k
+              assert [x for x in c['logJournal'] if x['at']<cut]==[x for x in d['logJournal'] if x['at']<cut]
+              # Real shares and tradable issuance unchanged throughout public stage.
+              own=lambda z:[(x['seconds'],x['shares'],x['issuedShares'],x['investorShares'],x['totalShares']) for x in z['rows']+[z['last']] if x['public']]
+              assert own(c)==own(d),'public ownership/issuance changed'
+              receipts=[(e,json.loads(e['line'].split('PUBLIC_DIVIDEND_POLICY ',1)[1])) for e in dr['dividendReceipts']]
+              intervention=[]
+              for e,q in receipts:
+                assert q['profile']==name and e['at']>=cut and 0<=q['actual']==q['rate']==e['nativeRate']<=1 and 0<=q['base']<=1 and q['previous']!=q['actual']
+                assert q['issued']==e['nativeIssued'] and abs(q['funds']-e['nativeFunds'])<1 and abs(q['ownership']-e['nativeShares']/e['nativeTotal'])<1e-8
+                assert abs(q['retainFloor']-max(2*q['reserve'],q['expenses']*300))<1 and abs(q['harvestFloor']-max(1e12,4*q['reserve'],q['expenses']*600))<1
+                if q['reason']=='working-capital':assert q['issued']==0 and q['base']>0 and q['rate']==0 and q['funds']<q['retainFloor']
+                elif q['reason']=='cash-rich':assert name=='harvest' and q['issued']==0 and q['base']>0 and q['funds']>=q['harvestFloor'] and q['margin']>=.60 and q['rate'] in (max(q['base'],.35),max(q['base'],.175))
+                else:assert q['reason']=='baseline' and q['rate']==q['base']
+                if q['rate']!=q['base']:intervention.append((e['at'],q))
+              if name=='control':assert not receipts
+              if baseline['firstPublic'] is None:assert c['rows']==d['rows'] and not receipts
+              out.append({'trial':trial,'arm':name,'profile':dp,'preIpoRowsExact':len(pre(c)),'nativeRateChanges':len(receipts),'workingCapitalChanges':sum(q['reason']=='working-capital' for e,q in receipts),'cashRichChanges':sum(q['reason']=='cash-rich' for e,q in receipts),'actualRateInterventions':len(intervention),'interventionFirst':intervention[:3],'interventionLast':intervention[-3:],'fullRawExact':c['rows']==d['rows'] and c['last']==d['last'],'control':baseline,'result':a})
+          print('DIVIDEND_POLICY_LIFECYCLE_MATRIX '+json.dumps(out))
+          pathlib.Path('dividend-policy-lifecycle-summary.json').write_text(json.dumps({'arms':out},indent=2))
+          assert len(out)==15
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: dividend-policy-lifecycle-summary
+          path: dividend-policy-lifecycle-summary.json
