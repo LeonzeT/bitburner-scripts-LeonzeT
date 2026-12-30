@@ -1,0 +1,156 @@
+name: Native adaptive public Tobacco sale matched three-hour lifecycles
+on:
+  push:
+    branches: [bb-corporation-native-matrix-pilot]
+    paths: [.github/workflows/corp-adaptive-public-sales-natural.yml]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 70
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        include:
+          - {trial: 2718-3-fresh, profile: balanced, arm: control}
+          - {trial: 2718-3-fresh, profile: balanced, arm: repair}
+          - {trial: 2718-5-fresh, profile: reinvest, arm: control}
+          - {trial: 2718-5-fresh, profile: reinvest, arm: repair}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Pinned actual native profile policy
+        env:
+          TRIAL: ${{ matrix.trial }}
+          CORP_R2_PROFILE: ${{ matrix.profile }}
+          CORP_GOAL: ipo
+          CORP_HORIZON: 259200
+          CORP_CONFIG_MODE: dict
+          CORP_ADAPTIVE_RESTART: '0'
+          ARM: ${{ matrix.arm }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          root="$PWD"
+          engine="$RUNNER_TEMP/corp-native-engine"
+          scripts="$RUNNER_TEMP/corp-native-scripts"
+          mkdir -p "$root/evidence"
+          base=8c4f9d9e0ca301ca26ad56bb4b590a47c912b45f
+          ref="$base"
+          if [ "$ARM" = repair ]; then ref=3bea462a77d4264c49f5673b252f123792b3f219; fi
+          git worktree add --detach "$scripts" "$ref"
+          test "$(git -C "$scripts" rev-parse HEAD)" = "$ref"
+          test "$(git diff --name-only "$base" 3bea462a77d4264c49f5673b252f123792b3f219)" = corp/corp-autopilot.js
+          if [ "$ARM" = repair ];then test "$(git -C "$scripts" hash-object corp/corp-autopilot.js)" = 671f52c3fd86ddfd52641c624d6587f4ab1242c6;fi
+          cd "$root"
+          git clone --quiet --depth 1 --branch v3.0.2 https://github.com/bitburner-official/bitburner-src.git "$engine"
+          test "$(git -C "$engine" rev-parse HEAD)" = 5b36fe243bf74d3b667a9224f3a8579e61b24f28
+          test "$(git hash-object tools/corp-only-harness/NativeCorpAdaptivePublicNatural.test.ts)" = efba345094ebae3de6a19af1d99c05eb30e641d2
+          cp tools/corp-only-harness/NativeCorpAdaptivePublicNatural.test.ts "$engine/test/jest/NativeCorpAdaptivePublicNatural.test.ts"
+          liq=cb9c6cce989931309e2b62301eedb82e6b57d040
+          git show "$liq:tools/corp-liquidity-review/RunnerSeedBootstrap.cjs" > "$engine/test/jest/RunnerSeedBootstrap.cjs"
+          git show "$liq:tools/corp-liquidity-review/jest.runner-rng.config.cjs" > "$engine/jest.runner-rng.config.cjs"
+          cd "$engine"
+          npm ci --cache "$RUNNER_TEMP/corp-native-npm-cache" --ignore-scripts --no-audit --no-fund > "$root/evidence/npm.log" 2>&1
+          node - <<'JS'
+          const fs=require('node:fs');
+          const file='node_modules/@sinonjs/fake-timers/src/fake-timers-src.js';
+          if(JSON.parse(fs.readFileSync('node_modules/@sinonjs/fake-timers/package.json','utf8')).version!=='10.3.0')throw Error('version');
+          const source=fs.readFileSync(file,'utf8'),anchor='const originalSetTimeout = _global.setImmediate || _global.setTimeout;';
+          if(source.split(anchor).length!==2)throw Error('anchor');
+          fs.writeFileSync(file,source.replace(anchor,'const originalSetTimeout = require("node:timers").setImmediate;'));
+          JS
+          export HACK_SCRIPTS="$scripts" CORP_RESULT_DIR="$root/evidence" CORP_JOURNAL=1
+          export HACK_SEED=${TRIAL%%-*} CORP_CASE=${TRIAL#*-}
+          timeout --kill-after=10s 65m ./node_modules/.bin/jest --config "$engine/jest.runner-rng.config.cjs" --runInBand test/jest/NativeCorpAdaptivePublicNatural.test.ts 2>&1 | tee "$root/evidence/native.log"
+          python - <<'PY'
+          import json,os
+          d=json.load(open(os.path.join(os.environ['CORP_RESULT_DIR'],os.environ['CORP_CASE']+'.json')))
+          r=d['result'];assert not r['errors'] and not r['consoleErrors']
+          receipts=[json.loads(e['line'].split('R2_SWEEP_ACTIVE ',1)[1]) for e in d['logJournal'] if 'R2_SWEEP_ACTIVE ' in e['line']]
+          assert receipts and all(x['name']==os.environ['CORP_R2_PROFILE'] for x in receipts)
+          assert r['configBytes']==r['finalConfig']
+          if r['terminal']=='public-dividends-observed':assert r['dividendTotal']>0 and d['last']['seconds']>=r['firstPublic']+10800
+          else:assert r['terminal']=='censored' and d['last']['seconds']==259200
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: adaptive-public-sales-${{ matrix.arm }}-${{ matrix.trial }}
+          path: evidence/
+  summarize:
+    needs: native
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: adaptive-public-sales-*
+          path: evidence
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api repos/${{ github.repository }}/actions/artifacts/18193609170/zip > /tmp/old3.zip
+          echo '8dd2475a018c544b49cdbcc408a531f78ecb8955b1454b6616925cc5d600a2e0  /tmp/old3.zip' | sha256sum -c
+          gh api repos/${{ github.repository }}/actions/artifacts/18195310418/zip > /tmp/old5.zip
+          echo '8a42efa5567bf5fd312b8546187ee05b3b2adfa874fa6a688f23e65d543a7c7f  /tmp/old5.zip' | sha256sum -c
+          python - <<'PY'
+          import json,pathlib,zipfile
+          def etime(x):return x.get('at',x.get('current',{}).get('seconds',0))
+          def load(trial,arm):return json.load(open('evidence/adaptive-public-sales-'+arm+'-'+trial+'/'+trial.split('-',1)[1]+'.json'))
+          def actual(d):
+            r=d['result'];l=d['last'];start=r['firstPublic'];rows=[s for s in d['rows']+[l] if start is not None and s['seconds']>=start]
+            def product_rows(s):
+              return [{'name':p['name'],'finished':p['finished'],'sold':sum(x['actualSellAmount'] for x in p['cityData'].values()),'stock':sum(x['stored'] for x in p['cityData'].values()),'orders':{city:[x['desiredSellAmount'],x['desiredSellPrice']] for city,x in p['cityData'].items()}} for v in s['divisions'] if v['name']=='Tobacco' for p in v['products']]
+            stalls=[{'t':s['seconds'],'products':[p for p in product_rows(s) if p['finished'] and p['stock']>1000 and p['sold']<=1]} for s in rows]
+            return {'terminal':r['terminal'],'seconds':l['seconds'],'firstPublic':start,'funds':l['funds'],'revenue':l['revenue'],'expenses':l['expenses'],'dividends':r['dividendTotal'],'dividendEvents':r['dividendEvents'],'publicRows':len(rows),'stalledProductSamples':sum(len(s['products']) for s in stalls),'lastProducts':product_rows(l),'spend':r['spend'],'errors':r['errors'],'consoleErrors':r['consoleErrors']}
+          out=[]
+          for node,profile in [('3','balanced'),('5','reinvest')]:
+            trial='2718-'+node+'-fresh'
+            c=load(trial,'control');t=load(trial,'repair');o=json.loads(zipfile.ZipFile('/tmp/old'+node+'.zip').read(node+'-fresh.json'))
+            cr=c['result'];tr=t['result'];orr=o['result']
+            cut=orr['firstPublic']
+            # No public intervention before the actual historical IPO. Same
+            # proven source/seed/clock/config; normalize only internal adaptive
+            # price script name and explicit profile argument.
+            assert cut is not None and cr['firstPublic']==tr['firstPublic']==cut
+            def worker(x):
+              x=dict(x)
+              if x['name']=='corp/corp-price-worker-adaptive.js':
+                assert x['args']==[profile];x['name']='corp/corp-price-worker.js';x['args']=[]
+              return x
+            def log(x):
+              x=dict(x)
+              if x['name']=='corp/corp-price-worker-adaptive.js':x['name']='corp/corp-price-worker.js'
+              return x
+            pre=lambda d:[x for x in d['rows'] if x['seconds']<cut]
+            assert pre(o)==pre(c)==pre(t)
+            for k in ['events','cashEvents','workers']:
+              a=[x for x in orr[k] if etime(x)<cut];b=[x for x in cr[k] if etime(x)<cut];e=[x for x in tr[k] if etime(x)<cut]
+              assert b==e,k
+              assert a==([worker(x) for x in b] if k=='workers' else b),k
+            a=[x for x in o['logJournal'] if x['at']<cut];b=[x for x in c['logJournal'] if x['at']<cut];e=[x for x in t['logJournal'] if x['at']<cut]
+            assert b==e and a==[log(x) for x in b]
+            credits=lambda d:[x for x in d['result']['cashEvents'] if x['source']=='private equity']
+            assert credits(o)==credits(c)==credits(t)
+            a,b=actual(c),actual(t)
+            out.append({'trial':trial,'profile':profile,'preIpoRowsExact':len(pre(c)),'credit':credits(c),'control':a,'candidate':b})
+          print('ADAPTIVE_PUBLIC_TOBACCO_NATURAL_MATRIX '+json.dumps(out))
+          pathlib.Path('adaptive-public-sales-summary.json').write_text(json.dumps({'arms':out},indent=2))
+          assert len(out)==2
+          assert all(x['control']['terminal']==x['candidate']['terminal']=='public-dividends-observed' for x in out)
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: adaptive-public-sales-summary
+          path: adaptive-public-sales-summary.json
