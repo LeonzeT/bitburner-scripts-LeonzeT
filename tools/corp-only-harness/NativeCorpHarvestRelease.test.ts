@@ -217,7 +217,7 @@ test.each(selected)("native staged corporation BN%s %s",async(node,scenario)=>{
   const explicitIncome=process.env.CORP_HARVEST_INCOME==='1';
   // Test-only actual entry argument selection, before native worker begins.
   // No changes to native corporation state, clock, worker schedule or policy source.
-  workerScripts.set=function(pid,w){if(w.name==='corp/corp-autopilot.js'){const a=w.scriptRef.args;if(optOut&&!a.includes('--legacy-dividends'))a.push('--legacy-dividends');if(explicitIncome&&!a.includes('--income-mode'))a.push('--income-mode');}observe(w);return originalSet.call(this,pid,w)};
+  workerScripts.set=function(pid,w){if(w.name==='corp/corp-autopilot.js'){for(const a of [w.scriptRef.args,w.vars.args]){if(optOut&&!a.includes('--legacy-dividends'))a.push('--legacy-dividends');if(explicitIncome&&!a.includes('--income-mode'))a.push('--income-mode');}}observe(w);return originalSet.call(this,pid,w)};
   const publicEconomic=()=>{if(!corp.public)return null;try{const dash=JSON.parse(txt('Temp/dashboard-corp.txt'));return {mode:dash.economicMode,at:dash._ts};}catch{return null;}};
   const snap=()=>({...stage(),publicEconomic:publicEconomic(),nativeDividendTotal:dividendTotal,nativeDividendEvents:dividendEvents,assets:corp.totalAssets,maxDivisions:corp.maxDivisions,unlocks:[...corp.unlocks],upgrades:Object.fromEntries(Object.entries(corp.upgrades).map(([k,v])=>[k,v.level])),spend:JSON.parse(JSON.stringify(spend)),
     divisions:[...corp.divisions.values()].map(d=>({name:d.name,industry:d.industry,rp:d.researchPoints,research:[...d.researched],ads:d.numAdVerts,awareness:d.awareness,popularity:d.popularity,productionMult:d.productionMult,revenue:d.lastCycleRevenue,expenses:d.lastCycleExpenses,
