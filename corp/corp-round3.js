@@ -952,6 +952,65 @@ export async function main(ns) {
     else
         restorePersistedBn3Round2State();
     let phase = reconcilePhase();
+    // Established only after this process witnesses actual R3 settlement.
+    // A resumed phase9 without this receipt cannot allocate another budget.
+    let phase9ResearchBudget = null;
+    let phase9Ta2Observed = false;
+    const phase9Profiles = {
+      "control": {
+        "priority": false,
+        "cap": 0,
+        "budgetFraction": 0,
+        "staffing": false,
+        "cashFloorFraction": 0
+      },
+      "rp-only": {
+        "priority": true,
+        "cap": 0,
+        "budgetFraction": 0,
+        "staffing": false,
+        "cashFloorFraction": 0
+      },
+      "pi8": {
+        "priority": true,
+        "cap": 8,
+        "budgetFraction": 0.02,
+        "staffing": false,
+        "cashFloorFraction": 0
+      },
+      "pi12": {
+        "priority": true,
+        "cap": 12,
+        "budgetFraction": 0.02,
+        "staffing": false,
+        "cashFloorFraction": 0
+      },
+      "pi20": {
+        "priority": true,
+        "cap": 20,
+        "budgetFraction": 0.05,
+        "staffing": false,
+        "cashFloorFraction": 0
+      },
+      "pi16-staff": {
+        "priority": true,
+        "cap": 16,
+        "budgetFraction": 0.025,
+        "staffing": true,
+        "cashFloorFraction": 0
+      },
+      "pi12-cash": {
+        "priority": true,
+        "cap": 12,
+        "budgetFraction": 0.03,
+        "staffing": false,
+        "cashFloorFraction": 0.15
+      }
+    };
+    const phase9ProfileName=String(ns.read('/Temp/phase9-research-profile.txt')||'control').trim()||'control';
+    if (!Object.prototype.hasOwnProperty.call(phase9Profiles,phase9ProfileName)) throw new Error('Invalid phase9 profile: '+phase9ProfileName);
+    const phase9Profile=Object.freeze({name:phase9ProfileName,...phase9Profiles[phase9ProfileName]});
+    const PHASE9_TA2_QUEUE = ['Hi-Tech R&D Laboratory','Market-TA.I','Market-TA.II'];
     clearLingeringMaterialBuys();
     let round1HighReinvestDebtSettleChecks = 0;
     if (phase >= 10) {
@@ -3085,16 +3144,17 @@ export async function main(ns) {
         if (size <= 0)
             return { ops: 0, eng: 0, biz: 0, mgmt: 0, rnd: 0 };
         if (div === C.DIV_TOBACCO) {
+            const researchStaff = phase9Profile.staffing && isPhase9ResearchPriority() && Number(c.getCorporation().revenue??0)>Number(c.getCorporation().expenses??0);
             if (city === C.HQ_CITY) {
-                const eng = Math.max(1, Math.floor(size * 0.40));
+                const eng = Math.max(1, Math.floor(size * (researchStaff?0.30:0.40)));
                 const mgmt = Math.max(1, Math.floor(size * 0.25));
                 const ops = Math.max(1, Math.floor(size * 0.15));
                 const biz = Math.max(1, Math.floor(size * 0.10));
                 const rnd = Math.max(0, size - eng - mgmt - ops - biz);
                 return { ops, eng, biz, mgmt, rnd };
             }
-            const rnd = Math.max(1, Math.floor(size * 0.80));
-            const eng = Math.max(1, Math.floor(size * 0.10));
+            const rnd = Math.max(1, Math.floor(size * (researchStaff?0.90:0.80)));
+            const eng = Math.max(1, Math.floor(size * (researchStaff?0.05:0.10)));
             const ops = Math.max(0, size - rnd - eng);
             return { ops, eng, biz: 0, mgmt: 0, rnd };
         }
@@ -3648,6 +3708,35 @@ export async function main(ns) {
             wh: `${Math.min(getMinWarehouseLevel(C.DIV_AGRI), getMinWarehouseLevel(C.DIV_CHEM), getMinWarehouseLevel(C.DIV_TOBACCO))}/${stageTargets.warehouse ?? 0}`,
         });
     }
+    function isPhase9ResearchPriority() {
+        return phase9Profile.priority && phase === 9 && !useRound4Path() && !hasRes(C.DIV_TOBACCO,'Market-TA.II');
+    }
+    function tryPhase9ResearchUpgrade(stageName) {
+        if (!isPhase9ResearchPriority() || !phase9ResearchBudget) return null;
+        // Never displace genuine static prerequisites or current profit/safety.
+        const missing = getPrivateStageMissing(stageName);
+        if (missing.length !== 1 || missing[0] !== 'TA2') return null;
+        const name = 'Project Insight';
+        const level = Number(c.getUpgradeLevel(name));
+        if (!Number.isInteger(level) || level < 0 || level >= phase9Profile.cap) return null;
+        const quote = Number(c.getUpgradeLevelCost(name));
+        const corp = c.getCorporation();
+        const funds = Number(corp.funds ?? 0);
+        const reserve = Math.max(getPrivateStageReserve(stageName), Number(corp.expenses ?? 0)*180, phase9ResearchBudget.entryCash*phase9Profile.cashFloorFraction);
+        const remaining = phase9ResearchBudget.limit-phase9ResearchBudget.spent;
+        if (!(quote>0 && Number.isFinite(quote) && quote<=remaining && Number.isFinite(funds) && funds-quote>=reserve && canSpend(quote,reserve))) return null;
+        if(c.getUpgradeLevel(name)!==level || c.getUpgradeLevelCost(name)!==quote) return null;
+        c.levelUpgrade(name);
+        const afterLevel=Number(c.getUpgradeLevel(name)), after=Number(c.getCorporation().funds);
+        const debit=funds-after;
+        if(afterLevel!==level+1 || !Number.isFinite(debit) || Math.abs(debit-quote)>Math.max(1,quote*1e-8))
+            throw new Error('Phase9 research upgrade native settlement mismatch');
+        phase9ResearchBudget.spent+=debit;
+        if(phase9ResearchBudget.spent>phase9ResearchBudget.limit+Math.max(1,phase9ResearchBudget.limit*1e-8))
+            throw new Error('Phase9 research budget exceeded');
+        log(ns,'INFO: PHASE9_RESEARCH_UPGRADE '+JSON.stringify({name,level,afterLevel,quote,debit,before:funds,after,reserve,entryCash:phase9ResearchBudget.entryCash,budget:phase9ResearchBudget.limit,spent:phase9ResearchBudget.spent,rp:Number(c.getDivision(C.DIV_TOBACCO).researchPoints)}),true,'info');
+        return `Project Insight -> ${afterLevel}`;
+    }
     async function maintainPrivateInvestmentState(stageName, bestOffer = 0) {
         if (c.hasUnlock(C.UNLOCKS.smartSupply)) {
             stopRound1AgriSupply();
@@ -3667,7 +3756,14 @@ export async function main(ns) {
         maintainChemTobPlantRelief();
         maintainChemicalsRelief();
         boostMorale(C.DIV_TOBACCO, C.DIV_AGRI, C.DIV_CHEM);
-        tryResearch(C.DIV_TOBACCO, C.TOB_RESEARCH);
+        const researchPriority = isPhase9ResearchPriority();
+        // Keep RP for actual TA2 prerequisites, not optional sibling research.
+        // All original research thresholds and actual API calls are preserved.
+        tryResearch(C.DIV_TOBACCO, researchPriority ? PHASE9_TA2_QUEUE : C.TOB_RESEARCH);
+        if (researchPriority && !phase9Ta2Observed && hasRes(C.DIV_TOBACCO,'Market-TA.II')) {
+            phase9Ta2Observed=true;
+            log(ns,'INFO: PHASE9_TA2_OBSERVED '+JSON.stringify({rp:Number(c.getDivision(C.DIV_TOBACCO).researchPoints),projectInsight:Number(c.getUpgradeLevel('Project Insight')),funds:Number(c.getCorporation().funds),spent:phase9ResearchBudget?.spent??0}),true,'info');
+        }
         tryResearch(C.DIV_AGRI, C.MAT_RESEARCH);
         tryResearch(C.DIV_CHEM, C.MAT_RESEARCH);
         keepPrivateStageJobsCurrent(stageName);
@@ -3744,8 +3840,8 @@ export async function main(ns) {
         }
         return null;
     }
-    function runPrivateStageScalingBatch(stageName, stretchState = null, maxActions = 1, allowOptional = true) {
-        const reserve = getPrivateStageReserve(stageName);
+    function runPrivateStageScalingBatch(stageName, stretchState = null, maxActions = 1, allowOptional = true, optionalReserve = 0) {
+        const reserve = Math.max(getPrivateStageReserve(stageName),optionalReserve);
         const actions = [];
         const batchLimit = Math.max(1, Math.floor(Number(maxActions ?? 1) || 1));
         for (let i = 0; i < batchLimit; i++) {
@@ -3877,6 +3973,15 @@ export async function main(ns) {
                 actionsTaken: scaling.actions.length,
             })) {
                 if (!confirmOffer(c,round,threshold)) { await ns.sleep(1000); continue; }
+                if (round === 3 && !useRound4Path()) {
+                    // Native credit has settled. Snapshot actual post-credit cash once.
+                    const entryCash=Number(c.getCorporation().funds);
+                    if (Number.isFinite(entryCash) && entryCash>0) {
+                        phase9ResearchBudget=phase9Profile.priority?{entryCash,limit:entryCash*phase9Profile.budgetFraction,spent:0}:null;
+                        log(ns,'INFO: PHASE9_SWEEP_ACTIVE '+JSON.stringify(phase9Profile),true,'info');
+                        if(phase9ResearchBudget) log(ns,'INFO: PHASE9_RESEARCH_BUDGET '+JSON.stringify(phase9ResearchBudget),true,'info');
+                    }
+                }
                 log(ns, `INFO: Accepted ${config.acceptedLabel} - received ${formatMoney(offer.funds)} ` +
                     `(threshold ${formatMoney(threshold)}).`, true, 'success');
                 break;
@@ -4025,7 +4130,15 @@ export async function main(ns) {
             const offer = c.getInvestmentOffer();
             await maintainPrivateInvestmentState(ipoStageName, offer?.funds ?? 0);
             const ipoMissingBefore=getPrivateStageMissing(ipoStageName);
-            const scaling = runPrivateStageScalingBatch(ipoStageName,null,1,ipoMissingBefore.length>0);
+            // One actual bounded research upgrade may take the optional action slot.
+            // Static requirements, normal maintenance and IPO readiness unchanged.
+            const researchAction=tryPhase9ResearchUpgrade(ipoStageName);
+            // Protect entry capital only when TA2 is the *sole* missing genuine prerequisite.
+            // Mandatory scaling and normal production/product/input upkeep remain untouched.
+            const optionalReserve = phase9ResearchBudget && phase9Profile.cashFloorFraction>0 && isPhase9ResearchPriority() && ipoMissingBefore.length===1 && ipoMissingBefore[0]==='TA2'
+                ? Math.max(phase9ResearchBudget.entryCash*phase9Profile.cashFloorFraction,Number(c.getCorporation().expenses??0)*180) : 0;
+            const scaling = researchAction ? {actions:[],reserve:getPrivateStageReserve(ipoStageName)} : runPrivateStageScalingBatch(ipoStageName,null,1,ipoMissingBefore.length>0,optionalReserve);
+            if(researchAction) log(ns,`  ${ipoActionLabel}: ${researchAction}`,false);
             for (const action of scaling.actions) {
                 log(ns, `  ${ipoActionLabel}: ${action} (reserve ${formatMoney(scaling.reserve)})`, false);
             }
