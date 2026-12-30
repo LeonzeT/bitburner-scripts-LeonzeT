@@ -1,0 +1,77 @@
+name: Read-only public Tobacco native parity audit
+on:
+  push:
+    branches: [bb-corporation-native-matrix-pilot]
+    paths: [.github/workflows/corp-public-sales-natural-audit.yml]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api repos/${{ github.repository }}/actions/artifacts/18193629834/zip > /tmp/old3.zip
+          echo 'c7e0855e0b44426fec97df0ca218025df53047b94cf863a7176defe7efea6a7e  /tmp/old3.zip' | sha256sum -c
+          gh api repos/${{ github.repository }}/actions/artifacts/18195301076/zip > /tmp/old5.zip
+          echo '56a052dda42ea251aca5039ff0821dba3456417a742bc999e90ec18d2a831241  /tmp/old5.zip' | sha256sum -c
+          gh api repos/${{ github.repository }}/actions/artifacts/18194674433/zip > /tmp/control3.zip
+          echo 'edb4278fc6bebeabafe23ab0ef1dc370a96d49cd40ccbf1bee6d7cf165231d56  /tmp/control3.zip' | sha256sum -c
+          gh api repos/${{ github.repository }}/actions/artifacts/18196345658/zip > /tmp/control5.zip
+          echo '0c62ef2e8fa958d66e6f59313c465340ebc00c2a511c30ac029bd258ac488028  /tmp/control5.zip' | sha256sum -c
+          gh api repos/${{ github.repository }}/actions/artifacts/18196531518/zip > /tmp/repair3.zip
+          echo '34d283219305f0382500a23533b0af28718c7bba66306c750298b31ebcaceb9f  /tmp/repair3.zip' | sha256sum -c
+          gh api repos/${{ github.repository }}/actions/artifacts/18195308404/zip > /tmp/repair5.zip
+          echo 'b357ff7f1f8be3fe1aca86e7979d397c91e3d6189bc9bb7db79cddc61d807353  /tmp/repair5.zip' | sha256sum -c
+          python - <<'PY'
+          import json,zipfile,math,pathlib
+          def load(kind,node):return json.loads(zipfile.ZipFile('/tmp/'+kind+node+'.zip').read(node+'-fresh.json'))
+          def delta(a,b,p=''):
+            if type(a)!=type(b):return {'path':p,'a':str(a)[:300],'b':str(b)[:300]}
+            if isinstance(a,dict):
+              if set(a)!=set(b):return {'path':p,'aKeys':sorted(set(a)-set(b)),'bKeys':sorted(set(b)-set(a))}
+              for k in a:
+                q=delta(a[k],b[k],p+'/'+k)
+                if q:return q
+            elif isinstance(a,list):
+              if len(a)!=len(b):return {'path':p+'/length','a':len(a),'b':len(b)}
+              for i,(x,y) in enumerate(zip(a,b)):
+                q=delta(x,y,p+'/'+str(i))
+                if q:return q
+            elif a!=b:return {'path':p,'a':a,'b':b}
+          def firstrows(a,b):
+            for i,(x,y) in enumerate(zip(a,b)):
+              if x!=y:return {'i':i,'time':[x['seconds'],y['seconds']],'delta':delta(x,y)}
+            if len(a)!=len(b):return {'length':[len(a),len(b)]}
+            return None
+          def etime(x):return x.get('at',x.get('current',{}).get('seconds',0))
+          def events_compare(a,b,cut,inclusive=False):
+            def valid(x):return etime(x)<=cut if inclusive else etime(x)<cut
+            return {k:delta([x for x in a['result'][k] if valid(x)],[x for x in b['result'][k] if valid(x)]) for k in ['events','cashEvents','workers']}|{'logs':delta([x for x in a['logJournal'] if valid(x)],[x for x in b['logJournal'] if valid(x)])}
+          def actual(d):
+            r=d['result'];l=d['last'];start=r['firstPublic'];rows=[s for s in d['rows']+[l] if start is not None and s['seconds']>=start]
+            def product_rows(s):
+              return [{'name':p['name'],'finished':p['finished'],'sold':sum(x['actualSellAmount'] for x in p['cityData'].values()),'stock':sum(x['stored'] for x in p['cityData'].values()),'orders':{city:[x['desiredSellAmount'],x['desiredSellPrice']] for city,x in p['cityData'].items()}} for v in s['divisions'] if v['name']=='Tobacco' for p in v['products']]
+            low=[x for x in r['nativeOrderCalls'] if x['funds']<=20e9 or x['revenue']<=x['expenses']]
+            stalls=[{'t':s['seconds'],'products':[p for p in product_rows(s) if p['finished'] and p['stock']>1000 and p['sold']<=1]} for s in rows]
+            return {'terminal':r['terminal'],'seconds':l['seconds'],'firstPublic':start,'funds':l['funds'],'revenue':l['revenue'],'expenses':l['expenses'],'dividends':r['dividendTotal'],'dividendEvents':r['dividendEvents'],'publicRows':len(rows),'stalledProductSamples':sum(len(s['products']) for s in stalls),'lastProducts':product_rows(l),'lowCallsCount':len(low),'lowCallsFirst':low[:8],'lowCallsLast':low[-4:],'allPublicSaleCalls':len(r['nativeOrderCalls']),'spend':r['spend'],'errors':r['errors'],'consoleErrors':r['consoleErrors']}
+          out=[]
+          for node in ['3','5']:
+            o,c,t=[load(x,node) for x in ['old','control','repair']];cut=c['result']['firstPublic'];oldEnd=o['last']['seconds']
+            historical=firstrows(o['rows'],[x for x in c['rows'] if x['seconds']<=o['rows'][-1]['seconds']])
+            historicPre=firstrows([x for x in o['rows'] if x['seconds']<cut],[x for x in c['rows'] if x['seconds']<cut])
+            paired=firstrows([x for x in c['rows'] if x['seconds']<cut],[x for x in t['rows'] if x['seconds']<cut])
+            ph=events_compare(o,c,oldEnd,True);pp=events_compare(c,t,cut)
+            eqc=[x for x in c['result']['cashEvents'] if x['source']=='private equity'];eqt=[x for x in t['result']['cashEvents'] if x['source']=='private equity']
+            out.append({'node':node,'historicalFirstDifference':historical,'historicalPreIpoDifference':historicPre,'historicalEventDifferences':ph,'pairedPreIpoDifference':paired,'pairedEventDifferences':pp,'pairedCreditExact':eqc==eqt,'nativeCredit':eqc,'pairedIpoExact':cut==t['result']['firstPublic'],'control':actual(c),'candidate':actual(t)})
+          print('PUBLIC_SALES_NATIVE_READONLY_AUDIT '+json.dumps(out))
+          pathlib.Path('audit.json').write_text(json.dumps(out,indent=2))
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: public-sales-native-readonly-audit
+          path: audit.json
