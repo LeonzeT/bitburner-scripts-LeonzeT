@@ -1,0 +1,103 @@
+name: Native explicit income-mode cash-rich public compatibility
+on:
+  push:
+    branches: [bb-corporation-native-matrix-pilot]
+    paths: [.github/workflows/corp-harvest-release-income.yml]
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        arm: [control,candidate]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Pinned actual native fixture and R3 entry point
+        env:
+          ARM: ${{ matrix.arm }}
+        run: |
+          set -euo pipefail
+          root="$PWD"
+          engine="$RUNNER_TEMP/corp-native-engine"
+          scripts="$RUNNER_TEMP/corp-native-scripts"
+          mkdir -p "$root/evidence"
+          base=5b634b4b02e572b265d7f9384b5605deb64432f3
+          candidate=7ec166c5c83ee8ddbf01c032688679efcd670b3a
+          ref="$base";if [ "$ARM" = candidate ];then ref="$candidate";fi
+          git worktree add --detach "$scripts" "$ref"
+          test "$(git -C "$scripts" rev-parse HEAD)" = "$ref"
+          test "$(git diff --name-only "$base" "$candidate" | sort | tr '\n' ' ')" = "corp/corp-autopilot.js manifest.json "
+          node --check "$scripts/corp/corp-autopilot.js"
+          git clone --quiet --depth 1 --branch v3.0.2 https://github.com/bitburner-official/bitburner-src.git "$engine"
+          test "$(git -C "$engine" rev-parse HEAD)" = 5b36fe243bf74d3b667a9224f3a8579e61b24f28
+          test "$(git hash-object tools/corp-only-harness/NativeCorpHarvestIncomeFixture.test.ts)" = 2d2b842ddd935677252f3d202aa28c9b64d03bca
+          cp tools/corp-only-harness/NativeCorpHarvestIncomeFixture.test.ts "$engine/test/jest/NativeCorpHarvestIncomeFixture.test.ts"
+          liq=cb9c6cce989931309e2b62301eedb82e6b57d040
+          git show "$liq:tools/corp-liquidity-review/RunnerSeedBootstrap.cjs" > "$engine/test/jest/RunnerSeedBootstrap.cjs"
+          git show "$liq:tools/corp-liquidity-review/jest.runner-rng.config.cjs" > "$engine/jest.runner-rng.config.cjs"
+          cd "$engine"
+          npm ci --cache "$RUNNER_TEMP/corp-native-npm-cache" --ignore-scripts --no-audit --no-fund > "$root/evidence/npm.log" 2>&1
+          node - <<'JS'
+          const fs=require('node:fs');
+          const file='node_modules/@sinonjs/fake-timers/src/fake-timers-src.js';
+          if(JSON.parse(fs.readFileSync('node_modules/@sinonjs/fake-timers/package.json','utf8')).version!=='10.3.0')throw Error('version');
+          const source=fs.readFileSync(file,'utf8'),anchor='const originalSetTimeout = _global.setImmediate || _global.setTimeout;';
+          if(source.split(anchor).length!==2)throw Error('anchor');
+          fs.writeFileSync(file,source.replace(anchor,'const originalSetTimeout = require("node:timers").setImmediate;'));
+          JS
+          export HACK_SCRIPTS="$scripts" CORP_RESULT_DIR="$root/evidence" CORP_JOURNAL=1 CORP_GOAL=ipo CORP_HORIZON=600 CORP_R3_FIXTURE=1 HACK_SEED=0 CORP_CASE=3-fresh
+          timeout --kill-after=10s 25m ./node_modules/.bin/jest --config "$engine/jest.runner-rng.config.cjs" --runInBand test/jest/NativeCorpHarvestIncomeFixture.test.ts 2>&1 | tee "$root/evidence/native.log"
+          test "$(grep -c 'R3_FIXTURE_START {' "$root/evidence/native.log")" = 1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: harvest-release-income-${{ matrix.arm }}
+          path: evidence/
+  compare:
+    needs: native
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: harvest-release-income-*
+          path: evidence
+      - run: |
+          set -euo pipefail
+          python - <<'PY'
+          import json,pathlib
+          c,t=[json.load(open('evidence/harvest-release-income-'+x+'/3-fresh.json')) for x in ('control','candidate')]
+          cr,tr=c['result'],t['result']
+          assert cr['fixtureStart']==tr['fixtureStart'] and c['rows']==t['rows'] and c['last']==t['last'] and c['logJournal']==t['logJournal']
+          assert all(cr[k]==tr[k] for k in ['cashEvents','events','workers','spend','terminal','dividendTotal','dividendEvents'])
+          assert not cr['errors'] and not tr['errors'] and not cr['consoleErrors'] and not tr['consoleErrors']
+          for r in [cr,tr]:
+            workers=[w for w in r['workers'] if w['name']=='corp/corp-autopilot.js']
+            assert workers and all('--income-mode' in w['args'] for w in workers)
+          def floor(z):
+            f=z['funds'];r=z['revenue'];e=z['expenses'];reserve=max(5e9,f*.08)
+            reserve=max(reserve,min(max(e*180,2e9),max(f*.1,reserve)),25e9,f*.25)
+            reserve=max(reserve,min(max(20e9,e*30),max(20e9,f*.25)))
+            return max(1e12,4*reserve,e*600)
+          eligible=[z for z in t['rows']+[t['last']] if z['public'] and z['issuedShares']==0 and z['revenue']>0 and (z['revenue']-z['expenses'])/z['revenue']>=.60 and z['funds']>=floor(z) and z['dividendRate']>0]
+          assert eligible,'no actual positive cash-rich income-mode sample'
+          assert not any('PUBLIC_DIVIDEND_POLICY ' in x['line'] for x in t['logJournal'])
+          out={'fixtureAt':cr['fixtureStart']['at'],'rowsExact':len(t['rows']),'nativeRichIncomeSamples':len(eligible),'firstEligible':{k:eligible[0][k] for k in ['seconds','funds','revenue','expenses','dividendRate','issuedShares']},'lastRate':t['last']['dividendRate'],'dividendTotalExact':tr['dividendTotal'],'nativeIncomeArgs':[w['args'] for w in tr['workers'] if w['name']=='corp/corp-autopilot.js']}
+          print('HARVEST_RELEASE_INCOME_FIXTURE_GATE '+json.dumps(out))
+          pathlib.Path('harvest-release-income-summary.json').write_text(json.dumps(out,indent=2))
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: harvest-release-income-summary
+          path: harvest-release-income-summary.json
