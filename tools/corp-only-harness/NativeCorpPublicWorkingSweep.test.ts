@@ -189,6 +189,8 @@ test.each(selected)("native staged corporation BN%s %s",async(node,scenario)=>{
  let timer:any; const originalSet=workerScripts.set,oldConsole=console.error,consoleErrors:string[]=[];
  console.error=(...args:any[])=>{consoleErrors.push(args.map(String).join(" "));oldConsole(...args)};
  let restoreGain:(()=>void)|undefined;
+ const oldLog=RunningScript.prototype.log;
+ const publicReceipts:any[]=[];
  try{
   const {corp}=await init(node,scenario);
   const profile=JSON.parse(txt("/Temp/corp-policy.txt"));
@@ -199,6 +201,7 @@ test.each(selected)("native staged corporation BN%s %s",async(node,scenario)=>{
   const ledger=()=>Number((Player as any).moneySourceA?.corporation??0);
   const at=()=> (Date.now()-start)/1000;
   let previous:any=null, bestByRound:Record<string,number>={}, firstPublic:number|null=null, dividendEvents=0,dividendTotal=0, lastLedger=ledger(), dividendOther=0, endReason="censored";
+  RunningScript.prototype.log=function(line){oldLog.call(this,line);const s=String(line);if(s.includes('PUBLIC_WORKING_PROFILE ')||s.includes('PUBLIC_MORALE_MAINTAIN '))publicReceipts.push({at:at(),filename:this.filename,line:s});};
   const stage=(includeRng=true)=>({seconds:at(),phase:txt(ROOT_PHASE),round:corp.fundingRound,public:corp.public,funds:corp.funds,revenue:corp.revenue,expenses:corp.expenses,valuation:corp.valuation,offer:corp.getInvestmentOffer(),shares:corp.numShares,investorShares:corp.investorShares,issuedShares:corp.issuedShares,totalShares:corp.totalShares,dividendRate:corp.dividendRate,ledger:ledger(),...(includeRng?{rng:(globalThis as any).__runnerSeedControl.snapshot()}:{})});
   const spend:Record<string,{credit:number,debit:number,events:number}>={};
   const publicMoraleCash:any[]=[];
@@ -253,12 +256,12 @@ test.each(selected)("native staged corporation BN%s %s",async(node,scenario)=>{
     }
     if(at()>=horizon&&firstPublic!==null){endReason='fixed-horizon-public';break}
   }
-  const last=snap(),result={node,scenario,seed:Number(process.env.HACK_SEED||0),goal,horizon,sweepProfile,phase9Profile,publicProfile,publicMoraleCash,configBytes,finalConfig:txt(CONFIG),firstPublic,nativePI:(globalThis as any).__phase9NativeUpgrades??[],profile:profile.live,terminal:endReason,last:stage(),hostSeconds:Number(hostHrtime()-hostStart)/1e9,bestByRound,events,cashEvents,spend,workers,dividendEvents,dividendTotal,dividendOther,errors:ErrorState.Errors.map(x=>({script:x.scriptName,message:x.message})),consoleErrors};
+  const last=snap(),result={node,scenario,seed:Number(process.env.HACK_SEED||0),goal,horizon,sweepProfile,phase9Profile,publicProfile,publicMoraleCash,publicReceipts,configBytes,finalConfig:txt(CONFIG),firstPublic,nativePI:(globalThis as any).__phase9NativeUpgrades??[],profile:profile.live,terminal:endReason,last:stage(),hostSeconds:Number(hostHrtime()-hostStart)/1e9,bestByRound,events,cashEvents,spend,workers,dividendEvents,dividendTotal,dividendOther,errors:ErrorState.Errors.map(x=>({script:x.scriptName,message:x.message})),consoleErrors};
   writeFileSync(resolve(process.env.CORP_RESULT_DIR!,node+"-"+scenario+".json"),JSON.stringify({result,rows,last,logJournal}));
   console.log("CORP_STAGE_RESULT "+JSON.stringify({...result,cashEvents:cashEvents.filter(x=>x.source==="private equity"),workers:workers.filter(x=>/corp-round|corp-setup|corp-autopilot/.test(x.name)),last:result.last}));
   expect(Player.corporation).toBe(corp);noErrors();expect(consoleErrors).toEqual([]);
   if(endReason==="accepted-and-handoff")expect(cashEvents.filter(x=>x.source==="private equity").length).toBeGreaterThanOrEqual(goalRound!);
   else if(endReason==="public-dividends-observed")expect(dividendTotal).toBeGreaterThan(0);
   else expect(at()).toBeGreaterThanOrEqual(horizon);
- }finally{if(restoreGain)restoreGain();workerScripts.set=originalSet;console.error=oldConsole;if(timer)clearInterval(timer);killAll();delete (globalThis as any).__phase9NativeUpgrades;jest.useRealTimers()}
+ }finally{if(restoreGain)restoreGain();workerScripts.set=originalSet;RunningScript.prototype.log=oldLog;console.error=oldConsole;if(timer)clearInterval(timer);killAll();delete (globalThis as any).__phase9NativeUpgrades;jest.useRealTimers()}
 },1500000);
