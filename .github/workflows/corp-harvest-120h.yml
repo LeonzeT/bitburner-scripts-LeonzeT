@@ -1,0 +1,238 @@
+name: Native harvest-only independent 120h extension with historical 72h parity
+on:
+  push:
+    branches: [bb-corporation-native-matrix-pilot]
+    paths: [.github/workflows/corp-harvest-120h.yml]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 70
+    strategy:
+      fail-fast: false
+      max-parallel: 14
+      matrix:
+        include:
+          - {trial: 100351-3-fresh, profile: balanced, arm: control, oldArtifact: 18204670370, digest: 2a4729c52bee81d624e233d4e91ebdc764a61cc1a4bd661bc573e98ca028f48b}
+          - {trial: 100351-3-fresh, profile: balanced, arm: harvest-only, oldArtifact: 18203867215, digest: ace3edb90a56333a242b153944e37e1a623c573c5ac9c8f3bb3d62d989ee33f4}
+          - {trial: 100357-5-fresh, profile: reinvest, arm: control, oldArtifact: 18203694709, digest: 5f6d4c824ce5a30afbc60bdfe264b676aebcb219e93b8438374709b28dcd7607}
+          - {trial: 100357-5-fresh, profile: reinvest, arm: harvest-only, oldArtifact: 18204277502, digest: b9afa899e67fee5b3d1d0428bcf23df74e9c4de82d02376ad02054fce8b67c26}
+          - {trial: 100361-9-fresh, profile: flow-drive, arm: control, oldArtifact: 18203988227, digest: 681d1eb5bf7aeb2a5b703e1011c5d58cd691c1ba8fe157797ccc3777fa3d2afb}
+          - {trial: 100361-9-fresh, profile: flow-drive, arm: harvest-only, oldArtifact: 18203871762, digest: 5e36f5038ca1e0da2179f1c7b65826a825ae264ca5b0f99cc91fe473f250e7a5}
+          - {trial: 100367-10-fresh, profile: balanced, arm: control, oldArtifact: 18202958786, digest: ae0ba059e92d7b1c9526f9197bd8af60604dbd0c4b7cae0afa4d5c98beafddef}
+          - {trial: 100367-10-fresh, profile: balanced, arm: harvest-only, oldArtifact: 18203837113, digest: 7db66d4d42e950469f9931902403f82c935f35bcbd2f611d28b66fca7605e7e0}
+          - {trial: 100369-9-fresh, profile: flow-drive, arm: control, oldArtifact: 18204740476, digest: 0e07260f7f21ae7a86a38b7f2374f4e12022d602e69ad20b7e029211c0c3519d}
+          - {trial: 100369-9-fresh, profile: flow-drive, arm: harvest-only, oldArtifact: 18202773975, digest: 757c29538ea2f0252a9431b4f2eac19f380732ddff3d687fa85bfec6dba69318}
+          - {trial: 100373-3-fresh, profile: balanced, arm: control, oldArtifact: 0, digest: none}
+          - {trial: 100373-3-fresh, profile: balanced, arm: harvest-only, oldArtifact: 0, digest: none}
+          - {trial: 100381-10-fresh, profile: balanced, arm: control, oldArtifact: 0, digest: none}
+          - {trial: 100381-10-fresh, profile: balanced, arm: harvest-only, oldArtifact: 0, digest: none}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Pinned actual native profile policy
+        env:
+          TRIAL: ${{ matrix.trial }}
+          CORP_R2_PROFILE: ${{ matrix.profile }}
+          CORP_GOAL: ipo
+          CORP_HORIZON: 432000
+          CORP_CONFIG_MODE: dict
+          CORP_ADAPTIVE_RESTART: '0'
+          ARM: ${{ matrix.arm }}
+          CORP_DIVIDEND_PROFILE: ${{ matrix.arm }}
+          HIST_ARTIFACT: ${{ matrix.oldArtifact }}
+          HIST_DIGEST: ${{ matrix.digest }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          root="$PWD"
+          engine="$RUNNER_TEMP/corp-native-engine"
+          scripts="$RUNNER_TEMP/corp-native-scripts"
+          mkdir -p "$root/evidence"
+          base=5b634b4b02e572b265d7f9384b5605deb64432f3
+          ref="$base"
+          if [ "$ARM" != control ]; then ref=63e563f36da3915213df8a043c529fbc3c42c165; fi
+          git worktree add --detach "$scripts" "$ref"
+          test "$(git -C "$scripts" rev-parse HEAD)" = "$ref"
+          test "$(git diff --name-only "$base" 63e563f36da3915213df8a043c529fbc3c42c165)" = corp/corp-autopilot.js
+          if [ "$ARM" != control ]; then test "$(git -C "$scripts" hash-object corp/corp-autopilot.js)" = 1772a853670e9145c056410038c1859711b0a2f7; fi
+          node --check "$scripts/corp/corp-autopilot.js"
+          node --check "$scripts/corp/r2-adaptive-policy.js"
+          cd "$scripts"
+          NODE_ID=$(echo "$TRIAL" | cut -d- -f2) node --input-type=module - <<'JS' > "$root/evidence/expected-profile.json"
+          import {getR2AdaptiveProfile} from './corp/r2-adaptive-policy.js';
+          const p=getR2AdaptiveProfile({read:()=>JSON.stringify({"corp-r2-policy":"adaptive"}),getResetInfo:()=>({currentNode:Number(process.env.NODE_ID)})});
+          if(!p||p.name!==process.env.CORP_R2_PROFILE)throw Error('wrong native-map profile');
+          console.log(JSON.stringify(p));
+          JS
+          cd "$root"
+          cd "$root"
+          git clone --quiet --depth 1 --branch v3.0.2 https://github.com/bitburner-official/bitburner-src.git "$engine"
+          test "$(git -C "$engine" rev-parse HEAD)" = 5b36fe243bf74d3b667a9224f3a8579e61b24f28
+          test "$(git hash-object tools/corp-only-harness/NativeCorpHarvest120h.test.ts)" = d8e4789109bf70b3efe57aab94549b9dd8a2ac97
+          cp tools/corp-only-harness/NativeCorpHarvest120h.test.ts "$engine/test/jest/NativeCorpHarvest120h.test.ts"
+          liq=cb9c6cce989931309e2b62301eedb82e6b57d040
+          git show "$liq:tools/corp-liquidity-review/RunnerSeedBootstrap.cjs" > "$engine/test/jest/RunnerSeedBootstrap.cjs"
+          git show "$liq:tools/corp-liquidity-review/jest.runner-rng.config.cjs" > "$engine/jest.runner-rng.config.cjs"
+          cd "$engine"
+          npm ci --cache "$RUNNER_TEMP/corp-native-npm-cache" --ignore-scripts --no-audit --no-fund > "$root/evidence/npm.log" 2>&1
+          node - <<'JS'
+          const fs=require('node:fs');
+          const file='node_modules/@sinonjs/fake-timers/src/fake-timers-src.js';
+          if(JSON.parse(fs.readFileSync('node_modules/@sinonjs/fake-timers/package.json','utf8')).version!=='10.3.0')throw Error('version');
+          const source=fs.readFileSync(file,'utf8'),anchor='const originalSetTimeout = _global.setImmediate || _global.setTimeout;';
+          if(source.split(anchor).length!==2)throw Error('anchor');
+          fs.writeFileSync(file,source.replace(anchor,'const originalSetTimeout = require("node:timers").setImmediate;'));
+          JS
+          export HACK_SCRIPTS="$scripts" CORP_RESULT_DIR="$root/evidence" CORP_JOURNAL=1
+          export HACK_SEED=${TRIAL%%-*} CORP_CASE=${TRIAL#*-}
+          timeout --kill-after=10s 65m ./node_modules/.bin/jest --config "$engine/jest.runner-rng.config.cjs" --runInBand test/jest/NativeCorpHarvest120h.test.ts 2>&1 | tee "$root/evidence/native.log"
+          python - <<'PY'
+          import json,os
+          d=json.load(open(os.path.join(os.environ['CORP_RESULT_DIR'],os.environ['CORP_CASE']+'.json')))
+          r=d['result'];assert not r['errors'] and not r['consoleErrors']
+          receipts=[json.loads(e['line'].split('R2_SWEEP_ACTIVE ',1)[1]) for e in d['logJournal'] if 'R2_SWEEP_ACTIVE ' in e['line']]
+          if any(w['name']=='corp/corp-round2-wait.js' for w in r['workers']):assert receipts and all(x==json.load(open(os.path.join(os.environ['CORP_RESULT_DIR'],'expected-profile.json'))) for x in receipts)
+          else:assert not receipts and r['terminal']=='censored'
+          assert r['dividendProfile']==os.environ['CORP_DIVIDEND_PROFILE']
+          assert r['configBytes']==r['finalConfig']
+          assert d['last']['seconds']==432000 and r['terminal'] in ('fixed-horizon-public','censored')
+          assert (r['firstPublic'] is not None)==(r['terminal']=='fixed-horizon-public')
+          assert all(any(s['seconds']==t for s in d['rows']+[d['last']]) for t in (129600,172800,259200,345600,432000))
+          PY
+          if [ "$HIST_ARTIFACT" != 0 ]; then
+            gh api repos/${{ github.repository }}/actions/artifacts/"$HIST_ARTIFACT"/zip > "$root/evidence/historical72.zip"
+            echo "$HIST_DIGEST  $root/evidence/historical72.zip" | sha256sum -c
+            python - <<'PY'
+          import json,os,zipfile
+          root=os.environ['CORP_RESULT_DIR'];case=os.environ['CORP_CASE']
+          old=json.loads(zipfile.ZipFile(root+'/historical72.zip').read(case+'.json'));new=json.load(open(root+'/'+case+'.json'))
+          a,b=old['result'],new['result'];cut=259200
+          assert old['last']['seconds']==cut
+          assert old['rows']==[z for z in new['rows'] if z['seconds']<=cut],'historical 72h native raw state mismatch'
+          match72=next(z for z in new['rows'] if z['seconds']==cut)
+          assert old['last']==match72,'historical exact end-state mismatch'
+          def etime(x):return x.get('at',x.get('current',{}).get('seconds',0))
+          for k in ['cashEvents','events','workers','dividendReceipts']:assert a[k]==[x for x in b[k] if etime(x)<=cut],k
+          assert old['logJournal']==[x for x in new['logJournal'] if x['at']<=cut]
+          assert a['dividendTotal']==match72['nativeDividendTotal'] and a['dividendEvents']==match72['nativeDividendEvents'] and a['spend']==match72['spend']
+          assert a['firstPublic']==(b['firstPublic'] if b['firstPublic'] is not None and b['firstPublic']<=cut else None)
+          assert all(a['dividendMilestones'][k]==(b['dividendMilestones'][k] if b['dividendMilestones'][k] is not None and b['dividendMilestones'][k]<=cut else None) for k in a['dividendMilestones'])
+          assert a['configBytes']==b['configBytes'] and a['finalConfig']==b['finalConfig'] and a['dividendProfile']==b['dividendProfile']
+          assert not a['errors'] and not b['errors'] and not a['consoleErrors'] and not b['consoleErrors']
+          receipt={'artifact':int(os.environ['HIST_ARTIFACT']),'sha256':os.environ['HIST_DIGEST'],'rowsExact':len(old['rows']),'nativeSeconds':cut,'historicalTerminal':a['terminal'],'historicalFirstPublic':a['firstPublic'],'dividendTotalExact':a['dividendTotal'],'historicalMilestones':a['dividendMilestones']}
+          print('HARVEST_HISTORICAL_72H_EXACT_GATE '+json.dumps(receipt))
+          json.dump(receipt,open(root+'/historical72-receipt.json','w'))
+          PY
+            rm "$root/evidence/historical72.zip"
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: harvest-120h-${{ matrix.arm }}-${{ matrix.trial }}
+          path: evidence/
+  summarize:
+    needs: native
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: harvest-120h-*
+          path: evidence
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import json,pathlib,statistics,collections
+          def etime(x):return x.get('at',x.get('current',{}).get('seconds',0))
+          def load(trial,arm):
+            p='evidence/harvest-120h-'+arm+'-'+trial+'/'
+            d=json.load(open(p+trial.split('-',1)[1]+'.json'));receipt=pathlib.Path(p+'historical72-receipt.json')
+            if trial.split('-')[0] in ['100351','100357','100361','100367','100369']:assert receipt.exists()
+            d['historical72']=json.load(open(receipt)) if receipt.exists() else None
+            return d,json.load(open(p+'expected-profile.json'))
+          # Same actual latest public reserve formula, applied to sampled
+          # native cash/expense and last native dashboard economic mode.
+          def operating_reserve(z):
+            mode=(z['publicEconomic'] or {}).get('mode')
+            if not mode:return None
+            f=z['funds'];r=z['revenue'];e=z['expenses'];p=r-e;m=p/r if r>0 else 0
+            reserve=max(5e9,f*.08)
+            if p<0:reserve=max(reserve,min(max(e*600,5e9),max(f*.35,reserve)))
+            elif m<.20:reserve=max(reserve,min(max(e*300,3e9),max(f*.20,reserve)))
+            else:reserve=max(reserve,min(max(e*180,2e9),max(f*.10,reserve)))
+            if mode=='income-auto':reserve=max(reserve,15e9,f*.18)
+            elif mode=='income-forced':reserve=max(reserve,25e9,f*.25)
+            return max(reserve,min(max(20e9,e*30),max(20e9,f*.25)))
+          def actual(d):
+            r=d['result'];l=d['last'];prev=next((x for x in reversed(d['rows']) if l['seconds']-x['seconds']>=1800),None)
+            def credit(s,k):return s['spend'].get(k,{}).get('credit',0)
+            def debit(s,k):return s['spend'].get(k,{}).get('debit',0)
+            def net(s):return credit(s,'operating revenue')-debit(s,'operating expenses')-debit(s,'tea')-debit(s,'parties')
+            def cp(t):
+              z=next(x for x in d['rows']+[l] if x['seconds']==t);v=next((v for v in z['divisions'] if v['name']=='Tobacco'),None)
+              offices=[x['office'] for x in v['cities'] if x['office']] if v else []
+              products=[p for p in v['products'] if p['finished']] if v else []
+              return {'seconds':t,'public':z['public'],'round':z['round'],'funds':z['funds'],'reserve':operating_reserve(z) if z['public'] else None,'revenue':z['revenue'],'expenses':z['expenses'],'dividends':z['nativeDividendTotal'],'dividendEvents':z['nativeDividendEvents'],'shares':z['shares'],'issuedShares':z['issuedShares'],'totalShares':z['totalShares'],'dividendRate':z['dividendRate'],'TobaccoMorale':statistics.mean(x['morale'] for x in offices) if offices else None,'TobaccoSale':sum(x['actualSellAmount'] for p in products for x in p['cityData'].values()),'TobaccoStock':sum(x['stored'] for p in products for x in p['cityData'].values()),'productRatings':[p['rating'] for p in products]}
+            public=[z for z in d['rows']+[l] if z['public']]
+            valid=[z for z in public if operating_reserve(z) is not None]
+            under=sum(z['funds']<operating_reserve(z) for z in valid)
+            rates=collections.Counter(str(z['dividendRate']) for z in public)
+            pairs=list(zip(public,public[1:]))
+            dur=sum(max(0,y['seconds']-x['seconds']) for x,y in pairs if operating_reserve(x) is not None)
+            underDur=sum(max(0,y['seconds']-x['seconds']) for x,y in pairs if operating_reserve(x) is not None and x['funds']<operating_reserve(x))
+            return {'firstPublic':r['firstPublic'],'dividendMilestones':r['dividendMilestones'],'dividendTotal':r['dividendTotal'],'checkpoints':[cp(t) for t in [129600,172800,259200,345600,432000]],'terminal':r['terminal'],'seconds':l['seconds'],'funds':l['funds'],'offer':l['offer'],'equities':[x for x in r['cashEvents'] if x['source']=='private equity'],'sustainedNet':(net(l)-net(prev))/(l['seconds']-prev['seconds']) if prev else None,'publicSamples':len(public),'reserveSamples':len(valid),'belowReserveSamples':under,'fractionOfSampledPublicBelowReserve':under/len(valid) if valid else None,'sampledRateDistribution':dict(rates),'sampledPublicReserveDuration':dur,'estimatedPublicTimeFractionBelowReserve':underDur/dur if dur else None,'spend':r['spend'],'flows':[{'name':v['name'],'revenue':v['revenue'],'expenses':v['expenses']} for v in l['divisions']],'errors':r['errors'],'consoleErrors':r['consoleErrors']}
+          out=[]
+          for trial in ["100351-3-fresh","100357-5-fresh","100361-9-fresh","100367-10-fresh","100369-9-fresh","100373-3-fresh","100381-10-fresh"]:
+            c,cp=load(trial,'control');cr=c['result'];baseline=actual(c);cut=cr['firstPublic'] if cr['firstPublic'] is not None else c['last']['seconds']+1
+            assert not cr['dividendReceipts']
+            for name in ['control','harvest-only']:
+              d,dp=load(trial,name);dr=d['result'];a=actual(d);assert cp==dp and a['equities']==baseline['equities'] and a['firstPublic']==baseline['firstPublic']
+              pre=lambda z:[x for x in z['rows'] if x['seconds']<cut]
+              assert pre(c)==pre(d)
+              for k in ['events','cashEvents','workers']:assert [x for x in cr[k] if etime(x)<cut]==[x for x in dr[k] if etime(x)<cut],k
+              assert [x for x in c['logJournal'] if x['at']<cut]==[x for x in d['logJournal'] if x['at']<cut]
+              # Real shares and tradable issuance unchanged throughout public stage.
+              own=lambda z:[(x['seconds'],x['shares'],x['issuedShares'],x['investorShares'],x['totalShares']) for x in z['rows']+[z['last']] if x['public']]
+              assert own(c)==own(d),'public ownership/issuance changed'
+              receipts=[(e,json.loads(e['line'].split('PUBLIC_DIVIDEND_POLICY ',1)[1])) for e in dr['dividendReceipts']]
+              intervention=[]
+              for e,q in receipts:
+                assert q['profile']==name and e['at']>=cut and 0<=q['actual']==q['rate']==e['nativeRate']<=1 and 0<=q['base']<=1 and q['previous']!=q['actual']
+                assert q['issued']==e['nativeIssued'] and abs(q['funds']-e['nativeFunds'])<1 and abs(q['ownership']-e['nativeShares']/e['nativeTotal'])<1e-8
+                assert abs(q['retainFloor']-max(2*q['reserve'],q['expenses']*300))<1 and abs(q['harvestFloor']-max(1e12,4*q['reserve'],q['expenses']*600))<1
+                if q['reason']=='working-capital':assert q['issued']==0 and q['base']>0 and q['rate']==0 and q['funds']<q['retainFloor']
+                elif q['reason']=='cash-rich':
+                  assert name in ('harvest','harvest-only') and q['issued']==0 and q['base']>0 and q['funds']>=q['harvestFloor'] and q['margin']>=.60
+                  if name=='harvest':assert q['rate'] in (max(q['base'],.35),max(q['base'],.175))
+                  else:assert q['rate']>q['base'] and q['rate']>=.175
+                else:assert q['reason']=='baseline' and q['rate']==q['base']
+                if q['rate']!=q['base']:intervention.append((e['at'],q))
+              if name=='control':assert not receipts
+              if name=='harvest-only':
+                assert all(q['reason']=='cash-rich' and q['rate']>q['base'] for e,q in receipts),'harvest-only must never emit a withholding or baseline replacement receipt'
+                first=intervention[0][0] if intervention else c['last']['seconds']+1
+                assert [z for z in c['rows'] if z['seconds']<first]==[z for z in d['rows'] if z['seconds']<first],'harvest-only earlier raw state divergence'
+                for k in ['events','cashEvents','workers']:assert [x for x in cr[k] if etime(x)<first]==[x for x in dr[k] if etime(x)<first],k
+                assert [x for x in c['logJournal'] if x['at']<first]==[x for x in d['logJournal'] if x['at']<first]
+                if not intervention:assert c['last']==d['last'] and cr['dividendMilestones']==dr['dividendMilestones'],'unexercised harvest-only changed actual state'
+              if baseline['firstPublic'] is None:assert c['rows']==d['rows'] and not receipts
+              out.append({'trial':trial,'arm':name,'profile':dp,'historical72Exact':d['historical72'],'preIpoRowsExact':len(pre(c)),'harvestOnlyPreInterventionRowsExact':sum(z['seconds']<first for z in c['rows']) if name=='harvest-only' else None,'nativeRateChanges':len(receipts),'workingCapitalChanges':sum(q['reason']=='working-capital' for e,q in receipts),'cashRichChanges':sum(q['reason']=='cash-rich' for e,q in receipts),'actualRateInterventions':len(intervention),'interventionFirst':intervention[:3],'interventionLast':intervention[-3:],'fullRawExact':c['rows']==d['rows'] and c['last']==d['last'],'control':baseline,'result':a})
+          print('HARVEST_120H_MATRIX '+json.dumps(out))
+          pathlib.Path('harvest-120h-summary.json').write_text(json.dumps({'arms':out},indent=2))
+          assert len(out)==14
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: harvest-120h-summary
+          path: harvest-120h-summary.json
