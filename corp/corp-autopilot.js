@@ -1511,7 +1511,7 @@ export async function main(ns) {
         return cap;
     }
 
-    function manageProducts(corp) {
+    function manageProducts(corp, maintenanceOnly = false) {
         const div = getDivision(TOB);
         if (!div) return;
 
@@ -1530,15 +1530,28 @@ export async function main(ns) {
         const hasTA2 = hasRes(TOB, "Market-TA.II");
         const hasTA1 = hasRes(TOB, "Market-TA.I");
         for (const pName of finished) {
-            if (hasTA2) {
+            // In recovery, pricing existing completed inventory costs no capital.
+            // Preserve a valid native sell order; only repair missing/zero orders.
+            const cities = div.cities ?? [];
+            const needsOrder = maintenanceOnly ? cities.filter(city => {
+                const p = safe(() => api.getProduct(TOB, city, pName), null);
+                if (!p) return false;
+                const amount = String(p.desiredSellAmount ?? "").trim();
+                const price = String(p.desiredSellPrice ?? "").trim();
+                return !amount || (Number.isFinite(Number(amount)) && Number(amount) <= 0) || !price;
+            }) : cities;
+            if (hasTA2 && (!maintenanceOnly || needsOrder.length > 0)) {
                 safe(() => api.setProductMarketTA2(TOB, pName, true));
-            } else if (hasTA1) {
+            } else if (hasTA1 && (!maintenanceOnly || needsOrder.length > 0)) {
                 safe(() => api.setProductMarketTA1(TOB, pName, true));
             }
-            // Set sell amount MAX. Price: "MP" if no TA active, TA overrides it anyway.
-            for (const city of div.cities ?? []) {
-                safe(() => api.sellProduct(TOB, city, pName, "MAX", "MP", true));
+            // In recovery set only missing city orders (allCities=false).
+            // Preserve all valid prices and original normal-path behavior.
+            for (const city of needsOrder) {
+                safe(() => api.sellProduct(TOB, city, pName, "MAX", "MP", !maintenanceOnly));
             }
+            if (maintenanceOnly && needsOrder.length > 0)
+                log(`Recovery: restored sale orders for finished ${pName} in ${needsOrder.length} Tobacco cities (no new product spending).`);
             if (!state.seenFinishedProducts[pName]) {
                 state.seenFinishedProducts[pName] = true;
                 log(`Product ${pName} finished; sales enabled in ${(div.cities ?? []).length} Tobacco cities.`);
@@ -1567,7 +1580,7 @@ export async function main(ns) {
             if (!names.includes(pName)) delete state.stalledProductSales[pName];
         }
 
-        if (spendingRecoveryMode(corp)) return;
+        if (maintenanceOnly || spendingRecoveryMode(corp)) return;
 
         // Design and marketing investment.
         // Docs: "It's fine to spend 1% of your current funds for them. Their exponent is 0.1."
@@ -1952,6 +1965,10 @@ export async function main(ns) {
         // Tobacco: launch once we have $20B+ and Agri is profitable.
         if ((corp.funds ?? 0) > 20e9 && ((corp.revenue ?? 0) - (corp.expenses ?? 0)) > 0) {
             bootstrapTobacco(corp);
+        } else if (getDivision(TOB)) {
+            // Existing sell maintenance is not Tobacco founding/expansion.
+            // Revenue is most valuable at precisely this liquidity gate.
+            manageProducts(corp, true);
         }
 
         const agriBoostRefill = refreshBoostMaterials(AGRI, corp);
