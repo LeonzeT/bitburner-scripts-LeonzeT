@@ -6535,6 +6535,7 @@ export async function main(ns, sweep = null) {
             factoryFlowChecks=0;factoryFlowLastAt=-Infinity;
             log(ns,'INFO: classic production-led upgrade '+JSON.stringify({...chosen,floor,before,after}));
             if(aboveCap){
+                if(!Number.isFinite(after)||after<floor-Math.max(1,floor*1e-8)||Math.abs((before-after)-chosen.cost)>Math.max(1,chosen.cost*1e-8)) throw new Error('Classic plateau native debit/reserve mismatch');
                 plateauState.lastPurchaseAt=Date.now();
                 log(ns,'INFO: R2_PLATEAU_PURCHASE '+JSON.stringify({profile:plateauProfile,...chosen,oldCap,newCap:chosen.name==='Smart Factories'?32:12,before,after,debit:before-after,floor,...(escape??{}),flow}),true,'info');
             }
