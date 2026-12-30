@@ -23,7 +23,7 @@ export async function main(ns) {
     const incomeMode = !!flags["income-mode"];
     // Isolated native benchmark input; absent means the exact existing policy.
     const dividendProfile = String(ns.read("/Temp/corp-dividend-profile.txt") || "control").trim() || "control";
-    if (!["control","retain","harvest"].includes(dividendProfile)) throw new Error("Invalid dividend benchmark profile: " + dividendProfile);
+    if (!["control","retain","harvest","harvest-only"].includes(dividendProfile)) throw new Error("Invalid dividend benchmark profile: " + dividendProfile);
 
     const SNAPSHOT_FILE = "/Temp/dashboard-corp.txt";
     const UPDATE_MS     = 5000;
@@ -1047,7 +1047,7 @@ export async function main(ns) {
             if (hasUnlock(name)) continue;
             const live = api.getCorporation();
             const exponent = 1 - live.tributeModifier;
-            const income = e => payout(operatingProfit(live),dividendProfile==="control"?targetDividendRate(live):benchmarkDividendDecision(live).rate,getOwnershipPct(live),e);
+            const income = e => payout(operatingProfit(live),["control","harvest-only"].includes(dividendProfile)?targetDividendRate(live):benchmarkDividendDecision(live).rate,getOwnershipPct(live),e);
             const gain = income(exponent + delta) - income(exponent);
             const cost = api.getUnlockCost(name);
             if (gain > 0 && cost <= gain * 86400 && cost <= getDynamicSpendingProfile(live).spendable)
@@ -1711,8 +1711,8 @@ export async function main(ns) {
         // Never bypass recovery, explicitly selected income-only mode or native
         // buybacks when tradable shares exist. Preserve liquidity for operations.
         if (dividendProfile!=="control"&&!incomeMode&&isPublic(corp)&&issued===0&&base>0) {
-            if (funds<retainFloor) { rate=0; reason="working-capital"; }
-            else if (dividendProfile==="harvest"&&funds>=harvestFloor&&margin>=.60) {
+            if (dividendProfile!=="harvest-only"&&funds<retainFloor) { rate=0; reason="working-capital"; }
+            else if (["harvest","harvest-only"].includes(dividendProfile)&&funds>=harvestFloor&&margin>=.60) {
                 // Actually existing mature net income and cash, not a quoted valuation.
                 rate=Math.max(base,0.35*(isIncomeStrategyActive()||policy.soft>=.9?1:.5));
                 reason="cash-rich"; 
@@ -1730,6 +1730,17 @@ export async function main(ns) {
             return;
         }
         const live=api.getCorporation(), decision=benchmarkDividendDecision(live);
+        if(dividendProfile==="harvest-only") {
+            // Exact baseline snapshot cadence and original tax-unlock estimate
+            // until the actual cash-rich premium would raise that same rate.
+            const base=targetDividendRate(corp)*(isIncomeStrategyActive()||policy.soft>=.9?1:.5);
+            if(!(base>0&&decision.reason==="cash-rich"&&decision.rate>base)) {
+                if(base!==corp.dividendRate)safe(()=>api.issueDividends(base));
+                state.lastDividendRate=api.getCorporation().dividendRate;
+                return;
+            }
+            decision.base=base;
+        }
         if(decision.rate!==live.dividendRate) {
             api.issueDividends(decision.rate);
             const actual=api.getCorporation().dividendRate;
