@@ -1,0 +1,181 @@
+name: Native public working-capital bundles fixed common 36 hour horizon
+on:
+  push:
+    branches: [bb-corporation-native-matrix-pilot]
+    paths: [.github/workflows/corp-public-working-sweep.yml]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 70
+    strategy:
+      fail-fast: false
+      max-parallel: 8
+      matrix:
+        include:
+          - {trial: 100043-3-fresh, profile: balanced, phase9: pi12, arm: control}
+          - {trial: 100043-3-fresh, profile: balanced, phase9: pi12, arm: morale-budgeted}
+          - {trial: 100043-3-fresh, profile: balanced, phase9: pi12, arm: reserve20}
+          - {trial: 100043-3-fresh, profile: balanced, phase9: pi12, arm: reserve20-morale}
+          - {trial: 100069-5-fresh, profile: reinvest, phase9: pi16-staff, arm: control}
+          - {trial: 100069-5-fresh, profile: reinvest, phase9: pi16-staff, arm: morale-budgeted}
+          - {trial: 100069-5-fresh, profile: reinvest, phase9: pi16-staff, arm: reserve20}
+          - {trial: 100069-5-fresh, profile: reinvest, phase9: pi16-staff, arm: reserve20-morale}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Pinned actual native profile policy
+        env:
+          TRIAL: ${{ matrix.trial }}
+          ARM: ${{ matrix.arm }}
+          CORP_R2_PROFILE: ${{ matrix.profile }}
+          CORP_GOAL: ipo
+          CORP_HORIZON: 129600
+          CORP_PHASE9_PROFILE: ${{ matrix.phase9 }}
+          CORP_PUBLIC_PROFILE: ${{ matrix.arm }}
+        run: |
+          set -euo pipefail
+          root="$PWD"
+          engine="$RUNNER_TEMP/corp-native-engine"
+          scripts="$RUNNER_TEMP/corp-native-scripts"
+          mkdir -p "$root/evidence"
+          base=0742e1168a4335f59aa2c49c23a1d121f42c614d
+          candidate=4744801443f45aacf4c724245dea5bfb9c936c33
+          ref="$candidate"
+          git worktree add --detach "$scripts" "$ref"
+          test "$(git -C "$scripts" rev-parse HEAD)" = "$ref"
+          test "$(git diff --name-only "$base" "$candidate")" = corp/corp-autopilot.js
+          test "$(git -C "$scripts" hash-object corp/corp-round3.js)" = 8844395b18d6c39b014f5a4d95caed1daf3a441b
+          node --check "$scripts/corp/corp-round3.js"
+          node --check "$scripts/corp/corp-autopilot.js"
+          cd "$root"
+          git clone --quiet --depth 1 --branch v3.0.2 https://github.com/bitburner-official/bitburner-src.git "$engine"
+          test "$(git -C "$engine" rev-parse HEAD)" = 5b36fe243bf74d3b667a9224f3a8579e61b24f28
+          test "$(git hash-object tools/corp-only-harness/NativeCorpPublicWorkingSweep.test.ts)" = 60ccacd70c6165d04721eb6f2bd4e0a21e2ba74d
+          cp tools/corp-only-harness/NativeCorpPublicWorkingSweep.test.ts "$engine/test/jest/NativeCorpPublicWorkingSweep.test.ts"
+          liq=cb9c6cce989931309e2b62301eedb82e6b57d040
+          git show "$liq:tools/corp-liquidity-review/RunnerSeedBootstrap.cjs" > "$engine/test/jest/RunnerSeedBootstrap.cjs"
+          git show "$liq:tools/corp-liquidity-review/jest.runner-rng.config.cjs" > "$engine/jest.runner-rng.config.cjs"
+          cd "$engine"
+          python - <<'PY'
+          from pathlib import Path
+          p=Path('src/NetscriptFunctions/Corporation.ts')
+          s=p.read_text()
+          anchor='      const result = corporation.purchaseUpgrade(upgradeName, 1);'
+          assert s.count(anchor)==1
+          before='      const phase9Before = corporation.funds; const phase9Level = corporation.upgrades[upgradeName].level;'
+          after='      if (result.success && upgradeName==="Project Insight") (globalThis as any).__phase9NativeUpgrades?.push({at:Date.now(),level:phase9Level,afterLevel:corporation.upgrades[upgradeName].level,before:phase9Before,after:corporation.funds,debit:phase9Before-corporation.funds});'
+          p.write_text(s.replace(anchor,before+'\n'+anchor+'\n'+after))
+          PY
+          npm ci --cache "$RUNNER_TEMP/corp-native-npm-cache" --ignore-scripts --no-audit --no-fund > "$root/evidence/npm.log" 2>&1
+          node - <<'JS'
+          const fs=require('node:fs');
+          const file='node_modules/@sinonjs/fake-timers/src/fake-timers-src.js';
+          if(JSON.parse(fs.readFileSync('node_modules/@sinonjs/fake-timers/package.json','utf8')).version!=='10.3.0')throw Error('version');
+          const source=fs.readFileSync(file,'utf8'),anchor='const originalSetTimeout = _global.setImmediate || _global.setTimeout;';
+          if(source.split(anchor).length!==2)throw Error('anchor');
+          fs.writeFileSync(file,source.replace(anchor,'const originalSetTimeout = require("node:timers").setImmediate;'));
+          JS
+          export HACK_SCRIPTS="$scripts" CORP_RESULT_DIR="$root/evidence" CORP_JOURNAL=1
+          export HACK_SEED=${TRIAL%%-*} CORP_CASE=${TRIAL#*-}
+          timeout --kill-after=10s 65m ./node_modules/.bin/jest --config "$engine/jest.runner-rng.config.cjs" --runInBand test/jest/NativeCorpPublicWorkingSweep.test.ts 2>&1 | tee "$root/evidence/native.log"
+          python - <<'PY'
+          import json,os
+          d=json.load(open(os.path.join(os.environ['CORP_RESULT_DIR'],os.environ['CORP_CASE']+'.json')))
+          r=d['result'];assert not r['errors'] and not r['consoleErrors']
+          assert d['last']['seconds']==129600 and r['terminal'] in ('fixed-horizon-public','censored')
+          assert (r['firstPublic'] is not None)==(r['terminal']=='fixed-horizon-public')
+          assert r['phase9Profile']==os.environ['CORP_PHASE9_PROFILE'] and r['publicProfile']==os.environ['CORP_PUBLIC_PROFILE'] and r['configBytes']==r['finalConfig']
+          r2=[json.loads(e['line'].split('R2_SWEEP_ACTIVE ',1)[1]) for e in d['logJournal'] if 'R2_SWEEP_ACTIVE ' in e['line']]
+          if any(w['name']=='corp/corp-round2-wait.js' for w in r['workers']):assert r2 and all(x['name']==os.environ['CORP_R2_PROFILE'] for x in r2)
+          else:assert not r2
+          assert all(w['args']==[os.environ['CORP_R2_PROFILE']] for w in r['workers'] if w['name']=='corp/corp-price-worker-adaptive.js')
+          assert all(any(s['seconds']==t for s in d['rows']+[d['last']]) for t in (86400,108000,129600))
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: public-working-sweep-${{ matrix.arm }}-${{ matrix.trial }}
+          path: evidence/
+  summarize:
+    needs: native
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: public-working-sweep-*
+          path: evidence
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api repos/${{ github.repository }}/actions/artifacts/18198726699/zip > /tmp/old3.zip
+          echo '434cbebd58a06a41bc1f65ecc8710ed4f9e76d8f9b9387313f240e6a09edfdb3  /tmp/old3.zip' | sha256sum -c
+          gh api repos/${{ github.repository }}/actions/artifacts/18198277411/zip > /tmp/old5.zip
+          echo 'cd2b2f5183347252176fcbc129c684e78d63d23f1f5bac5b35e5b4ee1f19380c  /tmp/old5.zip' | sha256sum -c
+          python - <<'PY'
+          import json,pathlib,statistics,zipfile
+          out=[]
+          def etime(x):return x.get('at',x.get('current',{}).get('seconds',0))
+          def load(trial,arm):
+            return json.load(open('evidence/public-working-sweep-'+arm+'-'+trial+'/'+trial.split('-',1)[1]+'.json'))
+          profiles={'control':(False,False),'morale-budgeted':(True,False),'reserve20':(False,True),'reserve20-morale':(True,True)}
+          def actual(d):
+            r=d['result'];l=d['last'];credits=[x for x in r['cashEvents'] if x['source']=='private equity'];r3=credits[2]['at'] if len(credits)>=3 else None
+            ta2=next((x['seconds'] for x in d['rows'] if r3 is not None and x['seconds']>=r3 and any(y['name']=='Tobacco' and 'Market-TA.II' in y['research'] for y in x['divisions'])),None)
+            logs={tag:[(e['at'],json.loads(e['line'].split(tag+' ',1)[1])) for e in r['publicReceipts'] if tag+' ' in e['line']] for tag in ['PUBLIC_WORKING_PROFILE','PUBLIC_MORALE_MAINTAIN']}
+            def checkpoint(t):
+              z=next(x for x in d['rows']+[l] if x['seconds']==t);v=next((v for v in z['divisions'] if v['name']=='Tobacco'),None)
+              offices=[x['office'] for x in v['cities'] if x['office']] if v else []
+              products=[p for p in v['products'] if p['finished']] if v else []
+              return {'seconds':t,'public':z['public'],'round':z['round'],'funds':z['funds'],'revenue':z['revenue'],'expenses':z['expenses'],'dividends':z['nativeDividendTotal'],'dividendEvents':z['nativeDividendEvents'],'shares':z['shares'],'totalShares':z['totalShares'],'dividendRate':z['dividendRate'],'TobaccoMorale':statistics.mean(x['morale'] for x in offices) if offices else None,'TobaccoEnergy':statistics.mean(x['energy'] for x in offices) if offices else None,'TobaccoEmployees':sum(x['num'] for x in offices),'TobaccoSale':sum(x['actualSellAmount'] for p in products for x in p['cityData'].values()),'TobaccoStock':sum(x['stored'] for p in products for x in p['cityData'].values()),'ratings':[p['rating'] for p in products]}
+            public=[s for s in d['rows']+[l] if r['firstPublic'] is not None and s['seconds']>=r['firstPublic']]
+            stalled=sum(1 for s in public for v in s['divisions'] if v['name']=='Tobacco' for p in v['products'] if p['finished'] and sum(x['stored'] for x in p['cityData'].values())>1000 and sum(x['actualSellAmount'] for x in p['cityData'].values())<=1)
+            morale=logs['PUBLIC_MORALE_MAINTAIN']
+            return {'publicSamples':len(public),'stalledProductSamples':stalled,'terminal':r['terminal'],'seconds':l['seconds'],'equities':credits,'r3':r3,'ta2Sample':ta2,'firstPublic':r['firstPublic'],'funds':l['funds'],'revenue':l['revenue'],'expenses':l['expenses'],'dividends':r['dividendTotal'],'dividendEvents':r['dividendEvents'],'profileReceipt':logs['PUBLIC_WORKING_PROFILE'],'moraleCount':len(morale),'moraleSpent':sum(x['debit'] for t,x in morale),'moraleFirst':morale[:6],'moraleLast':morale[-6:],'nativeMoraleLedgerCount':len(r['publicMoraleCash']),'nativeMoraleLedgerDebit':sum(-x['delta'] for x in r['publicMoraleCash']),'checkpoints':[checkpoint(t) for t in [86400,108000,129600]],'spend':r['spend'],'errors':r['errors'],'consoleErrors':r['consoleErrors']}
+          for trial in ['100043-3-fresh','100069-5-fresh']:
+            c=load(trial,'control');cr=c['result'];baseline=actual(c);cut=cr['firstPublic']
+            node=trial.split('-')[1];old=json.loads(zipfile.ZipFile('/tmp/old'+node+'.zip').read(node+'-fresh.json'))
+            assert c['rows']==old['rows'] and c['last']==old['last'],'prior historical same-seed control state divergence'
+            assert all(cr[k]==old['result'][k] for k in ['cashEvents','events','workers','spend','firstPublic','dividendTotal','dividendEvents'])
+            assert [x for x in c['logJournal'] if 'PUBLIC_WORKING_PROFILE ' not in x['line']]==old['logJournal']
+            for name,(morale,reserve) in profiles.items():
+              d=load(trial,name);dr=d['result'];a=actual(d)
+              assert not dr['errors'] and not dr['consoleErrors'] and baseline['equities']==a['equities']
+              assert cut==dr['firstPublic'] and baseline['ta2Sample']==a['ta2Sample']
+              if cut is not None:
+                assert [x for x in c['rows'] if x['seconds']<cut]==[x for x in d['rows'] if x['seconds']<cut]
+                for k in ['events','cashEvents','workers']:assert [x for x in cr[k] if etime(x)<cut]==[x for x in dr[k] if etime(x)<cut],k
+                assert [x for x in c['logJournal'] if x['at']<cut]==[x for x in d['logJournal'] if x['at']<cut]
+                assert len(a['profileReceipt'])==1 and a['profileReceipt'][0][1]=={'name':name,'morale':morale,'reserve20':reserve}
+              else:
+                assert c['rows']==d['rows'] and not a['profileReceipt']
+              receipts=[(e['at'],json.loads(e['line'].split('PUBLIC_MORALE_MAINTAIN ',1)[1])) for e in dr['publicReceipts'] if 'PUBLIC_MORALE_MAINTAIN ' in e['line']]
+              if not morale:assert not receipts
+              for at,q in receipts:
+                assert q['profile']==name and q['quote']==q['employees']*500000
+                assert abs(q['before']-q['after']-q['debit'])<1 and abs(q['debit']-q['quote'])<1
+                assert q['after']>=q['reserve']>=1e9 and q['spent']<=q['passBudget']+1
+                hits=[z for z in dr['publicMoraleCash'] if z['at']==at and z['source']==('tea' if q['action']=='tea' else 'parties') and abs(z['before']-q['before'])<1 and abs(z['after']-q['after'])<1 and abs(z['delta']+q['debit'])<1]
+                assert len(hits)==1,'native morale actual debit absent'
+              out.append({'trial':trial,'profile':name,'preIpoRowsExact':sum(x['seconds']<cut for x in c['rows']) if cut is not None else len(c['rows']),'baseline':baseline,'result':a})
+          print('PUBLIC_WORKING_SWEEP_MATRIX '+json.dumps(out))
+          pathlib.Path('public-working-sweep-summary.json').write_text(json.dumps({'arms':out},indent=2))
+          assert len(out)==8
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: public-working-sweep-summary
+          path: public-working-sweep-summary.json
