@@ -25,6 +25,8 @@ import { PlayerOwnedAugmentation } from "../../src/Augmentation/PlayerOwnedAugme
 import { AugmentationName } from "../../src/Augmentation/Enums";
 import { FactionName } from "../../src/Faction/Enums";
 import { Factions } from "../../src/Faction/Factions";
+import { Crimes } from "../../src/Crime/Crimes";
+import { CrimeType } from "../../src/Crime/Enums";
 import { resetPidCounter } from "../../src/Netscript/Pid";
 fixDoImportIssue();
 initGameEnvironment();
@@ -281,9 +283,16 @@ test('native real faction worker respects bounded UI lease while existing unfocu
 // Native work-cycle benefit, not a headless claim of simultaneous UI payout.
 test('native 10-second equivalent background crime benefits with and without installed NMI',async()=>{
  const results:any[]=[];
- for(const installed of [false,true]){try{await initPost({installed,joined:false,work:true});Player.skills.dexterity=10000;Player.skills.agility=10000;
+ for(const installed of [false,true]){try{await initPost({installed,joined:false,work:true});
+ // Actual crime success rate is derived from experience-backed skills, which
+ // otherwise fall on the first earned XP update. Guarantee native chance 1
+ // throughout; reset the fixture RNG to the same seed before each arm.
+ Player.exp.dexterity=1e9;Player.exp.agility=1e9;Player.updateSkillLevels();
+ expect(Crimes[CrimeType.shoplift].successRate(Player)).toBe(1);
+ (globalThis as any).__runnerSeedControl.reset(42123);
  const work=Player.currentWork;expect(work?.type).toBe('CRIME');expect(Player.focus).toBe(false);const before={money:Player.money,karma:Player.karma,dex:Player.exp.dexterity,agi:Player.exp.agility};
- Player.processWork(50); // 50 native 200 ms cycles, i.e. five 2s Shoplift attempts.
+ Player.processWork(50); // 50 native 200 ms cycles, i.e. five guaranteed-success 2s Shoplift attempts.
+ expect(Crimes[CrimeType.shoplift].successRate(Player)).toBe(1);
  const after={money:Player.money,karma:Player.karma,dex:Player.exp.dexterity,agi:Player.exp.agility};expect(Player.currentWork).toBe(work);const gain={installed,focus:Player.focusPenalty(),money:after.money-before.money,karma:before.karma-after.karma,dex:after.dex-before.dex,agi:after.agi-before.agi};expect(gain.karma).toBeGreaterThan(0);expect(gain.dex).toBeGreaterThan(0);expect(gain.agi).toBeGreaterThan(0);expect(gain.money).toBeGreaterThan(0);results.push(gain);noErrors();
  }finally{killAll();jest.useRealTimers()}}
  const [a,b]=results;expect(a.focus).toBe(.8);expect(b.focus).toBe(1);expect(b.dex/a.dex).toBeCloseTo(1.25);expect(b.karma/a.karma).toBeCloseTo(1.25);expect(b.money/a.money).toBeCloseTo(1);console.log('POST_NMI_BACKGROUND_BENEFIT '+JSON.stringify(results));
