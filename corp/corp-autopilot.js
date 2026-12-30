@@ -579,6 +579,11 @@ export async function main(ns) {
         } else if (economicMode === "income-forced") {
             reserve = Math.max(reserve, 25e9, funds * 0.25);
         }
+        // Keep discretionary public capex above the existing $20B Tobacco
+        // operating gate, with a bounded current-expense working buffer.
+        if (isPublic(corp)) {
+            reserve=Math.max(reserve,Math.min(Math.max(20e9,expenses*30),Math.max(20e9,funds*.25)));
+        }
 
         const spendable = Math.max(0, funds - reserve);
         return { funds, revenue, expenses, profit, margin, reserve, spendable };
