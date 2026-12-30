@@ -21,6 +21,28 @@ export async function main(ns) {
     const api = ns.corporation;
     const policy = readProfile(ns);
     const incomeMode = !!flags["income-mode"];
+    const publicWorkingProfiles={
+      "control": {
+        "morale": false,
+        "reserve20": false
+      },
+      "morale-budgeted": {
+        "morale": true,
+        "reserve20": false
+      },
+      "reserve20": {
+        "morale": false,
+        "reserve20": true
+      },
+      "reserve20-morale": {
+        "morale": true,
+        "reserve20": true
+      }
+    };
+    const publicWorkingName=String(ns.read('/Temp/public-working-capital-profile.txt')||'control').trim()||'control';
+    if(!Object.prototype.hasOwnProperty.call(publicWorkingProfiles,publicWorkingName))throw new Error('Invalid public working capital profile: '+publicWorkingName);
+    const publicWorkingProfile=Object.freeze({name:publicWorkingName,...publicWorkingProfiles[publicWorkingName]});
+    let publicWorkingReceipt=false;
 
     const SNAPSHOT_FILE = "/Temp/dashboard-corp.txt";
     const UPDATE_MS     = 5000;
@@ -578,6 +600,12 @@ export async function main(ns) {
             reserve = Math.max(reserve, 15e9, funds * 0.18);
         } else if (economicMode === "income-forced") {
             reserve = Math.max(reserve, 25e9, funds * 0.25);
+        }
+        // Optional public capex only. Keep the existing operating reserve,
+        // and protect at least the $20B existing-Tobacco normal maintenance gate.
+        // Scale the added working buffer with actual expenses, bounded at 25% of cash.
+        if (publicWorkingProfile.reserve20 && isPublic(corp)) {
+            reserve=Math.max(reserve,Math.min(Math.max(20e9,expenses*30),Math.max(20e9,funds*.25)));
         }
 
         const spendable = Math.max(0, funds - reserve);
@@ -1511,6 +1539,46 @@ export async function main(ns) {
         return cap;
     }
 
+    function maintainExistingTobaccoMorale() {
+        if (!publicWorkingProfile.morale) return;
+        const div=getDivision(TOB);
+        if (!div) return;
+        const starting=api.getCorporation();
+        const openingFunds=Number(starting.funds??0);
+        if (!(openingFunds>0&&Number.isFinite(openingFunds))) return;
+        // Actual native buyTea and throwParty cost $500k per current employee.
+        // Reserve one native 10s market cycle of current expenses plus a $1B floor.
+        // No debt, no hiring/expansion/product/research spend in this lane.
+        const costPerEmployee=500e3;
+        const passBudget=Math.max(0,Math.min(openingFunds*.10,openingFunds-Math.max(1e9,Number(starting.expenses??0)*10)));
+        if (!(passBudget>0)) return;
+        let spent=0;
+        const offices=(div.cities??[]).map(city=>({city,office:getOffice(TOB,city)})).filter(x=>x.office&&Number(x.office.numEmployees)>0);
+        offices.sort((a,b)=>Math.min(a.office.avgEnergy,a.office.avgMorale)-Math.min(b.office.avgEnergy,b.office.avgMorale)||a.city.localeCompare(b.city));
+        for (const {city} of offices) {
+            for(const action of ['tea','party']) {
+                const office=getOffice(TOB,city);
+                if(!office) continue;
+                const employees=Number(office.numEmployees??0);
+                if(!Number.isInteger(employees)||employees<=0)continue;
+                const current=Number(action==='tea'?office.avgEnergy:office.avgMorale);
+                const max=Number(action==='tea'?office.maxEnergy:office.maxMorale);
+                if(!(Number.isFinite(current)&&max>0&&current<max-.05))continue;
+                const quote=employees*costPerEmployee;
+                const corp=api.getCorporation(),before=Number(corp.funds??0);
+                const reserve=Math.max(1e9,Number(corp.expenses??0)*10);
+                if(!(quote>0&&quote<=passBudget-spent&&Number.isFinite(before)&&before-quote>=reserve))continue;
+                const success=action==='tea'?safe(()=>api.buyTea(TOB,city),false):safe(()=>api.throwParty(TOB,city,costPerEmployee),0);
+                const after=Number(api.getCorporation().funds),debit=before-after;
+                if(success) {
+                    if(!Number.isFinite(debit)||Math.abs(debit-quote)>Math.max(1,quote*1e-8)||after<reserve)
+                        throw new Error('Public morale maintenance native debit/reserve mismatch');
+                    spent+=debit;
+                    log('INFO: PUBLIC_MORALE_MAINTAIN '+JSON.stringify({profile:publicWorkingProfile.name,city,action,employees,quote,debit,before,after,reserve,passBudget,spent,current,max}));
+                } else if(Math.abs(debit)>1) throw new Error('Unsuccessful public morale action debited cash');
+            }
+        }
+    }
     function manageProducts(corp, maintenanceOnly = false) {
         const div = getDivision(TOB);
         if (!div) return;
@@ -1947,6 +2015,7 @@ export async function main(ns) {
             continue;
         }
         state.lastModeNotice = "";
+        if(!publicWorkingReceipt){publicWorkingReceipt=true;log("INFO: PUBLIC_WORKING_PROFILE "+JSON.stringify(publicWorkingProfile));}
         updateEconomicMode(corp);
 
         // Core management - always runs.
@@ -1969,6 +2038,7 @@ export async function main(ns) {
             // Existing sell maintenance is not Tobacco founding/expansion.
             // Revenue is most valuable at precisely this liquidity gate.
             manageProducts(corp, true);
+            maintainExistingTobaccoMorale();
         }
 
         const agriBoostRefill = refreshBoostMaterials(AGRI, corp);
