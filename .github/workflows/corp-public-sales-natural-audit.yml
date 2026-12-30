@@ -61,13 +61,13 @@ jobs:
             return {'terminal':r['terminal'],'seconds':l['seconds'],'firstPublic':start,'funds':l['funds'],'revenue':l['revenue'],'expenses':l['expenses'],'dividends':r['dividendTotal'],'dividendEvents':r['dividendEvents'],'publicRows':len(rows),'stalledProductSamples':sum(len(s['products']) for s in stalls),'lastProducts':product_rows(l),'lowCallsCount':len(low),'lowCallsFirst':low[:8],'lowCallsLast':low[-4:],'allPublicSaleCalls':len(r['nativeOrderCalls']),'spend':r['spend'],'errors':r['errors'],'consoleErrors':r['consoleErrors']}
           out=[]
           for node in ['3','5']:
-            o,c,t=[load(x,node) for x in ['old','control','repair']];cut=c['result']['firstPublic'];oldEnd=o['last']['seconds']
+            o,c,t=[load(x,node) for x in ['old','control','repair']];cut=c['result']['firstPublic'] if c['result']['firstPublic'] is not None else c['last']['seconds']+1;oldEnd=o['last']['seconds']
             historical=firstrows(o['rows'],[x for x in c['rows'] if x['seconds']<=o['rows'][-1]['seconds']])
             historicPre=firstrows([x for x in o['rows'] if x['seconds']<cut],[x for x in c['rows'] if x['seconds']<cut])
             paired=firstrows([x for x in c['rows'] if x['seconds']<cut],[x for x in t['rows'] if x['seconds']<cut])
             ph=events_compare(o,c,oldEnd,True);pp=events_compare(c,t,cut)
             eqc=[x for x in c['result']['cashEvents'] if x['source']=='private equity'];eqt=[x for x in t['result']['cashEvents'] if x['source']=='private equity']
-            out.append({'node':node,'historicalFirstDifference':historical,'historicalPreIpoDifference':historicPre,'historicalEventDifferences':ph,'pairedPreIpoDifference':paired,'pairedEventDifferences':pp,'pairedCreditExact':eqc==eqt,'nativeCredit':eqc,'pairedIpoExact':cut==t['result']['firstPublic'],'control':actual(c),'candidate':actual(t)})
+            out.append({'node':node,'historicalFirstDifference':historical,'historicalPreIpoDifference':historicPre,'historicalEventDifferences':ph,'pairedPreIpoDifference':paired,'pairedEventDifferences':pp,'pairedCreditExact':eqc==eqt,'nativeCredit':eqc,'pairedIpoExact':c['result']['firstPublic']==t['result']['firstPublic'],'control':actual(c),'candidate':actual(t)})
           print('PUBLIC_SALES_NATIVE_READONLY_AUDIT '+json.dumps(out))
           pathlib.Path('audit.json').write_text(json.dumps(out,indent=2))
           PY
