@@ -11,6 +11,7 @@ export async function main(ns) {
     const flags = ns.flags([
         ["no-tail",   false],
         ["income-mode", false],
+        ["legacy-dividends", false],
         ["debug",     false],
     ]);
 
@@ -1696,11 +1697,48 @@ export async function main(ns) {
         return 0.05;
     }
 
+    function cashRichDividendDecision(corp) {
+        const base=targetDividendRate(corp)*(isIncomeStrategyActive()||policy.soft>=.9?1:.5);
+        const funds=Number(corp.funds??0), revenue=Number(corp.revenue??0), expenses=Number(corp.expenses??0);
+        const profit=revenue-expenses, margin=revenue>0?profit/revenue:0;
+        const reserve=getDynamicSpendingProfile(corp).reserve;
+        const retainFloor=Math.max(2*reserve,expenses*300);
+        const harvestFloor=Math.max(1e12,4*reserve,expenses*600);
+        const issued=getIssuedShares(corp), ownership=getOwnershipPct(corp);
+        let rate=base, reason="baseline";
+        // Higher payouts only with real liquid capital and profitable operation;
+        // never override recovery, explicit income mode, or tradable-share buybacks.
+        if (!incomeMode&&isPublic(corp)&&issued===0&&base>0&&funds>=harvestFloor&&margin>=.60) {
+            rate=Math.max(base,0.35*(isIncomeStrategyActive()||policy.soft>=.9?1:.5));
+            reason="cash-rich";
+        }
+        return {profile:"harvest-only",base,rate,reason,funds,expenses,profit,margin,reserve,retainFloor,harvestFloor,ownership,issued};
+    }
     function manageDividends(corp) {
         if (!isPublic(corp)) return;
-        const rate = targetDividendRate(corp) * (isIncomeStrategyActive() || policy.soft >= .9 ? 1 : .5);
-        if (rate !== corp.dividendRate) safe(() => api.issueDividends(rate));
-        state.lastDividendRate = api.getCorporation().dividendRate;
+        // Opt-out for directly launched public manager; preserve original formula,
+        // cadence, tax ROI and buybacks. The default premium never withholds payout.
+        if(flags["legacy-dividends"]) {
+            const rate = targetDividendRate(corp) * (isIncomeStrategyActive() || policy.soft >= .9 ? 1 : .5);
+            if (rate !== corp.dividendRate) safe(() => api.issueDividends(rate));
+            state.lastDividendRate = api.getCorporation().dividendRate;
+            return;
+        }
+        const live=api.getCorporation(), decision=cashRichDividendDecision(live);
+        const base=targetDividendRate(corp)*(isIncomeStrategyActive()||policy.soft>=.9?1:.5);
+        if(!(base>0&&decision.reason==="cash-rich"&&decision.rate>base)) {
+            if(base!==corp.dividendRate)safe(()=>api.issueDividends(base));
+            state.lastDividendRate=api.getCorporation().dividendRate;
+            return;
+        }
+        decision.base=base;
+        if(decision.rate!==live.dividendRate) {
+            api.issueDividends(decision.rate);
+            const actual=api.getCorporation().dividendRate;
+            if(actual!==decision.rate)throw new Error("Native dividend policy readback mismatch");
+            log("INFO: PUBLIC_DIVIDEND_POLICY "+JSON.stringify({...decision,previous:live.dividendRate,actual}));
+        }
+        state.lastDividendRate=api.getCorporation().dividendRate;
     }
 
     function getDynamicDebugStatus(corp) {
