@@ -1,0 +1,149 @@
+name: Native public Tobacco sales matched three-hour lifecycles
+on:
+  push:
+    branches: [bb-corporation-native-matrix-pilot]
+    paths: [.github/workflows/corp-public-sales-natural.yml]
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 70
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        include:
+          - {trial: 1618-3-fresh, profile: none}
+          - {trial: 1618-3-fresh, profile: repair}
+          - {trial: 1618-5-fresh, profile: none}
+          - {trial: 1618-5-fresh, profile: repair}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Pinned actual native profile policy
+        env:
+          TRIAL: ${{ matrix.trial }}
+          ARM: ${{ matrix.profile }}
+          CORP_R2_PROFILE: none
+          CORP_GOAL: ipo
+          CORP_HORIZON: 259200
+        run: |
+          set -euo pipefail
+          root="$PWD"
+          engine="$RUNNER_TEMP/corp-native-engine"
+          scripts="$RUNNER_TEMP/corp-native-scripts"
+          mkdir -p "$root/evidence"
+          base=66299fe4a8c1d1822f592df60e822eb18685f657
+          ref="$base"
+          if [ "$ARM" = repair ]; then ref=91410da7b28009cb0ead3739112b9eec37d194f9; fi
+          git worktree add --detach "$scripts" "$ref"
+          test "$(git -C "$scripts" rev-parse HEAD)" = "$ref"
+          test "$(git diff --name-only "$base" 91410da7b28009cb0ead3739112b9eec37d194f9)" = corp/corp-autopilot.js
+          node --check "$scripts/corp/corp-autopilot.js"
+          cd "$root"
+          git clone --quiet --depth 1 --branch v3.0.2 https://github.com/bitburner-official/bitburner-src.git "$engine"
+          test "$(git -C "$engine" rev-parse HEAD)" = 5b36fe243bf74d3b667a9224f3a8579e61b24f28
+          test "$(git hash-object tools/corp-only-harness/NativeCorpPublicSalesNatural.test.ts)" = 55a0772688723fccc2f8c4a49f74c0e0e707e248
+          cp tools/corp-only-harness/NativeCorpPublicSalesNatural.test.ts "$engine/test/jest/NativeCorpPublicSalesNatural.test.ts"
+          liq=cb9c6cce989931309e2b62301eedb82e6b57d040
+          git show "$liq:tools/corp-liquidity-review/RunnerSeedBootstrap.cjs" > "$engine/test/jest/RunnerSeedBootstrap.cjs"
+          git show "$liq:tools/corp-liquidity-review/jest.runner-rng.config.cjs" > "$engine/jest.runner-rng.config.cjs"
+          cd "$engine"
+          python - <<'PY'
+          from pathlib import Path
+          p=Path('src/NetscriptFunctions/Corporation.ts')
+          s=p.read_text()
+          anchor='      sellProduct(product, cityName, amt, price, all);'
+          assert s.count(anchor)==1
+          before='      const previousSaleOrder = {amount:product.cityData[cityName].desiredSellAmount,price:product.cityData[cityName].desiredSellPrice};'
+          after='      if (Player.corporation?.public) (globalThis as any).__publicOrderCalls?.push({at:Date.now(),divisionName,cityName,productName,amt,price,all,previousSaleOrder,funds:Player.corporation.funds,revenue:Player.corporation.revenue,expenses:Player.corporation.expenses});'
+          p.write_text(s.replace(anchor,before+'\n'+anchor+'\n'+after))
+          PY
+          npm ci --cache "$RUNNER_TEMP/corp-native-npm-cache" --ignore-scripts --no-audit --no-fund > "$root/evidence/npm.log" 2>&1
+          node - <<'JS'
+          const fs=require('node:fs');
+          const file='node_modules/@sinonjs/fake-timers/src/fake-timers-src.js';
+          if(JSON.parse(fs.readFileSync('node_modules/@sinonjs/fake-timers/package.json','utf8')).version!=='10.3.0')throw Error('version');
+          const source=fs.readFileSync(file,'utf8'),anchor='const originalSetTimeout = _global.setImmediate || _global.setTimeout;';
+          if(source.split(anchor).length!==2)throw Error('anchor');
+          fs.writeFileSync(file,source.replace(anchor,'const originalSetTimeout = require("node:timers").setImmediate;'));
+          JS
+          export HACK_SCRIPTS="$scripts" CORP_RESULT_DIR="$root/evidence" CORP_JOURNAL=1
+          export HACK_SEED=${TRIAL%%-*} CORP_CASE=${TRIAL#*-}
+          timeout --kill-after=10s 65m ./node_modules/.bin/jest --config "$engine/jest.runner-rng.config.cjs" --runInBand test/jest/NativeCorpPublicSalesNatural.test.ts 2>&1 | tee "$root/evidence/native.log"
+          python - <<'PY'
+          import json,os
+          d=json.load(open(os.path.join(os.environ['CORP_RESULT_DIR'],os.environ['CORP_CASE']+'.json')))
+          r=d['result'];assert not r['errors'] and not r['consoleErrors']
+          if r['terminal']=='public-dividends-observed':assert r['dividendTotal']>0 and d['last']['seconds']>=r['firstPublic']+10800
+          else:assert r['terminal']=='censored' and d['last']['seconds']==259200
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: public-sales-natural-${{ matrix.profile }}-${{ matrix.trial }}
+          path: evidence/
+  summarize:
+    needs: native
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: public-sales-natural-*
+          path: evidence
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api repos/${{ github.repository }}/actions/artifacts/18193629834/zip > /tmp/old-3.zip
+          echo 'c7e0855e0b44426fec97df0ca218025df53047b94cf863a7176defe7efea6a7e  /tmp/old-3.zip' | sha256sum -c
+          gh api repos/${{ github.repository }}/actions/artifacts/18195301076/zip > /tmp/old-5.zip
+          echo '56a052dda42ea251aca5039ff0821dba3456417a742bc999e90ec18d2a831241  /tmp/old-5.zip' | sha256sum -c
+          python - <<'PY'
+          import json,pathlib,zipfile
+          out=[]
+          def etime(x):return x.get('at',x.get('current',{}).get('seconds',0))
+          def load(trial,arm):
+            return json.load(open('evidence/public-sales-natural-'+arm+'-'+trial+'/'+trial.split('-',1)[1]+'.json'))
+          def actual(d):
+            r=d['result'];l=d['last'];start=r['firstPublic'];rows=[s for s in d['rows']+[l] if start is not None and s['seconds']>=start]
+            def product_rows(s):
+              return [{'name':p['name'],'finished':p['finished'],'sold':sum(x['actualSellAmount'] for x in p['cityData'].values()),'stock':sum(x['stored'] for x in p['cityData'].values()),'orders':{city:[x['desiredSellAmount'],x['desiredSellPrice']] for city,x in p['cityData'].items()}} for v in s['divisions'] if v['name']=='Tobacco' for p in v['products']]
+            low=[x for x in r['nativeOrderCalls'] if x['funds']<=20e9 or x['revenue']<=x['expenses']]
+            stalls=[{'t':s['seconds'],'products':[p for p in product_rows(s) if p['finished'] and p['stock']>1000 and p['sold']<=1]} for s in rows]
+            return {'terminal':r['terminal'],'seconds':l['seconds'],'firstPublic':start,'funds':l['funds'],'revenue':l['revenue'],'expenses':l['expenses'],'dividends':r['dividendTotal'],'dividendEvents':r['dividendEvents'],'publicRows':len(rows),'stalledProductSamples':sum(len(s['products']) for s in stalls),'lastProducts':product_rows(l),'lowCalls':low,'allPublicSaleCalls':len(r['nativeOrderCalls']),'spend':r['spend']}
+          for trial in ['1618-3-fresh','1618-5-fresh']:
+            c=load(trial,'none');d=load(trial,'repair');cr=c['result'];dr=d['result']
+            node=trial.split('-')[1];old=json.loads(zipfile.ZipFile('/tmp/old-'+node+'.zip').read(node+'-fresh.json'));oldEnd=old['last']['seconds']
+            assert old['rows']==[x for x in c['rows'] if x['seconds']<=old['rows'][-1]['seconds']]
+            for k in ['events','cashEvents','workers']:assert old['result'][k]==[x for x in cr[k] if etime(x)<=oldEnd],k
+            assert old['logJournal']==[x for x in c['logJournal'] if x['at']<=oldEnd]
+            cut=cr['firstPublic'];assert cut is not None and cut==dr['firstPublic']
+            assert [x for x in c['rows'] if x['seconds']<cut]==[x for x in d['rows'] if x['seconds']<cut]
+            for k in ['events','cashEvents','workers']:assert [x for x in cr[k] if etime(x)<cut]==[x for x in dr[k] if etime(x)<cut],k
+            assert [x for x in c['logJournal'] if x['at']<cut]==[x for x in d['logJournal'] if x['at']<cut]
+            assert [x for x in cr['cashEvents'] if x['source']=='private equity']==[x for x in dr['cashEvents'] if x['source']=='private equity']
+            a,b=actual(c),actual(d)
+            out.append({'trial':trial,'prepublicRows':sum(x['seconds']<cut for x in c['rows']),'control':a,'candidate':b})
+          print('PUBLIC_TOBACCO_NATURAL_MATRIX '+json.dumps(out))
+          pathlib.Path('public-sales-natural-summary.json').write_text(json.dumps({'arms':out},indent=2))
+          assert len(out)==2
+          for q in out:
+            assert q['control']['terminal']==q['candidate']['terminal']=='public-dividends-observed'
+          
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: public-sales-natural-summary
+          path: public-sales-natural-summary.json
