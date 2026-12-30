@@ -1,0 +1,165 @@
+name: Native public reserve-only eight-pair broad holdout
+on:
+  push:
+    branches: [bb-corporation-native-matrix-pilot]
+    paths: [.github/workflows/corp-public-reserve-holdout.yml]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 70
+    strategy:
+      fail-fast: false
+      max-parallel: 16
+      matrix:
+        include:
+          - {trial: 100003-3-fresh, profile: balanced, horizon: 129600, arm: control}
+          - {trial: 100003-3-fresh, profile: balanced, horizon: 129600, arm: reserve}
+          - {trial: 100057-5-fresh, profile: reinvest, horizon: 129600, arm: control}
+          - {trial: 100057-5-fresh, profile: reinvest, horizon: 129600, arm: reserve}
+          - {trial: 100189-3-fresh, profile: balanced, horizon: 129600, arm: control}
+          - {trial: 100189-3-fresh, profile: balanced, horizon: 129600, arm: reserve}
+          - {trial: 100207-5-fresh, profile: reinvest, horizon: 129600, arm: control}
+          - {trial: 100207-5-fresh, profile: reinvest, horizon: 129600, arm: reserve}
+          - {trial: 100237-9-fresh, profile: flow-drive, horizon: 259200, arm: control}
+          - {trial: 100237-9-fresh, profile: flow-drive, horizon: 259200, arm: reserve}
+          - {trial: 100267-9-fresh, profile: flow-drive, horizon: 259200, arm: control}
+          - {trial: 100267-9-fresh, profile: flow-drive, horizon: 259200, arm: reserve}
+          - {trial: 100271-10-fresh, profile: balanced, horizon: 259200, arm: control}
+          - {trial: 100271-10-fresh, profile: balanced, horizon: 259200, arm: reserve}
+          - {trial: 100279-10-fresh, profile: balanced, horizon: 259200, arm: control}
+          - {trial: 100279-10-fresh, profile: balanced, horizon: 259200, arm: reserve}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Pinned actual native profile policy
+        env:
+          TRIAL: ${{ matrix.trial }}
+          CORP_R2_PROFILE: ${{ matrix.profile }}
+          CORP_GOAL: ipo
+          CORP_HORIZON: ${{ matrix.horizon }}
+          CORP_CONFIG_MODE: dict
+          CORP_ADAPTIVE_RESTART: '0'
+          ARM: ${{ matrix.arm }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          root="$PWD"
+          engine="$RUNNER_TEMP/corp-native-engine"
+          scripts="$RUNNER_TEMP/corp-native-scripts"
+          mkdir -p "$root/evidence"
+          base=298a376403402c978efcd6ad52b6fe9e9a9c3635
+          ref="$base"
+          if [ "$ARM" = reserve ]; then ref=ec8bad7ef091ed764f8f74be8eb89cea48b24010; fi
+          git worktree add --detach "$scripts" "$ref"
+          test "$(git -C "$scripts" rev-parse HEAD)" = "$ref"
+          test "$(git diff --name-only "$base" ec8bad7ef091ed764f8f74be8eb89cea48b24010)" = corp/corp-autopilot.js
+          node --check "$scripts/corp/corp-autopilot.js"
+          node --check "$scripts/corp/r2-adaptive-policy.js"
+          cd "$scripts"
+          NODE_ID=$(echo "$TRIAL" | cut -d- -f2) node --input-type=module - <<'JS' > "$root/evidence/expected-profile.json"
+          import {getR2AdaptiveProfile} from './corp/r2-adaptive-policy.js';
+          const p=getR2AdaptiveProfile({read:()=>JSON.stringify({"corp-r2-policy":"adaptive"}),getResetInfo:()=>({currentNode:Number(process.env.NODE_ID)})});
+          if(!p||p.name!==process.env.CORP_R2_PROFILE)throw Error('wrong native-map profile');
+          console.log(JSON.stringify(p));
+          JS
+          cd "$root"
+          cd "$root"
+          git clone --quiet --depth 1 --branch v3.0.2 https://github.com/bitburner-official/bitburner-src.git "$engine"
+          test "$(git -C "$engine" rev-parse HEAD)" = 5b36fe243bf74d3b667a9224f3a8579e61b24f28
+          test "$(git hash-object tools/corp-only-harness/NativeCorpR2LowCapLifecycle.test.ts)" = ebbb166c792c3af5e1a8eed25a8163d39a1c567f
+          cp tools/corp-only-harness/NativeCorpR2LowCapLifecycle.test.ts "$engine/test/jest/NativeCorpR2LowCapLifecycle.test.ts"
+          liq=cb9c6cce989931309e2b62301eedb82e6b57d040
+          git show "$liq:tools/corp-liquidity-review/RunnerSeedBootstrap.cjs" > "$engine/test/jest/RunnerSeedBootstrap.cjs"
+          git show "$liq:tools/corp-liquidity-review/jest.runner-rng.config.cjs" > "$engine/jest.runner-rng.config.cjs"
+          cd "$engine"
+          npm ci --cache "$RUNNER_TEMP/corp-native-npm-cache" --ignore-scripts --no-audit --no-fund > "$root/evidence/npm.log" 2>&1
+          node - <<'JS'
+          const fs=require('node:fs');
+          const file='node_modules/@sinonjs/fake-timers/src/fake-timers-src.js';
+          if(JSON.parse(fs.readFileSync('node_modules/@sinonjs/fake-timers/package.json','utf8')).version!=='10.3.0')throw Error('version');
+          const source=fs.readFileSync(file,'utf8'),anchor='const originalSetTimeout = _global.setImmediate || _global.setTimeout;';
+          if(source.split(anchor).length!==2)throw Error('anchor');
+          fs.writeFileSync(file,source.replace(anchor,'const originalSetTimeout = require("node:timers").setImmediate;'));
+          JS
+          export HACK_SCRIPTS="$scripts" CORP_RESULT_DIR="$root/evidence" CORP_JOURNAL=1
+          export HACK_SEED=${TRIAL%%-*} CORP_CASE=${TRIAL#*-}
+          timeout --kill-after=10s 65m ./node_modules/.bin/jest --config "$engine/jest.runner-rng.config.cjs" --runInBand test/jest/NativeCorpR2LowCapLifecycle.test.ts 2>&1 | tee "$root/evidence/native.log"
+          python - <<'PY'
+          import json,os
+          d=json.load(open(os.path.join(os.environ['CORP_RESULT_DIR'],os.environ['CORP_CASE']+'.json')))
+          r=d['result'];assert not r['errors'] and not r['consoleErrors']
+          receipts=[json.loads(e['line'].split('R2_SWEEP_ACTIVE ',1)[1]) for e in d['logJournal'] if 'R2_SWEEP_ACTIVE ' in e['line']]
+          if any(w['name']=='corp/corp-round2-wait.js' for w in r['workers']):assert receipts and all(x==json.load(open(os.path.join(os.environ['CORP_RESULT_DIR'],'expected-profile.json'))) for x in receipts)
+          else:assert not receipts and r['terminal']=='censored'
+          assert r['configBytes']==r['finalConfig']
+          horizon=int(os.environ['CORP_HORIZON']);assert d['last']['seconds']==horizon and r['terminal'] in ('fixed-horizon-public','censored')
+          assert (r['firstPublic'] is not None)==(r['terminal']=='fixed-horizon-public')
+          assert all(any(s['seconds']==t for s in d['rows']+[d['last']]) for t in ((86400,108000,129600) if horizon==129600 else (129600,172800,259200)))
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: public-reserve-holdout-${{ matrix.arm }}-${{ matrix.trial }}
+          path: evidence/
+  summarize:
+    needs: native
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: public-reserve-holdout-*
+          path: evidence
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import json,pathlib,statistics
+          def etime(x):return x.get('at',x.get('current',{}).get('seconds',0))
+          def load(trial,arm):
+            p='evidence/public-reserve-holdout-'+arm+'-'+trial+'/'
+            return json.load(open(p+trial.split('-',1)[1]+'.json')),json.load(open(p+'expected-profile.json'))
+          def actual(d):
+            r=d['result'];l=d['last'];prev=next((x for x in reversed(d['rows']) if l['seconds']-x['seconds']>=1800),None)
+            def credit(s,k):return s['spend'].get(k,{}).get('credit',0)
+            def debit(s,k):return s['spend'].get(k,{}).get('debit',0)
+            def net(s):return credit(s,'operating revenue')-debit(s,'operating expenses')-debit(s,'tea')-debit(s,'parties')
+            def cp(t):
+              z=next(x for x in d['rows']+[l] if x['seconds']==t);v=next((v for v in z['divisions'] if v['name']=='Tobacco'),None)
+              offices=[x['office'] for x in v['cities'] if x['office']] if v else []
+              products=[p for p in v['products'] if p['finished']] if v else []
+              return {'seconds':t,'public':z['public'],'round':z['round'],'funds':z['funds'],'revenue':z['revenue'],'expenses':z['expenses'],'dividends':z['nativeDividendTotal'],'dividendEvents':z['nativeDividendEvents'],'shares':z['shares'],'totalShares':z['totalShares'],'dividendRate':z['dividendRate'],'TobaccoMorale':statistics.mean(x['morale'] for x in offices) if offices else None,'TobaccoEnergy':statistics.mean(x['energy'] for x in offices) if offices else None,'TobaccoEmployees':sum(x['num'] for x in offices),'TobaccoSale':sum(x['actualSellAmount'] for p in products for x in p['cityData'].values()),'TobaccoStock':sum(x['stored'] for p in products for x in p['cityData'].values()),'ratings':[p['rating'] for p in products]}
+            times=[86400,108000,129600] if r['horizon']==129600 else [129600,172800,259200]
+            public=[s for s in d['rows']+[l] if r['firstPublic'] is not None and s['seconds']>=r['firstPublic']]
+            stalled=sum(1 for s in public for v in s['divisions'] if v['name']=='Tobacco' for p in v['products'] if p['finished'] and sum(x['stored'] for x in p['cityData'].values())>1000 and sum(x['actualSellAmount'] for x in p['cityData'].values())<=1)
+            return {'firstPublic':r['firstPublic'],'dividendTotal':r['dividendTotal'],'checkpoints':[cp(t) for t in times],'terminal':r['terminal'],'seconds':l['seconds'],'funds':l['funds'],'offer':l['offer'],'best':r['bestByRound'],'equities':[x for x in r['cashEvents'] if x['source']=='private equity'],'sustainedNet':(net(l)-net(prev))/(l['seconds']-prev['seconds']) if prev else None,'upgrades':l['upgrades'],'publicSamples':len(public),'stalledProductSamples':stalled,'spend':r['spend'],'flows':[{'name':v['name'],'revenue':v['revenue'],'expenses':v['expenses']} for v in l['divisions']],'errors':r['errors'],'consoleErrors':r['consoleErrors']}
+          out=[]
+          for trial in ["100003-3-fresh","100057-5-fresh","100189-3-fresh","100207-5-fresh","100237-9-fresh","100267-9-fresh","100271-10-fresh","100279-10-fresh"]:
+            c,cp=load(trial,'control');d,dp=load(trial,'reserve');cr=c['result'];dr=d['result']
+            assert cp==dp
+            a,b=actual(c),actual(d);assert a['equities']==b['equities'] and a['firstPublic']==b['firstPublic']
+            cut=cr['firstPublic'] if cr['firstPublic'] is not None else c['last']['seconds']+1
+            pre=lambda z:[x for x in z['rows'] if x['seconds']<cut]
+            assert pre(c)==pre(d)
+            for k in ['events','cashEvents','workers']:assert [x for x in cr[k] if etime(x)<cut]==[x for x in dr[k] if etime(x)<cut],k
+            assert [x for x in c['logJournal'] if x['at']<cut]==[x for x in d['logJournal'] if x['at']<cut]
+            if cr['firstPublic'] is None:assert c['rows']==d['rows'] and c['last']==d['last']
+            out.append({'trial':trial,'profile':cp,'preIpoRowsExact':len(pre(c)),'exercised':cr['firstPublic'] is not None,'control':a,'candidate':b})
+          print('PUBLIC_RESERVE_HOLDOUT_MATRIX '+json.dumps(out))
+          pathlib.Path('public-reserve-holdout-summary.json').write_text(json.dumps({'arms':out},indent=2))
+          assert len(out)==8
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: public-reserve-holdout-summary
+          path: public-reserve-holdout-summary.json
