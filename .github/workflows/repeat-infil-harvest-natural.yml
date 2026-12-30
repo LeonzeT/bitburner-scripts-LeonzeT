@@ -1,0 +1,112 @@
+name: Integrated repeat infiltration + Default harvest actual natural exact replay and direct legacy opt-out
+on:
+  push:
+    branches: [bb-corporation-native-matrix-pilot]
+    paths: [.github/workflows/repeat-infil-harvest-natural.yml]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 70
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        include:
+          - {trial: 100351-3-fresh, profile: balanced, arm: default-exercised, optout: '0', oldArtifact: 18203867215, digest: ace3edb90a56333a242b153944e37e1a623c573c5ac9c8f3bb3d62d989ee33f4}
+          - {trial: 100361-9-fresh, profile: flow-drive, arm: default-unexercised, optout: '0', oldArtifact: 18203871762, digest: 5e36f5038ca1e0da2179f1c7b65826a825ae264ca5b0f99cc91fe473f250e7a5}
+          - {trial: 100351-3-fresh, profile: balanced, arm: legacy-optout, optout: '1', oldArtifact: 18204670370, digest: 2a4729c52bee81d624e233d4e91ebdc764a61cc1a4bd661bc573e98ca028f48b}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Pinned actual native profile policy
+        env:
+          TRIAL: ${{ matrix.trial }}
+          CORP_R2_PROFILE: ${{ matrix.profile }}
+          CORP_GOAL: ipo
+          CORP_HORIZON: 259200
+          CORP_CONFIG_MODE: dict
+          CORP_ADAPTIVE_RESTART: '0'
+          ARM: ${{ matrix.arm }}
+          CORP_DIVIDEND_PROFILE: control
+          CORP_HARVEST_OPTOUT: ${{ matrix.optout }}
+          HIST_ARTIFACT: ${{ matrix.oldArtifact }}
+          HIST_DIGEST: ${{ matrix.digest }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          root="$PWD"
+          engine="$RUNNER_TEMP/corp-native-engine"
+          scripts="$RUNNER_TEMP/corp-native-scripts"
+          mkdir -p "$root/evidence"
+          base=909d573409dd72126f88b5ea3926772cad1dbb5f
+          ref=7876ddfec2a396f066dc7a333208a859d9182942
+          git worktree add --detach "$scripts" "$ref"
+          test "$(git -C "$scripts" rev-parse HEAD)" = "$ref"
+          test "$(git diff --name-only "$base" "$ref" | sort | tr '\n' ' ')" = "corp/corp-autopilot.js manifest.json "
+          test "$(git -C "$scripts" hash-object corp/corp-autopilot.js)" = bd5ae4d518093b8466375e63b0068b715098c652
+          node --check "$scripts/corp/corp-autopilot.js"
+          node --check "$scripts/corp/r2-adaptive-policy.js"
+          cd "$scripts"
+          NODE_ID=$(echo "$TRIAL" | cut -d- -f2) node --input-type=module - <<'JS' > "$root/evidence/expected-profile.json"
+          import {getR2AdaptiveProfile} from './corp/r2-adaptive-policy.js';
+          const p=getR2AdaptiveProfile({read:()=>JSON.stringify({"corp-r2-policy":"adaptive"}),getResetInfo:()=>({currentNode:Number(process.env.NODE_ID)})});
+          if(!p||p.name!==process.env.CORP_R2_PROFILE)throw Error('wrong native-map profile');
+          console.log(JSON.stringify(p));
+          JS
+          cd "$root"
+          cd "$root"
+          git clone --quiet --depth 1 --branch v3.0.2 https://github.com/bitburner-official/bitburner-src.git "$engine"
+          test "$(git -C "$engine" rev-parse HEAD)" = 5b36fe243bf74d3b667a9224f3a8579e61b24f28
+          test "$(git hash-object tools/corp-only-harness/NativeCorpHarvestRelease.test.ts)" = 2b2c931e571d76317ced23990eeeb00d77931105
+          cp tools/corp-only-harness/NativeCorpHarvestRelease.test.ts "$engine/test/jest/NativeCorpHarvestRelease.test.ts"
+          liq=cb9c6cce989931309e2b62301eedb82e6b57d040
+          git show "$liq:tools/corp-liquidity-review/RunnerSeedBootstrap.cjs" > "$engine/test/jest/RunnerSeedBootstrap.cjs"
+          git show "$liq:tools/corp-liquidity-review/jest.runner-rng.config.cjs" > "$engine/jest.runner-rng.config.cjs"
+          cd "$engine"
+          npm ci --cache "$RUNNER_TEMP/corp-native-npm-cache" --ignore-scripts --no-audit --no-fund > "$root/evidence/npm.log" 2>&1
+          node - <<'JS'
+          const fs=require('node:fs');
+          const file='node_modules/@sinonjs/fake-timers/src/fake-timers-src.js';
+          if(JSON.parse(fs.readFileSync('node_modules/@sinonjs/fake-timers/package.json','utf8')).version!=='10.3.0')throw Error('version');
+          const source=fs.readFileSync(file,'utf8'),anchor='const originalSetTimeout = _global.setImmediate || _global.setTimeout;';
+          if(source.split(anchor).length!==2)throw Error('anchor');
+          fs.writeFileSync(file,source.replace(anchor,'const originalSetTimeout = require("node:timers").setImmediate;'));
+          JS
+          export HACK_SCRIPTS="$scripts" CORP_RESULT_DIR="$root/evidence" CORP_JOURNAL=1
+          export HACK_SEED=${TRIAL%%-*} CORP_CASE=${TRIAL#*-}
+          timeout --kill-after=10s 65m ./node_modules/.bin/jest --config "$engine/jest.runner-rng.config.cjs" --runInBand test/jest/NativeCorpHarvestRelease.test.ts 2>&1 | tee "$root/evidence/native.log"
+          gh api repos/${{ github.repository }}/actions/artifacts/"$HIST_ARTIFACT"/zip > "$root/evidence/historical.zip"
+          echo "$HIST_DIGEST  $root/evidence/historical.zip" | sha256sum -c
+          python - <<'PY'
+          import json,os,zipfile
+          root=os.environ['CORP_RESULT_DIR'];case=os.environ['CORP_CASE'];arm=os.environ['ARM']
+          old=json.loads(zipfile.ZipFile(root+'/historical.zip').read(case+'.json'));new=json.load(open(root+'/'+case+'.json'));a,b=old['result'],new['result']
+          assert old['rows']==new['rows'] and old['last']==new['last'] and old['logJournal']==new['logJournal']
+          for k in ['cashEvents','events','spend','terminal','bestByRound','firstPublic','dividendEvents','dividendTotal','dividendOther','dividendMilestones','dividendReceipts','configBytes','finalConfig']:assert a[k]==b[k],k
+          def norm(w):
+            z=dict(w)
+            if z['name']=='corp/corp-autopilot.js' and arm=='legacy-optout':
+              assert z['args'].count('--legacy-dividends')==1
+              z['args']=[x for x in z['args'] if x!='--legacy-dividends']
+            return z
+          assert a['workers']==[norm(w) for w in b['workers']]
+          assert not b['errors'] and not b['consoleErrors']
+          assert b['terminal']=='fixed-horizon-public' and new['last']['seconds']==259200 and b['dividendTotal']>0
+          if arm=='default-exercised':assert b['dividendReceipts'] and all(json.loads(e['line'].split('PUBLIC_DIVIDEND_POLICY ',1)[1])['reason']=='cash-rich' for e in b['dividendReceipts'])
+          else:assert not b['dividendReceipts']
+          assert b['optOut']==(arm=='legacy-optout')
+          print('HARVEST_RELEASE_NATURAL_EXACT_GATE '+json.dumps({'arm':arm,'rows':len(new['rows']),'nativeSeconds':new['last']['seconds'],'firstPublic':b['firstPublic'],'dividendTotal':b['dividendTotal'],'dividendMilestones':b['dividendMilestones'],'nativePremiumReceipts':len(b['dividendReceipts']),'directLegacyOptOut':b['optOut']}))
+          PY
+          rm "$root/evidence/historical.zip"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: harvest-release-natural-${{ matrix.arm }}-${{ matrix.trial }}
+          path: evidence/
