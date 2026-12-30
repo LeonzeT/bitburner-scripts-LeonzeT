@@ -1,0 +1,157 @@
+name: Native low valuation R2 cap independent 72h lifecycle holdout
+on:
+  push:
+    branches: [bb-corporation-native-matrix-pilot]
+    paths: [.github/workflows/corp-r2-low-cap-lifecycle.yml]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 70
+    strategy:
+      fail-fast: false
+      max-parallel: 8
+      matrix:
+        include:
+          - {trial: 100151-9-fresh, profile: flow-drive, arm: control}
+          - {trial: 100151-9-fresh, profile: flow-drive, arm: cap}
+          - {trial: 100153-9-fresh, profile: flow-drive, arm: control}
+          - {trial: 100153-9-fresh, profile: flow-drive, arm: cap}
+          - {trial: 100169-10-fresh, profile: balanced, arm: control}
+          - {trial: 100169-10-fresh, profile: balanced, arm: cap}
+          - {trial: 100183-10-fresh, profile: balanced, arm: control}
+          - {trial: 100183-10-fresh, profile: balanced, arm: cap}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Pinned actual native profile policy
+        env:
+          TRIAL: ${{ matrix.trial }}
+          CORP_R2_PROFILE: ${{ matrix.profile }}
+          CORP_GOAL: ipo
+          CORP_HORIZON: 259200
+          CORP_CONFIG_MODE: dict
+          CORP_ADAPTIVE_RESTART: '0'
+          ARM: ${{ matrix.arm }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          root="$PWD"
+          engine="$RUNNER_TEMP/corp-native-engine"
+          scripts="$RUNNER_TEMP/corp-native-scripts"
+          mkdir -p "$root/evidence"
+          base=298a376403402c978efcd6ad52b6fe9e9a9c3635
+          ref="$base"
+          if [ "$ARM" = cap ]; then ref=fddc13b055237a4c56cec87d02419bdd34963b7f; fi
+          git worktree add --detach "$scripts" "$ref"
+          test "$(git -C "$scripts" rev-parse HEAD)" = "$ref"
+          test "$(git diff --name-only "$base" fddc13b055237a4c56cec87d02419bdd34963b7f)" = corp/r2-adaptive-policy.js
+          node --check "$scripts/corp/r2-adaptive-policy.js"
+          cd "$scripts"
+          NODE_ID=$(echo "$TRIAL" | cut -d- -f2) node --input-type=module - <<'JS' > "$root/evidence/expected-profile.json"
+          import {getR2AdaptiveProfile} from './corp/r2-adaptive-policy.js';
+          const p=getR2AdaptiveProfile({read:()=>JSON.stringify({"corp-r2-policy":"adaptive"}),getResetInfo:()=>({currentNode:Number(process.env.NODE_ID)})});
+          if(!p||p.name!==process.env.CORP_R2_PROFILE)throw Error('wrong native-map profile');
+          console.log(JSON.stringify(p));
+          JS
+          cd "$root"
+          cd "$root"
+          git clone --quiet --depth 1 --branch v3.0.2 https://github.com/bitburner-official/bitburner-src.git "$engine"
+          test "$(git -C "$engine" rev-parse HEAD)" = 5b36fe243bf74d3b667a9224f3a8579e61b24f28
+          test "$(git hash-object tools/corp-only-harness/NativeCorpR2LowCapLifecycle.test.ts)" = ebbb166c792c3af5e1a8eed25a8163d39a1c567f
+          cp tools/corp-only-harness/NativeCorpR2LowCapLifecycle.test.ts "$engine/test/jest/NativeCorpR2LowCapLifecycle.test.ts"
+          liq=cb9c6cce989931309e2b62301eedb82e6b57d040
+          git show "$liq:tools/corp-liquidity-review/RunnerSeedBootstrap.cjs" > "$engine/test/jest/RunnerSeedBootstrap.cjs"
+          git show "$liq:tools/corp-liquidity-review/jest.runner-rng.config.cjs" > "$engine/jest.runner-rng.config.cjs"
+          cd "$engine"
+          npm ci --cache "$RUNNER_TEMP/corp-native-npm-cache" --ignore-scripts --no-audit --no-fund > "$root/evidence/npm.log" 2>&1
+          node - <<'JS'
+          const fs=require('node:fs');
+          const file='node_modules/@sinonjs/fake-timers/src/fake-timers-src.js';
+          if(JSON.parse(fs.readFileSync('node_modules/@sinonjs/fake-timers/package.json','utf8')).version!=='10.3.0')throw Error('version');
+          const source=fs.readFileSync(file,'utf8'),anchor='const originalSetTimeout = _global.setImmediate || _global.setTimeout;';
+          if(source.split(anchor).length!==2)throw Error('anchor');
+          fs.writeFileSync(file,source.replace(anchor,'const originalSetTimeout = require("node:timers").setImmediate;'));
+          JS
+          export HACK_SCRIPTS="$scripts" CORP_RESULT_DIR="$root/evidence" CORP_JOURNAL=1
+          export HACK_SEED=${TRIAL%%-*} CORP_CASE=${TRIAL#*-}
+          timeout --kill-after=10s 65m ./node_modules/.bin/jest --config "$engine/jest.runner-rng.config.cjs" --runInBand test/jest/NativeCorpR2LowCapLifecycle.test.ts 2>&1 | tee "$root/evidence/native.log"
+          python - <<'PY'
+          import json,os
+          d=json.load(open(os.path.join(os.environ['CORP_RESULT_DIR'],os.environ['CORP_CASE']+'.json')))
+          r=d['result'];assert not r['errors'] and not r['consoleErrors']
+          receipts=[json.loads(e['line'].split('R2_SWEEP_ACTIVE ',1)[1]) for e in d['logJournal'] if 'R2_SWEEP_ACTIVE ' in e['line']]
+          assert receipts and all(x==json.load(open(os.path.join(os.environ['CORP_RESULT_DIR'],'expected-profile.json'))) for x in receipts)
+          assert r['configBytes']==r['finalConfig']
+          assert d['last']['seconds']==259200 and r['terminal'] in ('fixed-horizon-public','censored')
+          assert (r['firstPublic'] is not None)==(r['terminal']=='fixed-horizon-public')
+          assert all(any(s['seconds']==t for s in d['rows']+[d['last']]) for t in (129600,172800,259200))
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: r2-low-cap-lifecycle-${{ matrix.arm }}-${{ matrix.trial }}
+          path: evidence/
+  summarize:
+    needs: native
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: r2-low-cap-lifecycle-*
+          path: evidence
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import json,pathlib
+          def etime(x):return x.get('at',x.get('current',{}).get('seconds',0))
+          def load(trial,arm):
+            p='evidence/r2-low-cap-lifecycle-'+arm+'-'+trial+'/'
+            return json.load(open(p+trial.split('-',1)[1]+'.json')),json.load(open(p+'expected-profile.json'))
+          emp=['Nuoptimal Nootropic Injector Implants','Speech Processor Implants','Neural Accelerators','FocusWires']
+          def actual(d):
+            r=d['result'];l=d['last'];prev=next((x for x in reversed(d['rows']) if l['seconds']-x['seconds']>=1800),None)
+            def credit(s,k):return s['spend'].get(k,{}).get('credit',0)
+            def debit(s,k):return s['spend'].get(k,{}).get('debit',0)
+            def net(s):return credit(s,'operating revenue')-debit(s,'operating expenses')-debit(s,'tea')-debit(s,'parties')
+            prod=[]
+            for v in l['divisions']:
+              for p in v['products']:
+                prod.append({'division':v['name'],'name':p['name'],'progress':p['progress'],'sale':sum(x['actualSellAmount'] for x in p['cityData'].values()),'stock':sum(x['stored'] for x in p['cityData'].values())})
+            def cp(t):
+              z=next(x for x in d['rows']+[l] if x['seconds']==t)
+              return {'seconds':t,'public':z['public'],'round':z['round'],'funds':z['funds'],'revenue':z['revenue'],'expenses':z['expenses'],'dividends':z['nativeDividendTotal'],'dividendEvents':z['nativeDividendEvents'],'shares':z['shares'],'totalShares':z['totalShares'],'dividendRate':z['dividendRate']}
+            return {'firstPublic':r['firstPublic'],'dividendTotal':r['dividendTotal'],'checkpoints':[cp(t) for t in [129600,172800,259200]],'terminal':r['terminal'],'seconds':l['seconds'],'funds':l['funds'],'offer':l['offer'],'best':r['bestByRound'],'equities':[x for x in r['cashEvents'] if x['source']=='private equity'],'sustainedNet':(net(l)-net(prev))/(l['seconds']-prev['seconds']) if prev else None,'upgrades':l['upgrades'],'products':prod,'spend':r['spend'],'flows':[{'name':v['name'],'revenue':v['revenue'],'expenses':v['expenses']} for v in l['divisions']],'errors':r['errors'],'consoleErrors':r['consoleErrors']}
+          out=[]
+          for trial in ["100151-9-fresh","100153-9-fresh","100169-10-fresh","100183-10-fresh"]:
+            c,cp=load(trial,'control');d,dp=load(trial,'cap');cr=c['result'];dr=d['result']
+            assert {k:v for k,v in cp.items() if k not in ['sfCap','employeeCap']}=={k:v for k,v in dp.items() if k not in ['sfCap','employeeCap']}
+            assert dp['sfCap']==32 and dp['employeeCap']==12
+            cut=next(x['at'] for x in cr['workers'] if x['name']=='corp/corp-round2-wait.js')
+            assert cut==next(x['at'] for x in dr['workers'] if x['name']=='corp/corp-round2-wait.js')
+            pre=lambda a:[x for x in a['rows'] if x['seconds']<cut]
+            assert pre(c)==pre(d)
+            for k in ['events','cashEvents','workers']:assert [x for x in cr[k] if etime(x)<cut]==[x for x in dr[k] if etime(x)<cut],k
+            assert [x for x in c['logJournal'] if x['at']<cut]==[x for x in d['logJournal'] if x['at']<cut]
+            a,b=actual(c),actual(d);assert a['equities'][:1]==b['equities'][:1]
+            first=next((x for x in d['rows'] if x['seconds']>=cut and x['round']<2 and (x['upgrades']['Smart Factories']>cp['sfCap'] or any(x['upgrades'][e]>cp['employeeCap'] for e in emp))),None)
+            out.append({'trial':trial,'profiles':[cp,dp],'preR2RowsExact':len(pre(c)),'firstAboveOriginalCap':None if first is None else {'seconds':first['seconds'],'funds':first['funds'],'upgrades':first['upgrades']},'candidateCapLogs':[x for x in d['logJournal'] if 'Smart Factories ->' in x['line'] or any(e+' ->' in x['line'] for e in emp)][-20:],'control':a,'candidate':b})
+          print('R2_LOW_CAP_LIFECYCLE_MATRIX '+json.dumps(out))
+          pathlib.Path('r2-low-cap-lifecycle-summary.json').write_text(json.dumps({'arms':out},indent=2))
+          assert len(out)==4
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: r2-low-cap-lifecycle-summary
+          path: r2-low-cap-lifecycle-summary.json
