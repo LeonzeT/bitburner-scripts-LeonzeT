@@ -109,7 +109,7 @@ export async function main(ns) {
     let wdHack = (/**@returns{null|number}*/() => null)(); // If the WD server is available (i.e. TRP is installed), caches the required hack level
     let seedActive = false, seedRetry = 0;
     const seedInfilFile = '/Temp/casino-infiltration-attempt.txt', seedInfilWorker = '/Infil/direct-infil.js';
-    let postNext=0,postIncome=null,postStarted=Date.now();
+    let postNext=0,postIncome=null,postStarted=Date.now(),postDecision=null;
     let ranCasino = false; // Flag to indicate whether we've stolen 10b from the casino yet
     let reservedPurchase = 0; // The amount of player money that has been reserved to purchase augmentations
     let alreadyJoinedDaedalus = false, autoJoinDaedalusUnavailable = false, reservingMoneyForDaedalus = false, disableStockmasterForDaedalus = false; // Flags to indicate that we should be keeping 100b cash on hand to earn an invite to Daedalus
@@ -1635,6 +1635,11 @@ export async function main(ns) {
         return true;
     }
 
+    function postExplain(ns,key,detail=''){
+        if(postDecision===key)return;
+        postDecision=key;
+        log(ns,'INFO: Infiltration '+key+(detail?': '+detail:''));
+    }
     function postWrite(ns,row){ns.write(POST_RAID,JSON.stringify(row),'w')}
     async function postWork(ns){
         if(getFreeHomeRam()<helperRam(ns,'singularity.getCurrentWork','singularity.isFocused'))return null;
@@ -1661,6 +1666,8 @@ export async function main(ns) {
         else if(getFreeHomeRam()>=helperRam(ns,'singularity.getFactionRep'))try{nativeGain=await getNsDataThroughFile(ns,'ns.singularity.getFactionRep(ns.args[0])','/Temp/post-nmi-rep-after.txt',[row.faction])-row.repBefore;}catch{}
         // Rep delta includes any ongoing faction work; it is not attribution to UI success.
         postNext=now+(success&&nativeGain>0?15000:60000);
+        if(telemetry?.pid===row.pid&&!success)postExplain(ns,'retry after live UI rejection',String(telemetry.error||'no verified completed raid'));
+        else if(success)postExplain(ns,'market recovery','next safe raid after cooldown');
         postWrite(ns,{...row,phase:'closed',ended:now,next:postNext,uiReportedSuccess:!!success,nativeGain,workspaceMoney:nowPlayer.money});
         return false;
     }
@@ -1677,14 +1684,8 @@ export async function main(ns) {
         if(rows.length||!installed){
             if(getFreeHomeRam()<helperRam(ns,'singularity.getOwnedAugmentations'))return false;
             const owned=await getNsDataThroughFile(ns,'ns.singularity.getOwnedAugmentations(true)','/Temp/post-nmi-owned.txt');
-            if(!Array.isArray(owned)||(!installed&&owned.includes(NMI)))return false;
+            if(!Array.isArray(owned))return false;
             rows=rows.filter(r=>!owned.includes(r.aug));
-        }
-        if(!installed){
-            // Only a reachable native NMI goal before installation. If NMI is
-            // queued, inaccessible, or already ready to buy, normal work/install wins.
-            rows=rows.filter(r=>r.aug===NMI&&r.faction==='Tian Di Hui');
-            if(!rows.length||rows.every(r=>player.money>=r.price&&r.rep>=r.required))return false;
         }
         const ram=getScriptRamSafe(seedInfilWorker);
         if(!ram||getFreeHomeRam()<Math.max(ram,helperRam(ns,'ps'),helperRam(ns,'singularity.getCurrentWork','singularity.isFocused')))return false;
@@ -1696,9 +1697,20 @@ export async function main(ns) {
             const reps=await getNsDataThroughFile(ns,'Object.fromEntries(ns.args.map(f=>[f,ns.singularity.getFactionRep(f)]))','/Temp/post-nmi-reps.txt',fs);
             rows=rows.filter(r=>Number.isFinite(reps?.[r.faction])).map(r=>({...r,rep:reps[r.faction]}));
         }else if(rows.length)return false;
-        if(!installed&&!rows.length){if(ns.read(POST_FOCUS_REQUEST))ns.write(POST_FOCUS_REQUEST,'','w');return false;}
-        const plan=postPlan({player,installed:installedAugmentations,rows,telemetry:readJson(ns,'/Temp/infiltration-last.json'),now,epoch:resetInfo.lastAugReset,
-            moneyMult:bitNodeMults?.InfiltrationMoney,repMult:bitNodeMults?.InfiltrationRep,incomeRate:measurement.rate});
+        const state=await postWork(ns);
+        // Keep the original NMI goal advertisement even when a focused action
+        // is running. It only influences a future owned faction-worker action.
+        const safe=Array.isArray(state)&&safePostWork(state[0],state[1]);
+        const planArgs={player,installed:installedAugmentations,rows,telemetry:readJson(ns,'/Temp/infiltration-last.json'),now,epoch:resetInfo.lastAugReset,
+            moneyMult:bitNodeMults?.InfiltrationMoney,repMult:bitNodeMults?.InfiltrationRep,incomeRate:measurement.rate,idleFallback:safe};
+        let plan;
+        if(!installed){
+            // Preserve explicit NMI priority while allowing a reachable ordinary
+            // augmentation goal when NMI isn't a feasible raid target.
+            const nmiRows=rows.filter(r=>r.aug===NMI&&r.faction==='Tian Di Hui');
+            const priority=postPlan({...planArgs,rows:nmiRows,idleFallback:false});
+            plan=priority.goal?.aug===NMI?priority:postPlan(planArgs);
+        }else plan=postPlan(planArgs);
         if(!installed){
             // Advertise a freshly feasible NMI raid to the tagged faction worker.
             // It can choose unfocused on its NEXT owned action; do not un-focus
@@ -1706,9 +1718,9 @@ export async function main(ns) {
             if(['run','wait'].includes(plan.action)&&plan.goal?.aug===NMI)ns.write(POST_FOCUS_REQUEST,JSON.stringify({epoch:resetInfo.lastAugReset,goal:NMI,time:now,until:now+90000}),"w");
             else if(ns.read(POST_FOCUS_REQUEST))ns.write(POST_FOCUS_REQUEST,'','w');
         }
-        if(plan.action==='wait'){postNext=now+Math.max(5000,Math.min(30000,Math.ceil(plan.wait*1000)));return false;}
-        if(plan.action!=='run'||(!installed&&plan.goal?.aug!==NMI))return false;
-        const state=await postWork(ns);if(!Array.isArray(state)||!safePostWork(state[0],state[1]))return false;
+        if(!safe){postExplain(ns,'waiting for idle UI','existing focused or incompatible work');return false;}
+        if(plan.action==='wait'){postExplain(ns,'waiting for market demand',plan.target.name);postNext=now+Math.max(5000,Math.min(30000,Math.ceil(plan.wait*1000)));return false;}
+        if(plan.action!=='run'){postExplain(ns,'no eligible raid',plan.reason||'unavailable safe target or market');return false;}
         const base={version:1,phase:'arming',pid:ns.pid,epoch:resetInfo.lastAugReset,nodeReset:resetInfo.lastNodeReset,
             started:now,until:now+90000,mode:plan.mode,goal:plan.goal?.aug??null,faction:plan.goal?.faction??null,company:plan.target.name};
         let adopted=false;postWrite(ns,base);
@@ -1719,9 +1731,9 @@ export async function main(ns) {
             while(true){
                 const running=await getRunningScripts(ns);
                 const blockers=classifyPostBlockers(running,{daemonMature:Date.now()-maturity>=60000,bladeburnerInactive:inactiveBB});
-                if(blockers.hard.length)return false;
+                if(blockers.hard.length){postExplain(ns,"waiting for active UI controller",blockers.hard.join(", "));return false;}
                 if(!blockers.soft.length)break;
-                if(Date.now()>=drainUntil)return false;
+                if(Date.now()>=drainUntil){postExplain(ns,"waiting for transient UI work",blockers.soft.join(", "));return false;}
                 await ns.sleep(250);
             }
             const recheck=await postWork(ns);if(!Array.isArray(recheck)||!safePostWork(recheck[0],recheck[1]))return false;
@@ -1756,7 +1768,8 @@ export async function main(ns) {
             const sources=await getPlayerMoneySources(ns);
             const pid=launchScriptHelper(ns,seedInfilWorker,args,false);if(!pid)return false;
             postWrite(ns,{...base,phase:'active',pid,ledgerBefore:Number(sources?.sinceInstall?.infiltration||0),repBefore});adopted=true;
-            log(ns,'INFO: '+(installed?'Post-NMI':'NMI priority')+' infiltration at '+base.company+' for '+(plan.mode==='rep'?base.faction+' rep':'cash')+(base.goal?' ('+base.goal+')':''),true);
+            postDecision=null;
+            log(ns,'INFO: '+(installed?'Post-NMI':base.goal===NMI?'NMI priority':'Idle')+' infiltration at '+base.company+' for '+(plan.mode==='rep'?base.faction+' rep':'cash')+(base.goal?' ('+base.goal+')':''),true);
             return true;
         }finally{if(!adopted)postWrite(ns,{...base,phase:'closed',ended:Date.now(),next:postNext});}
     }

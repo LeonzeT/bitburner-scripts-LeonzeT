@@ -54,8 +54,8 @@ export function trainingSeconds(safety,rates){
     const time=Math.max(eta(safety.statGap,rates.stats),eta(safety.healthGap,rates.hp));
     return Number.isFinite(time)?time:null;
 }
-export function cashAtFullDemand(security, floors, moneyMult) {
-    const reward = Math.max(0, Math.min(3, security - Math.pow(465,.9)/250));
+export function cashAtFullDemand(security, floors, moneyMult, intelligence=0) {
+    const reward = Math.max(0, Math.min(3, security - Math.pow(465,.9)/250-intelligence/1600));
     return (reward+1)**2 * security**3 * 3000 * floors * 1.01**floors * moneyMult;
 }
 export function chooseBootstrapTarget(player, deficit, moneyMult) {
@@ -67,7 +67,7 @@ export function chooseBootstrapTarget(player, deficit, moneyMult) {
     const reduction = Math.pow(keys.reduce((n,k)=>n+player.skills[k],0),.9)/250 + intelligence/1600;
     const options = (CITY[player.city] || []).map(([company,security,floors])=>({
         company, security, floors, difficulty:Math.max(0,security-reduction),
-        estimatedCash:cashAtFullDemand(security,floors,moneyMult),
+        estimatedCash:cashAtFullDemand(security,floors,moneyMult,intelligence),
     })).filter(x=>x.difficulty < 3.5 && x.estimatedCash >= deficit && x.floors <= 15 && raidSafety(player,x,{bootstrap:true}).safe);
     // At bootstrap, prefer a short run that reaches the seed target. The helper
     // verifies actual difficulty/reward in the game before pressing Start.

@@ -255,9 +255,8 @@ export async function main(ns) {
             unpurchased_count: Object.values(augmentationData).filter(a => !a.owned).length, // Number of augs are we have not yet purchased (note: depending on config, may not include all augs in the game)
         }, undefined, 2), "w");
         if(savedPostMode(ns)){
-            const nmiInstalled=installedAugmentations.includes(NMI);
             const rows=Object.values(augmentationData).filter(a=>!a.owned&&a.name!==strNF&&!omitAugs.includes(a.name)&&
-                (nmiInstalled?a.desired||priorityAugs.includes(a.name):a.name===NMI)&&a.prereqs.every(p=>ownedAugmentations.includes(p)))
+                (a.name===NMI||a.desired||priorityAugs.includes(a.name))&&a.prereqs.every(p=>ownedAugmentations.includes(p)))
                 .flatMap(a=>a.joinedFactionsWithAug().map(f=>({aug:a.name,faction:f.name,price:a.price,required:a.reputation,
                     rep:f.reputation,priority:priorityAugs.includes(a.name)})));
             ns.write(POST_GOALS,JSON.stringify({time:Date.now(),epoch:resetInfo.lastAugReset,rows}),"w");

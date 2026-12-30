@@ -46,7 +46,7 @@ export function freshGoals(snapshot,epoch,now,factions,skip=[]){
     if(!snapshot||snapshot.epoch!==epoch||!Number.isFinite(snapshot.time)||now-snapshot.time<0||now-snapshot.time>120000||!Array.isArray(snapshot.rows))return [];
     return snapshot.rows.filter(r=>typeof r.aug==='string'&&r.aug!=='NeuroFlux Governor'&&factions.includes(r.faction)&&!skip.includes(r.faction)&&Number.isFinite(r.price)&&r.price>=0&&Number.isFinite(r.required)&&r.required>=0&&Number.isFinite(r.rep)&&r.rep>=0);
 }
-export function postPlan({player,installed,rows,telemetry,now,epoch,moneyMult,repMult,incomeRate}){
+export function postPlan({player,installed,rows,telemetry,now,epoch,moneyMult,repMult,incomeRate,idleFallback=false}){
     const harmonizer=installed.includes('SoA - phyzical WKS harmonizer');
     const market=estimateMarket(telemetry,now,epoch);
     const list=(mode,mult)=>candidates({city:player.city,skills:player.skills,multiplier:mult,mode,maxFloors:15})
@@ -77,7 +77,9 @@ export function postPlan({player,installed,rows,telemetry,now,epoch,moneyMult,re
     candidatesForGoals.sort((a,b)=>Number(!!b.row.priority&&b.eta<=480)-Number(!!a.row.priority&&a.eta<=480)||a.eta-b.eta||a.row.price-b.row.price);
     const picked=candidatesForGoals[0];
     if(picked){const {row,mode,plan,eta,repGap,moneyGap}=picked;return {...plan,mode,goal:row,eta,minReward:Math.max(1,Math.floor(Math.min(mode==='rep'?repGap:moneyGap,plan.expected*.75))),market};}
-    // Cash remains useful if no reachable augmentation is near-term, but require a measured passive-income baseline and worthwhile marginal contribution.
+    // Confirmed idle UI can earn any positive cash without interrupting background income.
+    if(idleFallback)return feasible(cashPlan)?{...cashPlan,mode:"money",goal:null,minReward:Math.max(1,Math.floor(cashPlan.expected*.75)),market}:{...cashPlan,market};
+    // Otherwise retain the original measured-income significance threshold.
     if(!Number.isFinite(incomeRate)||incomeRate<0)return {action:'defer',reason:'collecting passive income'};
     const fallback=choose(cash,'money',Infinity,1e6,.2);
     if(!feasible(fallback))return {...fallback,market};

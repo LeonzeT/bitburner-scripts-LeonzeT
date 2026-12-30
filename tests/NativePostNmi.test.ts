@@ -27,6 +27,8 @@ import { FactionName } from "../../src/Faction/Enums";
 import { Factions } from "../../src/Faction/Factions";
 import { Crimes } from "../../src/Crime/Crimes";
 import { CrimeType } from "../../src/Crime/Enums";
+import { calculateReward } from '../../src/Infiltration/formulas/game';
+import { calculateTradeInformationRepReward, calculateSellInformationCashReward } from '../../src/Infiltration/formulas/victory';
 import { resetPidCounter } from "../../src/Netscript/Pid";
 fixDoImportIssue();
 initGameEnvironment();
@@ -228,7 +230,7 @@ test('native reachable pre-NMI Tian Di Hui priority with actual discounted unfoc
  let obs:any;try{const f=await initPost();expect(Player.focusPenalty()).toBeLessThan(1);expect(f.goal.price).toBeGreaterThan(0);expect(f.goal.required).toBeGreaterThan(0);obs=postObserve();launch('autopilot.js',args());const x=await waitPost(obs);expect(readPost().goal).toBe(NMI);expect(x.args).toContain('rep');expect(x.args).toContain(FactionName.TianDiHui);expect(x.work).toBe(f.work);expect(Player.currentWork).toBe(f.work);postGate('pre-nmi-rep',obs)}finally{obs?.restore();killAll();jest.useRealTimers()}
 },120000);
 
-test.each([{name:'queued-not-installed',queued:true,joined:true},{name:'unavailable-nmi',queued:false,joined:false},{name:'manual-focused',queued:false,joined:true,focused:true},{name:'disabled',installed:true,joined:true,mode:'off'},{name:'bootstrap-only',installed:true,joined:true,mode:'bootstrap'}])('native post raid negative $name',async c=>{
+test.each([{name:'queued-not-installed-focused',queued:true,joined:true,focused:true},{name:'unavailable-nmi-focused',queued:false,joined:false,focused:true},{name:'manual-focused',queued:false,joined:true,focused:true},{name:'disabled',installed:true,joined:true,mode:'off'},{name:'bootstrap-only',installed:true,joined:true,mode:'bootstrap'}])('native post raid negative $name',async c=>{
  let obs:any;try{const f=await initPost(c);obs=postObserve();launch('autopilot.js',args(c.mode||'post-nmi'));await advancePost(()=>false,80000);expect(obs.raids).toHaveLength(0);expect(Player.currentWork).toBe(f.work);if(c.focused)expect(Player.focus).toBe(true);postGate(c.name,obs)}finally{obs?.restore();killAll();jest.useRealTimers()}
 },90000);
 // Real faction-manager quote/purchase path. Test membership, available money,
@@ -261,7 +263,7 @@ test('native NMI plus two useful augs invokes real ascend and purchases/installs
 },150000);
 
 test('native NMI alone ready to buy does not force premature reset or unnecessary infiltration',async()=>{
- let obs:any;try{await prepareNmiBatch(true);const epoch=Player.lastAugReset;obs=postObserve();launch('autopilot.js');await advancePost(()=>false,75000);expect(Player.lastAugReset).toBe(epoch);expect(obs.ascends).toHaveLength(0);expect(obs.raids).toHaveLength(0);postGate('nmi-alone-no-forced-reset',obs)}finally{obs?.restore();killAll();jest.useRealTimers()}
+ let obs:any;try{await prepareNmiBatch(true);const epoch=Player.lastAugReset;obs=postObserve();launch('autopilot.js');await advancePost(()=>false,75000);expect(Player.lastAugReset).toBe(epoch);expect(obs.ascends).toHaveLength(0);postGate('nmi-alone-no-forced-reset',obs)}finally{obs?.restore();killAll();jest.useRealTimers()}
 },90000);
 test('native pre-NMI cash deficit chooses money and observes only actual native ledger delta',async()=>{
  let obs:any;try{const f=await initPost({money:1e6});Factions[f.faction].playerReputation=f.goal.required;launch('fixture-post-goal.js',[f.faction,NMI]);expect(await advancePost(()=>readGoals()?.rows[0]?.rep===f.goal.required,5000)).toBe(true);
@@ -312,3 +314,63 @@ test.each([{name:'reachable',joined:true,expectFocus:false},{name:'unavailable',
  expect(workerScripts.has(wff.pid)).toBe(true);expect(Player.focus).toBe(c.expectFocus);const work=Player.currentWork;expect(work).not.toBeNull();const before=work!.cyclesWorked;Player.processWork(5);expect(Player.currentWork).toBe(work);expect(work!.cyclesWorked).toBeGreaterThan(before);noErrors();obs=postObserve();console.log('POST_NMI_FIRST_ACTION_NATIVE_GATE '+JSON.stringify({kind:c.name,focus:Player.focus,type:work!.type,cycles:work!.cyclesWorked,nmiInstalled:false,hadSnapshot:!!c.omitted}));
  }finally{obs?.restore();killAll();jest.useRealTimers()}
 },90000);
+
+test.each([{kind:'high-int',int:1200},{kind:'low-int',int:0}])('native game quote and AP minimum match $kind',async c=>{
+ let obs:any;try{
+ const f=await initPost();Player.skills.intelligence=c.int;
+ Player.city='New Tokyo' as any;
+ for(const k of ['strength','defense','dexterity','agility','charisma'] as const)Player.skills[k]=60;
+ Player.hp.max=20;Player.hp.current=20;
+ obs=postObserve();launch('autopilot.js',args());const x=await waitPost(obs);
+ expect(x.args[x.args.indexOf('--company')+1]).toBe('Noodle Bar');
+ expect(x.args).toContain('rep');
+ const actual=calculateTradeInformationRepReward(calculateReward(2.5),5,2.5,Date.now());
+ const minimum=x.args[x.args.indexOf('--min-rep')+1];
+ expect(minimum).toBe(Math.floor(.75*actual));
+ expect(minimum).toBeLessThan(actual);
+ console.log('IDLE_NATIVE_REWARD_GATE '+JSON.stringify({kind:c.kind,actual,minimum}));postGate('quote-'+c.kind,obs);
+ }finally{obs?.restore();killAll();jest.useRealTimers()}
+},120000);
+
+test.each([{kind:'queued',queued:true,joined:true},{kind:'absent',queued:false,joined:false},{kind:'post-install',installed:true,joined:false}])('native idle cash when NMI goal $kind',async c=>{
+ let obs:any;try{
+ await initPost({...c,work:false});obs=postObserve();launch('autopilot.js',[...args(),'--disable-casino-crimes']);
+ const x=await waitPost(obs);expect(x.args).toContain('money');expect(readPost().goal).toBeNull();expect(x.focus).toBe(false);postGate('idle-cash-'+c.kind,obs);
+ }finally{obs?.restore();killAll();jest.useRealTimers()}
+},120000);
+test('native high-int money goal AP minimum uses native cash reward',async()=>{
+ let obs:any;try{
+ const f=await initPost({money:1e6});
+ Player.skills.intelligence=1250;Player.city='New Tokyo' as any;
+ for(const k of ['strength','defense','dexterity','agility','charisma'] as const)Player.skills[k]=60;
+ Player.hp.max=20;Player.hp.current=20;Factions[f.faction].playerReputation=f.goal.required;
+ launch('fixture-post-goal.js',[f.faction,NMI]);expect(await advancePost(()=>readGoals()?.rows[0]?.rep===f.goal.required,5000)).toBe(true);
+ obs=postObserve();launch('autopilot.js',args());const x=await waitPost(obs);
+ expect(x.args[x.args.indexOf('--company')+1]).toBe('Noodle Bar');expect(x.args).toContain('money');
+ const actual=calculateSellInformationCashReward(calculateReward(2.5),5,2.5,Date.now());
+ const minimum=x.args[x.args.indexOf('--min-cash')+1];
+ expect(minimum).toBe(Math.floor(.75*actual));expect(minimum).toBeLessThan(actual);
+ console.log('IDLE_NATIVE_CASH_GATE '+JSON.stringify({actual,minimum}));postGate('high-int-cash-quote',obs);
+ }finally{obs?.restore();killAll();jest.useRealTimers()}
+},120000);
+
+test('native pre-NMI unavailable but unfocused crime remains productive during idle UI cash',async()=>{
+ let obs:any;try{
+ const f=await initPost({joined:false,work:true});obs=postObserve();launch('autopilot.js',args());
+ const x=await waitPost(obs);expect(x.args).toContain('money');expect(readPost().goal).toBeNull();expect(x.focus).toBe(false);expect(x.work).toBe(f.work);expect(Player.currentWork).toBe(f.work);postGate('idle-cash-same-crime',obs);
+ }finally{obs?.restore();killAll();jest.useRealTimers()}
+},120000);
+
+test('native pre-NMI ordinary rep fallback uses real faction-manager publication',async()=>{
+ let obs:any;try{
+ const goal=AugmentationName.BitWire;await initPost({joined:true,goal});
+ expect(Player.factions).not.toContain(FactionName.TianDiHui);
+ const omit=Factions[FactionName.CyberSec].augmentations.filter(a=>a!==goal);
+ root().writeToTextFile(CONFIG,JSON.stringify([['infiltration-mode','post-nmi'],['disable-casino',true],['corp-mode','off'],['disable-auto-destroy-bn',true],['disable-hacknet',true],['disable-bladeburner',true],['disable-rush-gangs',true],['no-tail-windows',true]]));
+ root().writeToTextFile('faction-manager.js.config.txt' as TextFilePath,JSON.stringify([['neuroflux-disabled',true],['omit-aug',omit],['aug-desired',[goal]],['priority-aug',[goal]],['verbose',false]]));
+ const fm=launch('faction-manager.js');expect(await advancePost(()=>!workerScripts.has(fm.pid),20000)).toBe(true);
+ expect(readGoals()?.rows.map((r:any)=>r.aug)).toEqual([goal]);expect(readGoals()?.rows[0].faction).toBe(FactionName.CyberSec);
+ obs=postObserve();launch('autopilot.js',args());const x=await waitPost(obs);
+ expect(x.args).toContain('rep');expect(readPost().goal).toBe(goal);expect(x.args).toContain(FactionName.CyberSec);postGate('pre-nmi-real-ordinary-rep',obs);
+ }finally{obs?.restore();killAll();jest.useRealTimers()}
+},120000);

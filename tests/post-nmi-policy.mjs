@@ -27,3 +27,10 @@ assert.equal(reachableNmiProspect(player,[[],5.5e8,75000,['missing'],74000],[],m
 assert.equal(reachableNmiProspect(player,quote,['Tian Di Hui'],mults),false);
 assert.equal(reachableNmiProspect(player,quote,[],{...mults,InfiltrationRep:0}),false);
 console.log('POST_NMI_FIRST_ACTION_POLICY_GATE reachable/unavailable/queued/unsafe/complete/prereq/skip/multiplier passed');
+
+const idle=postPlan({...common,rows:[],incomeRate:null,idleFallback:true});
+assert.equal(idle.action,'run');assert.equal(idle.mode,'money');assert.ok(idle.minReward>0);
+assert.equal(postPlan({...common,rows:[],incomeRate:1e15,idleFallback:true}).action,'run');
+assert.equal(postPlan({...common,rows:[],incomeRate:1e15,idleFallback:false}).action,'defer');
+assert.equal(postPlan({...common,rows:[],incomeRate:null,idleFallback:true,player:{...player,hp:{current:1,max:10}}}).action,'defer');
+console.log('IDLE_POSITIVE_CASH_AND_SAFETY_GATE passed');

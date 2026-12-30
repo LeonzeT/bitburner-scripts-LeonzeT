@@ -10,8 +10,8 @@ export function decayedFloors(floors,elapsed) {
 export function demandFromFloors(floors) {
     return Math.max(0,1-MARKET_FACTOR*Math.max(0,floors)**2);
 }
-export function fullDemandRep(security,floors,multi=1,augmentationMultiplier=1) {
-    const reward=Math.max(0,Math.min(3,security-465**.9/250));
+export function fullDemandRep(security,floors,multi=1,augmentationMultiplier=1,intelligence=0) {
+    const reward=Math.max(0,Math.min(3,security-465**.9/250-intelligence/1600));
     const balance=security<4?.45:security<5?.4:security<7?.35:security<12?.3:security<14?.26:security<15?.25:.2;
     return (reward+1)**1.1 * security**1.1 * balance * 30 * floors * 1.005**floors * multi * augmentationMultiplier;
 }
@@ -55,7 +55,7 @@ export function candidates({city,skills,multiplier=1,mode="money",maxFloors=25,s
     return (CITY[city]||[]).map(([name,security,floors])=>({name,security,floors,difficulty:Math.max(0,security-reduction)}))
         .filter(x=>x.difficulty<3.5&&x.floors<=maxFloors)
         .map(x=>{
-            const gross=mode==="money"?cashAtFullDemand(x.security,x.floors,multiplier):fullDemandRep(x.security,x.floors,multiplier);
+            const gross=mode==="money"?cashAtFullDemand(x.security,x.floors,multiplier,skills.intelligence??0):fullDemandRep(x.security,x.floors,multiplier,1,skills.intelligence??0);
             const duration=navigationSeconds+secondsPerFloor*x.floors;
             return {...x,gross,duration,optimal:optimalPeriod(gross,x.floors,duration)};
         });
