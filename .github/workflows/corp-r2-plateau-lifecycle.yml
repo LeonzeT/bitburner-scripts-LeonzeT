@@ -1,0 +1,191 @@
+name: Native classic plateau conditional/always common 72h lifecycle
+on:
+  push:
+    branches: [bb-corporation-native-matrix-pilot]
+    paths: [.github/workflows/corp-r2-plateau-lifecycle.yml]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 70
+    strategy:
+      fail-fast: false
+      max-parallel: 18
+      matrix:
+        include:
+          - {trial: 223607-9-fresh, profile: flow-drive, arm: control}
+          - {trial: 223607-9-fresh, profile: flow-drive, arm: conditional}
+          - {trial: 223607-9-fresh, profile: flow-drive, arm: always}
+          - {trial: 244949-10-fresh, profile: balanced, arm: control}
+          - {trial: 244949-10-fresh, profile: balanced, arm: conditional}
+          - {trial: 244949-10-fresh, profile: balanced, arm: always}
+          - {trial: 100153-9-fresh, profile: flow-drive, arm: control}
+          - {trial: 100153-9-fresh, profile: flow-drive, arm: conditional}
+          - {trial: 100169-10-fresh, profile: balanced, arm: control}
+          - {trial: 100169-10-fresh, profile: balanced, arm: conditional}
+          - {trial: 100291-9-fresh, profile: flow-drive, arm: control}
+          - {trial: 100291-9-fresh, profile: flow-drive, arm: conditional}
+          - {trial: 100297-9-fresh, profile: flow-drive, arm: control}
+          - {trial: 100297-9-fresh, profile: flow-drive, arm: conditional}
+          - {trial: 100313-10-fresh, profile: balanced, arm: control}
+          - {trial: 100313-10-fresh, profile: balanced, arm: conditional}
+          - {trial: 100333-10-fresh, profile: balanced, arm: control}
+          - {trial: 100333-10-fresh, profile: balanced, arm: conditional}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Pinned actual native profile policy
+        env:
+          TRIAL: ${{ matrix.trial }}
+          CORP_R2_PROFILE: ${{ matrix.profile }}
+          CORP_GOAL: ipo
+          CORP_HORIZON: 259200
+          CORP_CONFIG_MODE: dict
+          CORP_ADAPTIVE_RESTART: '0'
+          ARM: ${{ matrix.arm }}
+          CORP_PLATEAU_PROFILE: ${{ matrix.arm }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          root="$PWD"
+          engine="$RUNNER_TEMP/corp-native-engine"
+          scripts="$RUNNER_TEMP/corp-native-scripts"
+          mkdir -p "$root/evidence"
+          base=5b634b4b02e572b265d7f9384b5605deb64432f3
+          ref="$base"
+          if [ "$ARM" != control ]; then ref=d92af8b2023861d4895b1396736f51bef6c91e5e; fi
+          git worktree add --detach "$scripts" "$ref"
+          test "$(git -C "$scripts" rev-parse HEAD)" = "$ref"
+          test "$(git diff --name-only "$base" d92af8b2023861d4895b1396736f51bef6c91e5e)" = corp/corp-round2-wait-adaptive.js
+          if [ "$ARM" != control ]; then test "$(git -C "$scripts" hash-object corp/corp-round2-wait-adaptive.js)" = d273662e2491123ff83a51da5f402488721f0563; fi
+          node --check "$scripts/corp/corp-round2-wait-adaptive.js"
+          node --check "$scripts/corp/r2-adaptive-policy.js"
+          cd "$scripts"
+          NODE_ID=$(echo "$TRIAL" | cut -d- -f2) node --input-type=module - <<'JS' > "$root/evidence/expected-profile.json"
+          import {getR2AdaptiveProfile} from './corp/r2-adaptive-policy.js';
+          const p=getR2AdaptiveProfile({read:()=>JSON.stringify({"corp-r2-policy":"adaptive"}),getResetInfo:()=>({currentNode:Number(process.env.NODE_ID)})});
+          if(!p||p.name!==process.env.CORP_R2_PROFILE)throw Error('wrong native-map profile');
+          console.log(JSON.stringify(p));
+          JS
+          cd "$root"
+          cd "$root"
+          git clone --quiet --depth 1 --branch v3.0.2 https://github.com/bitburner-official/bitburner-src.git "$engine"
+          test "$(git -C "$engine" rev-parse HEAD)" = 5b36fe243bf74d3b667a9224f3a8579e61b24f28
+          test "$(git hash-object tools/corp-only-harness/NativeCorpR2PlateauLifecycle.test.ts)" = 396bfbaf74712e1d7a38363f2858706b6e14cf33
+          cp tools/corp-only-harness/NativeCorpR2PlateauLifecycle.test.ts "$engine/test/jest/NativeCorpR2PlateauLifecycle.test.ts"
+          liq=cb9c6cce989931309e2b62301eedb82e6b57d040
+          git show "$liq:tools/corp-liquidity-review/RunnerSeedBootstrap.cjs" > "$engine/test/jest/RunnerSeedBootstrap.cjs"
+          git show "$liq:tools/corp-liquidity-review/jest.runner-rng.config.cjs" > "$engine/jest.runner-rng.config.cjs"
+          cd "$engine"
+          npm ci --cache "$RUNNER_TEMP/corp-native-npm-cache" --ignore-scripts --no-audit --no-fund > "$root/evidence/npm.log" 2>&1
+          node - <<'JS'
+          const fs=require('node:fs');
+          const file='node_modules/@sinonjs/fake-timers/src/fake-timers-src.js';
+          if(JSON.parse(fs.readFileSync('node_modules/@sinonjs/fake-timers/package.json','utf8')).version!=='10.3.0')throw Error('version');
+          const source=fs.readFileSync(file,'utf8'),anchor='const originalSetTimeout = _global.setImmediate || _global.setTimeout;';
+          if(source.split(anchor).length!==2)throw Error('anchor');
+          fs.writeFileSync(file,source.replace(anchor,'const originalSetTimeout = require("node:timers").setImmediate;'));
+          JS
+          export HACK_SCRIPTS="$scripts" CORP_RESULT_DIR="$root/evidence" CORP_JOURNAL=1
+          export HACK_SEED=${TRIAL%%-*} CORP_CASE=${TRIAL#*-}
+          timeout --kill-after=10s 65m ./node_modules/.bin/jest --config "$engine/jest.runner-rng.config.cjs" --runInBand test/jest/NativeCorpR2PlateauLifecycle.test.ts 2>&1 | tee "$root/evidence/native.log"
+          python - <<'PY'
+          import json,os
+          d=json.load(open(os.path.join(os.environ['CORP_RESULT_DIR'],os.environ['CORP_CASE']+'.json')))
+          r=d['result'];assert not r['errors'] and not r['consoleErrors']
+          receipts=[json.loads(e['line'].split('R2_SWEEP_ACTIVE ',1)[1]) for e in d['logJournal'] if 'R2_SWEEP_ACTIVE ' in e['line']]
+          if any(w['name']=='corp/corp-round2-wait.js' for w in r['workers']):assert receipts and all(x==json.load(open(os.path.join(os.environ['CORP_RESULT_DIR'],'expected-profile.json'))) for x in receipts)
+          else:assert not receipts and r['terminal']=='censored'
+          assert r['plateauProfile']==os.environ['CORP_PLATEAU_PROFILE']
+          assert r['configBytes']==r['finalConfig']
+          assert d['last']['seconds']==259200 and r['terminal'] in ('fixed-horizon-public','censored')
+          assert (r['firstPublic'] is not None)==(r['terminal']=='fixed-horizon-public')
+          assert all(any(s['seconds']==t for s in d['rows']+[d['last']]) for t in (129600,172800,259200))
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: r2-plateau-lifecycle-${{ matrix.arm }}-${{ matrix.trial }}
+          path: evidence/
+  summarize:
+    needs: native
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: r2-plateau-lifecycle-*
+          path: evidence
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import json,pathlib,statistics
+          def etime(x):return x.get('at',x.get('current',{}).get('seconds',0))
+          def load(trial,arm):
+            p='evidence/r2-plateau-lifecycle-'+arm+'-'+trial+'/'
+            return json.load(open(p+trial.split('-',1)[1]+'.json')),json.load(open(p+'expected-profile.json'))
+          def actual(d):
+            r=d['result'];l=d['last'];prev=next((x for x in reversed(d['rows']) if l['seconds']-x['seconds']>=1800),None)
+            def credit(s,k):return s['spend'].get(k,{}).get('credit',0)
+            def debit(s,k):return s['spend'].get(k,{}).get('debit',0)
+            def net(s):return credit(s,'operating revenue')-debit(s,'operating expenses')-debit(s,'tea')-debit(s,'parties')
+            def cp(t):
+              z=next(x for x in d['rows']+[l] if x['seconds']==t);v=next((v for v in z['divisions'] if v['name']=='Tobacco'),None)
+              offices=[x['office'] for x in v['cities'] if x['office']] if v else []
+              products=[p for p in v['products'] if p['finished']] if v else []
+              return {'seconds':t,'public':z['public'],'round':z['round'],'funds':z['funds'],'revenue':z['revenue'],'expenses':z['expenses'],'dividends':z['nativeDividendTotal'],'dividendEvents':z['nativeDividendEvents'],'shares':z['shares'],'totalShares':z['totalShares'],'TobaccoMorale':statistics.mean(x['morale'] for x in offices) if offices else None,'TobaccoSale':sum(x['actualSellAmount'] for p in products for x in p['cityData'].values()),'TobaccoStock':sum(x['stored'] for p in products for x in p['cityData'].values())}
+            return {'firstPublic':r['firstPublic'],'dividendTotal':r['dividendTotal'],'checkpoints':[cp(t) for t in [129600,172800,259200]],'terminal':r['terminal'],'seconds':l['seconds'],'funds':l['funds'],'offer':l['offer'],'best':r['bestByRound'],'equities':[x for x in r['cashEvents'] if x['source']=='private equity'],'sustainedNet':(net(l)-net(prev))/(l['seconds']-prev['seconds']) if prev else None,'upgrades':l['upgrades'],'spend':r['spend'],'flows':[{'name':v['name'],'revenue':v['revenue'],'expenses':v['expenses']} for v in l['divisions']],'errors':r['errors'],'consoleErrors':r['consoleErrors']}
+          out=[]
+          for trial,arms in [["223607-9-fresh",["control","conditional","always"]],["244949-10-fresh",["control","conditional","always"]],["100153-9-fresh",["control","conditional"]],["100169-10-fresh",["control","conditional"]],["100291-9-fresh",["control","conditional"]],["100297-9-fresh",["control","conditional"]],["100313-10-fresh",["control","conditional"]],["100333-10-fresh",["control","conditional"]]]:
+            c,cp=load(trial,'control');cr=c['result'];baseline=actual(c)
+            cut=next((x['at'] for x in cr['workers'] if x['name']=='corp/corp-round2-wait.js'),None)
+            assert not cr['plateauReceipts']
+            for name in arms:
+              d,dp=load(trial,name);dr=d['result'];a=actual(d);assert cp==dp and baseline['equities'][:1]==a['equities'][:1]
+              assert cut==next((x['at'] for x in dr['workers'] if x['name']=='corp/corp-round2-wait.js'),None)
+              receipt=[(e['at'],json.loads(e['line'].split('R2_PLATEAU_ACTIVE ',1)[1])) for e in dr['plateauReceipts'] if 'R2_PLATEAU_ACTIVE ' in e['line']]
+              buys=[(e['at'],json.loads(e['line'].split('R2_PLATEAU_PURCHASE ',1)[1])) for e in dr['plateauReceipts'] if 'R2_PLATEAU_PURCHASE ' in e['line']]
+              if name!='control' and cut is not None:
+                assert len(receipt)==1 and receipt[0][1]['name']==name and receipt[0][1]['node']==int(trial.split('-')[1])
+              else:assert not receipt and not buys
+              matched=[]
+              for t,q in buys:
+                assert q['profile']==name and q['oldCap']==(cp['sfCap'] if q['name']=='Smart Factories' else cp['employeeCap']) and q['oldCap']<=q['level']<q['newCap']==(32 if q['name']=='Smart Factories' else 12)
+                tol=max(1,q['cost']*1e-8)
+                assert abs(q['before']-q['after']-q['debit'])<=tol and abs(q['debit']-q['cost'])<=tol and q['after']>=q['floor']-max(1,q['floor']*1e-8)
+                assert q['payback']<=cp['classicPaybackHours']*3600 and q['flow']['sold']>=q['flow']['production']*.92 and q['flow']['peak']<.85
+                if name=='conditional':
+                  assert q['phaseAge']>=21600000 and q['stagnantAge']>=9000000 and q['profitableAge']>=60000
+                  assert q['best']>=q['goal']*.85 and 0<q['quote']<q['goal']*.90
+                  if matched:assert t-matched[-1]['at']>=600
+                hits=[z for z in dr['cashEvents'] if z['source']=='upgrades' and z['at']==t and abs(z['before']-q['before'])<=tol and abs(z['after']-q['after'])<=tol and abs(z['delta']+q['debit'])<=tol]
+                assert len(hits)==1,'native above-cap upgrade debit not proven'
+                matched.append(hits[0])
+              first=matched[0]['at'] if matched else 259201
+              pre=lambda z,t:[x for x in z['rows'] if x['seconds']<t]
+              # Exact pre-stage AND no earlier behavioral change prior to first actual extra debit.
+              preCut=cut if cut is not None else 259201
+              assert pre(c,preCut)==pre(d,preCut)
+              assert pre(c,first)==pre(d,first)
+              for k in ['events','cashEvents','workers']:assert [x for x in cr[k] if etime(x)<first]==[x for x in dr[k] if etime(x)<first],k
+              assert [x for x in c['logJournal'] if x['at']<first]==[x for x in d['logJournal'] if x['at']<first and 'R2_PLATEAU_ACTIVE ' not in x['line']]
+              if not matched:assert c['last']==d['last'] and baseline['equities']==a['equities']
+              out.append({'trial':trial,'arm':name,'profile':dp,'preR2RowsExact':len(pre(c,preCut)),'prePurchaseRowsExact':len(pre(c,first)),'firstAboveCap':matched[0] if matched else None,'purchaseCount':len(matched),'purchases':buys,'control':baseline,'result':a})
+          print('R2_PLATEAU_LIFECYCLE_MATRIX '+json.dumps(out))
+          pathlib.Path('r2-plateau-lifecycle-summary.json').write_text(json.dumps({'arms':out},indent=2))
+          assert len(out)==18
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: r2-plateau-lifecycle-summary
+          path: r2-plateau-lifecycle-summary.json
