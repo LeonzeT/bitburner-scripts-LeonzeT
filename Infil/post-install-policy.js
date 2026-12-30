@@ -15,8 +15,27 @@ export function raidLeaseValid(r,now=Date.now()){
 }
 export function raidLeaseActive(ns){return raidLeaseValid(readJson(ns,POST_RAID))}
 // Check the lease again inside the temporary native helper, exactly before a UI-changing call.
+// The wrapper starts with ns.read(), so default helper-name inference would
+// alias all commands to /Temp/ns-read.txt. Explicit caller and operation
+// paths make the temporary source immutable and detectable by the UI drain.
+export function guardedUiFile(caller,command){
+    const op=String(command).match(/^ns\.singularity\.([A-Za-z]+)\(/)?.[1];
+    if(!['wff','daemon'].includes(caller)||!op)throw Error('Unknown cooperative UI helper');
+    return '/Temp/'+caller+'-singularity-'+op+'.txt';
+}
 export function guardedUiCommand(command){return `(()=>{let r;try{r=JSON.parse(ns.read(${JSON.stringify(POST_RAID)})||'null')}catch{};if((${raidLeaseValid.toString()})(r))return false;return (${command})})()`}
 export function validBackgroundRequest(r,epoch,now=Date.now()){return !!r&&r.epoch===epoch&&r.goal===NMI&&Number.isFinite(r.time)&&Number.isFinite(r.until)&&r.time<=now&&r.until>now&&r.until-r.time<=90000;}
+// No join during a managed lease, or while a fresh reachable NMI raid is
+// requested outside Bladeburner-primary BitNodes. Never stop active BB work.
+export function bladeburnerJoinDeferred(ns,epoch,node,now=Date.now()){
+    const lease=readJson(ns,POST_RAID);
+    return (lease?.epoch===epoch&&raidLeaseValid(lease,now))||(![6,7].includes(node)&&validBackgroundRequest(readJson(ns,POST_FOCUS_REQUEST),epoch,now));
+}
+// Executed in the native temporary helper immediately before attempting join,
+// so AP arming or refreshing the NMI request cannot slip through a stale check.
+export function guardedBladeburnerJoin(){
+    return `(()=>{const readJson=${readJson.toString()},raidLeaseValid=${raidLeaseValid.toString()},validBackgroundRequest=${validBackgroundRequest.toString()},NMI=${JSON.stringify(NMI)},POST_RAID=${JSON.stringify(POST_RAID)},POST_FOCUS_REQUEST=${JSON.stringify(POST_FOCUS_REQUEST)};if((${bladeburnerJoinDeferred.toString()})(ns,ns.args[0],ns.args[1]))return false;return ns.bladeburner.joinBladeburnerDivision()})()`;
+}
 // Only used for a NEW action of the explicitly tagged faction worker. It
 // never changes focus or stops an already running job. This closes the first
 // startup race before AP and the faction manager have emitted a raid request.
@@ -36,7 +55,7 @@ export function classifyPostBlockers(running,{daemonMature=false,bladeburnerInac
     for(const p of running){const f=String(p.filename??''),args=p.args??[];
         if(/(?:^|\/)daemon\.js$/i.test(f)){if(!daemonMature||!args.includes('--post-nmi-ui-cooperative'))hard.push(f);continue;}
         if(/(?:^|\/)work-for-factions\.js$/i.test(f)){if(!args.includes('--post-nmi-ui-cooperative'))hard.push(f);continue;}
-        if(/(?:^|\/)bladeburner\.js$/i.test(f)&&bladeburnerInactive)continue;
+        if(/(?:^|\/)bladeburner\.js$/i.test(f)&&bladeburnerInactive&&args.includes('--post-nmi-ui-cooperative'))continue;
         if(/(?:^|\/)(?:faction-manager|backdoor-all-servers(?:\.js\.backdoor-one)?)(?:\.js)?$/i.test(f)&&!args.includes('--purchase')){soft.push(f);continue;}
         if(uiSensitiveTool(f))hard.push(f);
         else if(/(?:^|\/)Temp\//i.test(f)&&/singularity.*(?:workForFaction|workForCompany|commitCrime|travelToCity|gymWorkout|universityCourse|installBackdoor|connect|stopAction|setFocus)/i.test(f))soft.push(f);

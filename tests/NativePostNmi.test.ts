@@ -204,9 +204,9 @@ function postObserve(allowAscend=false,holdRaid=false){const orig=RunningScript.
  };return {raids,logs,other,ascends,restore:()=>RunningScript.prototype.log=orig};}
 function debugPost(obs:any){return JSON.stringify({post:readPost(),goals:readGoals(),logs:obs.logs.slice(-50),other:obs.other,errors:ErrorState.Errors.map(x=>({script:x.scriptName,message:x.message}))})}
 async function advancePost(pred:()=>boolean,ms:number){for(let i=0;i<ms;i+=250){if(pred())return true;await jest.advanceTimersByTimeAsync(250);}return pred()}
-async function initPost({installed=false,queued=false,joined=true,money=6e9,focused=false,work=true,goal=NMI}:any={}){
- await init(3,{noSeed:true,home:2048});Player.money=money;
- for(const k of ['strength','defense','dexterity','agility','charisma'] as const)Player.skills[k]=100;
+async function initPost({installed=false,queued=false,joined=true,money=6e9,focused=false,work=true,goal=NMI,node=3,combat=100}:any={}){
+ await init(node,{noSeed:true,home:2048});Player.money=money;
+ for(const k of ['strength','defense','dexterity','agility','charisma'] as const)Player.skills[k]=combat;
  Player.hp.max=100;Player.hp.current=100;
  if(installed)Player.augmentations.push(new PlayerOwnedAugmentation(NMI));if(queued)Player.queuedAugmentations.push(new PlayerOwnedAugmentation(NMI));
  const faction=goal===NMI?FactionName.TianDiHui:FactionName.CyberSec;
@@ -301,7 +301,7 @@ test('native 10-second equivalent background crime benefits with and without ins
 },60000);
 
 test('native static AP/daemon/faction-manager/faction-worker RAM is unchanged from integrated release',async()=>{
- const candidate=process.env.HACK_SCRIPTS!,prior=process.env.BASE_SCRIPTS!;expect(prior).toBeTruthy();const names=['autopilot.js','daemon/daemon.js','faction-manager.js','work-for-factions.js','Infil/direct-infil.js'];const rows:any[]=[];
+ const candidate=process.env.HACK_SCRIPTS!,prior=process.env.BASE_SCRIPTS!;expect(prior).toBeTruthy();const names=['autopilot.js','daemon/daemon.js','faction-manager.js','work-for-factions.js','Infil/direct-infil.js','bladeburner/bladeburner.js'];const rows:any[]=[];
  for(const source of [prior,candidate]){try{process.env.HACK_SCRIPTS=source;await init(3,{noSeed:true,home:2048});rows.push(Object.fromEntries(names.map(name=>[name,root().scripts.get(name as ScriptFilePath)!.getRamUsage(root().scripts)])));noErrors();}finally{killAll();jest.useRealTimers();}}
  process.env.HACK_SCRIPTS=candidate;expect(rows[1]).toEqual(rows[0]);console.log('POST_NMI_NATIVE_RAM_PARITY '+JSON.stringify(rows));
 },60000);
@@ -373,4 +373,165 @@ test('native pre-NMI ordinary rep fallback uses real faction-manager publication
  obs=postObserve();launch('autopilot.js',args());const x=await waitPost(obs);
  expect(x.args).toContain('rep');expect(readPost().goal).toBe(goal);expect(x.args).toContain(FactionName.CyberSec);postGate('pre-nmi-real-ordinary-rep',obs);
  }finally{obs?.restore();killAll();jest.useRealTimers()}
+},120000);
+
+const bbTag=['--post-nmi-ui-cooperative','--disable-spending-hashes'];
+const bbRequestFile='Temp/post-nmi-background-request.txt' as TextFilePath;
+const installMode=()=>root().writeToTextFile(CONFIG,JSON.stringify([['infiltration-mode','post-nmi'],['disable-casino',true],['corp-mode','off'],['disable-auto-destroy-bn',true],['disable-hacknet',true],['disable-bladeburner',true],['disable-rush-gangs',true],['no-tail-windows',true]]));
+const writeRequest=(age=0)=>root().writeToTextFile(bbRequestFile,JSON.stringify({epoch:Player.lastAugReset,goal:NMI,time:Date.now()-age,until:Date.now()-age+90000}));
+const setCombat=(n:number)=>{for(const k of ['strength','defense','dexterity','agility'] as const)Player.skills[k]=n;};
+test.each([85,95])('native BN11 AP dispatches with inactive actual BB controller at combat %s',async combat=>{
+ let obs:any;try{
+ const f=await initPost({node:11,combat});installMode();
+ const bb=launch('bladeburner/bladeburner.js',bbTag);expect(await advancePost(()=>workerScripts.has(bb.pid),1000)).toBe(true);
+ obs=postObserve();launch('autopilot.js',args());const x=await waitPost(obs);
+ expect(Player.bladeburner).toBeNull();expect(workerScripts.has(bb.pid)).toBe(true);
+ expect(x.work).toBe(f.work);expect(readPost().goal).toBe(NMI);
+ postGate('inactive-bb-'+combat,obs);
+ }finally{obs?.restore();killAll();jest.useRealTimers()}
+},120000);
+
+test('native BN11 AP continues five managed raids and defers optional BB join at 100+ while NMI remains reachable',async()=>{
+ let obs:any;try{
+ const f=await initPost({node:11,combat:95});installMode();
+ const bb=launch('bladeburner/bladeburner.js',bbTag);
+ // Keep the synthetic WFF fixture on its joined NMI faction rather than
+ // allowing unrelated city invitation travel to make all local companies unsafe.
+ root().writeToTextFile('work-for-factions.js.config.txt' as TextFilePath,JSON.stringify([['skip',Object.values(FactionName).filter(f=>f!==FactionName.TianDiHui)]]));
+ // Real cooperative faction worker remains alive throughout; no UI solver in headless harness.
+ const wf=launch('work-for-factions.js',['--post-nmi-ui-cooperative','--no-focus','--no-studying','--no-bladeburner-check','--no-coding-contracts','--no-tail-windows']);
+ obs=postObserve();launch('autopilot.js',args());
+ for(let i=1;i<=5;i++){
+   const x=await waitPost(obs,i);expect(x.focus).toBe(false);expect(Player.bladeburner).toBeNull();expect(workerScripts.has(bb.pid)).toBe(true);expect(workerScripts.has(wf.pid)).toBe(true);expect(readPost().goal).toBe(NMI);
+   if(i===1)setCombat(115);
+   // Each success is an explicitly synthetic native rep/telemetry boundary.
+   const ticket=readPost();Factions[f.faction].playerReputation+=2500;
+   root().writeToTextFile('Temp/infiltration-last.json' as TextFilePath,JSON.stringify({pid:x.pid,start:ticket.started,ended:Date.now(),completed:1,successes:5,demand:1,floors:5}));
+   expect(await advancePost(()=>readPost()?.phase==='closed',10000)).toBe(true);
+   expect(readPost().uiReportedSuccess).toBe(true);expect(readPost().nativeGain).toBeGreaterThan(0);
+   launch('fixture-post-goal.js',[f.faction,NMI]);expect(await advancePost(()=>readGoals()?.rows[0]?.rep>=2500*i,5000)).toBe(true);
+ }
+ postGate('five-raids-across-bb-join-threshold',obs);
+ }finally{obs?.restore();killAll();jest.useRealTimers()}
+},150000);
+
+test('native BN11 AP does not displace actual active Bladeburner membership',async()=>{
+ let obs:any;try{
+ await initPost({node:11,combat:120});installMode();
+ root().writeToScriptFile('fixture-bb-join.js' as ScriptFilePath,'export async function main(ns){ns.bladeburner.joinBladeburnerDivision()}');
+ launch('fixture-bb-join.js');expect(await advancePost(()=>!!Player.bladeburner,10000)).toBe(true);
+ const bb=launch('bladeburner/bladeburner.js',bbTag);
+ obs=postObserve();launch('autopilot.js',args());await advancePost(()=>false,95000);
+ expect(obs.raids).toHaveLength(0);expect(Player.bladeburner).toBeTruthy();expect(workerScripts.has(bb.pid)).toBe(true);
+ expect(obs.logs.some((s:string)=>s.includes('waiting for active UI controller')&&s.includes('bladeburner'))).toBe(true);
+ postGate('active-bb-control',obs);
+ }finally{obs?.restore();killAll();jest.useRealTimers()}
+},120000);
+
+test.each([6,7])('native BB-primary BN%s joins despite fresh NMI request, but never inside current raid lease',async node=>{
+ let obs:any;try{
+ await initPost({node,combat:120});installMode();writeRequest();
+ const stamp=Date.now();root().writeToTextFile(postFile,JSON.stringify({version:1,phase:'active',pid:42,epoch:Player.lastAugReset,nodeReset:Player.lastNodeReset,started:stamp,until:stamp+90000}));
+ const bb=launch('bladeburner/bladeburner.js',bbTag);await advancePost(()=>false,15000);expect(Player.bladeburner).toBeNull();
+ root().writeToTextFile(postFile,'');expect(await advancePost(()=>!!Player.bladeburner,20000)).toBe(true);expect(workerScripts.has(bb.pid)).toBe(true);
+ noErrors();obs=postObserve();postGate('primary-bb-'+node,obs);
+ }finally{obs?.restore();killAll();jest.useRealTimers()}
+},120000);
+
+test('native stale or old-epoch NMI request cannot prevent eligible optional BB join',async()=>{
+ let obs:any;try{
+ await initPost({node:11,combat:120});installMode();writeRequest(91000);
+ const bb=launch('bladeburner/bladeburner.js',bbTag);expect(await advancePost(()=>!!Player.bladeburner,20000)).toBe(true);expect(workerScripts.has(bb.pid)).toBe(true);
+ noErrors();obs=postObserve();postGate('expired-bb-request',obs);
+ }finally{obs?.restore();killAll();jest.useRealTimers()}
+},120000);
+
+test('native BN11 startup before first NMI request preserves reachable NMI against eligible automatic BB join',async()=>{
+ let obs:any;try{
+ const f=await initPost({node:11,combat:115});installMode();
+ obs=postObserve();launch('autopilot.js',args());
+ // Use actual AP-produced multiplier cache and actual native BB startup before the 60s raid gate.
+ expect(await advancePost(()=>!!root().textFiles.get('Temp/bitNode-multipliers.txt' as TextFilePath)?.text,15000)).toBe(true);
+ expect(root().textFiles.get(bbRequestFile)?.text||'').toBe('');
+ const bb=launch('bladeburner/bladeburner.js',bbTag);
+ await advancePost(()=>false,15000);expect(Player.bladeburner).toBeNull();expect(workerScripts.has(bb.pid)).toBe(true);
+ const x=await waitPost(obs);expect(readPost().goal).toBe(NMI);expect(x.work).toBe(f.work);
+ postGate('pre-request-bb-startup-race',obs);
+ }finally{obs?.restore();killAll();jest.useRealTimers()}
+},120000);
+
+test('native BN11 explicitly disabled Bladeburner joining does not block eligible NMI raid',async()=>{
+ let obs:any;try{
+ await initPost({node:11,combat:115});Player.bitNodeOptions.disableBladeburner=true;installMode();
+ const bb=launch('bladeburner/bladeburner.js',bbTag);obs=postObserve();launch('autopilot.js',args());
+ await waitPost(obs);expect(Player.bladeburner).toBeNull();expect(workerScripts.has(bb.pid)).toBe(true);
+ postGate('native-bb-disabled',obs);
+ }finally{obs?.restore();killAll();jest.useRealTimers()}
+},120000);
+
+test('native exact guarded helper paths keep travel and crime immutable, defer during lease',async()=>{
+ let obs:any;try{
+ await initPost({work:false});const stamp=Date.now();
+ root().writeToTextFile(postFile,JSON.stringify({version:1,phase:'active',pid:42,epoch:Player.lastAugReset,nodeReset:Player.lastNodeReset,started:stamp,until:stamp+90000}));
+ root().writeToScriptFile('fixture-guarded-calls.js' as ScriptFilePath,`import {getNsDataThroughFile} from '/helpers.js';import {guardedUiFile,guardedUiCommand} from '/Infil/post-install-policy.js';
+ export async function main(ns){const a='ns.singularity.commitCrime(ns.args[0], ns.args[1])',b='ns.singularity.travelToCity(ns.args[0])';
+ const call=async(c,op,args)=>await getNsDataThroughFile(ns,guardedUiCommand(op),guardedUiFile(c,op),args);
+ const out=[await call('wff',a,['Shoplift',false]),await call('wff',b,['Aevum']),await call('daemon',b,['Sector-12'])];
+ ns.write('Temp/guarded-before.txt',JSON.stringify(out),'w');while(ns.read('Temp/post-nmi-infiltration.txt'))await ns.sleep(50);
+ const after=[await call('wff',b,['Aevum']),await call('wff',a,['Shoplift',false]),await call('daemon',b,['Sector-12'])];ns.write('Temp/guarded-after.txt',JSON.stringify(after),'w');}`);
+ const run=launch('fixture-guarded-calls.js');expect(await advancePost(()=>!!root().textFiles.get('Temp/guarded-before.txt' as TextFilePath)?.text,15000)).toBe(true);
+ expect(JSON.parse(root().textFiles.get('Temp/guarded-before.txt' as TextFilePath)!.text)).toEqual([false,false,false]);expect(Player.currentWork).toBeNull();
+ const paths=['Temp/wff-singularity-commitCrime.txt.js','Temp/wff-singularity-travelToCity.txt.js','Temp/daemon-singularity-travelToCity.txt.js'];
+ const source=paths.map(f=>root().scripts.get(f as ScriptFilePath)?.code);expect(source.every(Boolean)).toBe(true);expect(new Set(source).size).toBe(3);
+ root().writeToTextFile(postFile,'');expect(await advancePost(()=>!workerScripts.has(run.pid),15000)).toBe(true);
+ const after=JSON.parse(root().textFiles.get('Temp/guarded-after.txt' as TextFilePath)!.text);expect(after[0]).toBe(true);expect(after[1]).toBeGreaterThan(0);expect(after[2]).toBe(true);
+ expect(paths.map(f=>root().scripts.get(f as ScriptFilePath)?.code)).toEqual(source);expect(root().scripts.has('Temp/ns-read.txt.js' as ScriptFilePath)).toBe(false);
+ noErrors();obs=postObserve();postGate('immutable-native-guarded-ui-calls',obs);
+ }finally{obs?.restore();killAll();jest.useRealTimers()}
+},120000);
+
+test('native actual daemon recognizes existing canonical sleeve and gang paths despite distinct args',async()=>{
+ const originalLog=RunningScript.prototype.log;const daemonLogs:string[]=[];
+ try{
+ RunningScript.prototype.log=function(t){originalLog.call(this,t);if(this.filename==='daemon/daemon.js')daemonLogs.push(String(t));};
+ await init(3,{noSeed:true,home:2048});Player.money=6e9;
+ // Intentional inert resident fixtures at the genuine script paths exercise
+ // native ps/daemon admission without running unrelated resource strategies.
+ for(const path of ['gangs/gangs.js','other/unique-monitor.js','Tasks/unique-monitor.js'])root().writeToScriptFile(path as ScriptFilePath,'export async function main(ns){while(true)await ns.sleep(5000)}');
+ const remote=GetServerOrThrow('n00dles');remote.hasAdminRights=true;remote.maxRam=8;
+ remote.writeToScriptFile('sleeve/sleeve.js' as ScriptFilePath,'export async function main(ns){while(true)await ns.sleep(5000)}');
+ const sf=remote.scripts.get('sleeve/sleeve.js' as ScriptFilePath)!;
+ const sleevePid=startWorkerScript(new RunningScript(sf,sf.getRamUsage(remote.scripts)!,['existing-sleeve-args']),remote);
+ expect(sleevePid).toBeGreaterThan(0);
+ // Home has the actual script; remote resident lookup must still avoid launching another.
+ root().writeToScriptFile('sleeve/sleeve.js' as ScriptFilePath,'export async function main(ns){while(true)await ns.sleep(5000)}');
+ const gang=launch('gangs/gangs.js',['existing-gang-args']),different=launch('other/unique-monitor.js',['different-path']);
+ const d=launch('daemon/daemon.js',['--verbose','--no-tail-windows','--initial-study-time',0,'--initial-hack-xp-time',0,'--disable-hacknet','--disable-stock-manipulation','--disable-script','/work-for-factions.js','--disable-script','/stocks/stockmaster.js','--disable-script','bladeburner/bladeburner.js','--disable-script','go.js','--disable-script','stats.js','--disable-script','spend-hacknet-hashes.js','--run-script','/Tasks/unique-monitor.js']);
+ const seen=()=>{return daemonLogs.some(s=>s.includes('sleeve/sleeve.js is already running'))&&daemonLogs.some(s=>s.includes('gangs/gangs.js is already running'))};
+ if(!(await advancePost(()=>seen()&&[...workerScripts.values()].some(w=>w.name.replace(/^\//,'')==='Tasks/unique-monitor.js'),60000)))throw Error(JSON.stringify({logs:daemonLogs.filter(s=>s.includes('sleeve')||s.includes('gangs')||s.includes('unique-monitor')).slice(-150),workers:[...workerScripts.values()].map(w=>({name:w.name,host:w.hostname,pid:w.pid})),errors:ErrorState.Errors.map(x=>({script:x.scriptName,message:x.message}))}));
+ expect([...workerScripts.values()].filter(w=>w.name.replace(/^\//,'')==='sleeve/sleeve.js').map(w=>w.pid)).toEqual([sleevePid]);
+ expect([...workerScripts.values()].filter(w=>w.name.replace(/^\//,'')==='gangs/gangs.js').map(w=>w.pid)).toEqual([gang.pid]);
+ expect(workerScripts.has(different.pid)).toBe(true);console.log('DAEMON_CANONICAL_RUNNING_GATE '+JSON.stringify({sleeve:sleevePid,sleeveHost:remote.hostname,gang:gang.pid,recognized:true,differentPathLaunched:true}));noErrors();
+ }finally{RunningScript.prototype.log=originalLog;killAll();jest.useRealTimers()}
+},120000);
+
+test('native WFF crime lease race returns bounded deferral then resumes without invalid sleep',async()=>{
+ let h:any,original:any,obs:any;try{
+ await initPost({work:false});h=root();original=h.writeToScriptFile;
+ let armed=false;
+ h.writeToScriptFile=function(name:any,...args:any[]){
+   const result=original.call(this,name,...args);
+   if(!armed&&String(name).replace(/^\//,'')==='Temp/wff-singularity-commitCrime.txt.js'){
+     armed=true;const stamp=Date.now();h.writeToTextFile(postFile,JSON.stringify({version:1,phase:'active',pid:42,epoch:Player.lastAugReset,nodeReset:Player.lastNodeReset,started:stamp,until:stamp+90000}));
+   }
+   return result;
+ };
+ const wf=launch('work-for-factions.js',['--post-nmi-ui-cooperative','--crime-focus','--fast-crimes-only','--no-tail-windows','--no-bladeburner-check','--no-studying','--no-coding-contracts']);
+ const resultFile='Temp/wff-singularity-commitCrime.txt' as TextFilePath;
+ expect(await advancePost(()=>armed&&h.textFiles.get(resultFile)?.text==='false',45000)).toBe(true);
+ expect(Player.currentWork).toBeNull();await advancePost(()=>false,7000);expect(workerScripts.has(wf.pid)).toBe(true);expect(Player.currentWork).toBeNull();
+ h.writeToTextFile(postFile,'');expect(await advancePost(()=>Player.currentWork?.type==='CRIME',45000)).toBe(true);expect(workerScripts.has(wf.pid)).toBe(true);
+ expect(workerScripts.get(wf.pid)?.scriptRef.logs?.some(s=>s.includes('NaN')&&s.includes('sleep'))).toBe(false);noErrors();
+ obs=postObserve();postGate('wff-commit-lease-race-bounded',obs);
+ }finally{if(h&&original)h.writeToScriptFile=original;obs?.restore();killAll();jest.useRealTimers()}
 },120000);

@@ -1,3 +1,4 @@
+import { bladeburnerJoinDeferred, guardedBladeburnerJoin, reachableNmiProspect, readJson, savedPostMode, POST_GOALS, NMI } from '/Infil/post-install-policy.js';
 import { log, disableLogs, getConfiguration, instanceCount, getNsDataThroughFile, getFilePath, getActiveSourceFiles, formatNumberShort, formatDuration } from '/helpers.js'
 
 const cityNames = ["Sector-12", "Aevum", "Volhaven", "Chongqing", "New Tokyo", "Ishima"];
@@ -29,6 +30,7 @@ let resetInfo = (/**@returns{ResetInfo}*/() => undefined)(); // Information abou
 let options;
 
 const argsSchema = [
+    ['post-nmi-ui-cooperative', false], // Respect managed raid and pending NMI join gate 
     // NOTE: success-threshold is now dynamic — the script picks the best available action
     //       above a minimum floor, adapting automatically to weak early-game stats.
     ['min-success-floor', 0.5], // Never attempt an action with min success below this (avoids catastrophic failures)
@@ -498,16 +500,42 @@ async function canDoBladeburnerWork(ns, busy) {
     return lastCanWorkCheckIdle = false;
 }
 
+// Bridge the startup gap before AP has emitted a fresh NMI request. Only
+// a verified native reachable prospect with a live post-mode AP can delay
+// the optional automatic join. BN6/7 still prioritize their own mechanic.
+async function reachableNmiBeforeJoin(ns){
+    if(!options['post-nmi-ui-cooperative']||[6,7].includes(resetInfo.currentNode)||!savedPostMode(ns)||!(4 in ownedSourceFiles)||!player.factions.includes('Tian Di Hui'))return false;
+    const g=readJson(ns,POST_GOALS),age=Date.now()-g?.time;
+    if(g?.epoch===resetInfo.lastAugReset&&age>=0&&age<=120000&&Array.isArray(g.rows)&&!g.rows.some(r=>r.aug===NMI&&r.faction==='Tian Di Hui'))return false;
+    const c=readJson(ns,'autopilot.js.config.txt'),cfg=Array.isArray(c)?Object.fromEntries(c):c;
+    const skip=(cfg?.['skip-factions']||[]).map(f=>String(f).replaceAll('_',' '));
+    if(skip.includes('Tian Di Hui'))return false;
+    try{
+        const q=await getNsDataThroughFile(ns,'[ns.singularity.getOwnedAugmentations(true),ns.singularity.getAugmentationPrice(ns.args[0]),ns.singularity.getAugmentationRepReq(ns.args[0]),ns.singularity.getAugmentationPrereq(ns.args[0]),ns.singularity.getFactionRep(ns.args[1]),ns.ps("home").some(p=>p.filename.replace(/^\\//,"")==="autopilot.js")]','/Temp/bladeburner-nmi-prospect.txt',[NMI,'Tian Di Hui']);
+        const mult=readJson(ns,'/Temp/bitNode-multipliers.txt');
+        return Array.isArray(q)&&q[5]===true&&reachableNmiProspect(player,q.slice(0,5),skip,mult);
+    }catch{return false;}
+}
 /** @param {NS} ns
  * Ensure we're in the Bladeburner division */
 async function beingInBladeburner(ns) {
     // Ensure we're in the Bladeburner division. If not, wait until we've joined it.
     while (!(await getNsDataThroughFile(ns, 'ns.bladeburner.inBladeburner()'))) {
         try {
+            if(options['post-nmi-ui-cooperative']&&bladeburnerJoinDeferred(ns,resetInfo.lastAugReset,resetInfo.currentNode)){
+                await ns.sleep(5000);
+                player=await getNsDataThroughFile(ns,'ns.getPlayer()');
+                continue;
+            }
             if (player.skills.strength < 100 || player.skills.defense < 100 || player.skills.dexterity < 100 || player.skills.agility < 100)
                 log(ns, `Waiting for physical stats >100 to join bladeburner ` +
                     `(Currently Str: ${player.skills.strength}, Def: ${player.skills.defense}, Dex: ${player.skills.dexterity}, Agi: ${player.skills.agility})`);
-            else if (await getBBInfo(ns, 'joinBladeburnerDivision()')) {
+            else if(await reachableNmiBeforeJoin(ns)){
+                await ns.sleep(5000);
+                player=await getNsDataThroughFile(ns,'ns.getPlayer()');
+                continue;
+            }
+            else if (await (options['post-nmi-ui-cooperative']?getNsDataThroughFile(ns,guardedBladeburnerJoin(),'/Temp/bladeburner-guarded-join.txt',[resetInfo.lastAugReset,resetInfo.currentNode]):getBBInfo(ns,'joinBladeburnerDivision()'))) {
                 let message = `SUCCESS: Joined Bladeburner (At ${formatDuration(getTimeInBitnode())} into BitNode)`;
                 if (9 in ownedSourceFiles && options['disable-spending-hashes'])
                     message += ' --disable-spending-hashes is set, but consider running the following command to give it a boost:\n' +

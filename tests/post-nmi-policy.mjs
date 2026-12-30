@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {freshGoals,postPlan,isPostNmi,NMI,POST_MODE,seedMode,safePostWork,raidLeaseValid,classifyPostBlockers,guardedUiCommand,reachableNmiProspect} from '../Infil/post-install-policy.js';
+import {freshGoals,postPlan,isPostNmi,NMI,POST_MODE,seedMode,safePostWork,raidLeaseValid,classifyPostBlockers,guardedUiCommand,guardedUiFile,bladeburnerJoinDeferred,guardedBladeburnerJoin,POST_RAID,POST_FOCUS_REQUEST,reachableNmiProspect} from '../Infil/post-install-policy.js';
 const now=1767225700000,epoch=now-100000,player={city:'Sector-12',money:6e8,skills:{strength:100,defense:100,dexterity:100,agility:100,charisma:100,intelligence:1},hp:{current:100,max:100},factions:['Tian Di Hui','CyberSec']};
 const row={aug:NMI,faction:'Tian Di Hui',price:5.5e8,required:75000,rep:74000,priority:true};
 const snapshot={time:now,epoch,rows:[row]};assert.deepEqual(freshGoals(snapshot,epoch,now,player.factions),[row]);assert.deepEqual(freshGoals(snapshot,epoch+1,now,player.factions),[]);assert.deepEqual(freshGoals(snapshot,epoch,now+120001,player.factions),[]);assert.deepEqual(freshGoals(snapshot,epoch,now,['CyberSec']),[]);
@@ -34,3 +34,22 @@ assert.equal(postPlan({...common,rows:[],incomeRate:1e15,idleFallback:true}).act
 assert.equal(postPlan({...common,rows:[],incomeRate:1e15,idleFallback:false}).action,'defer');
 assert.equal(postPlan({...common,rows:[],incomeRate:null,idleFallback:true,player:{...player,hp:{current:1,max:10}}}).action,'defer');
 console.log('IDLE_POSITIVE_CASH_AND_SAFETY_GATE passed');
+
+const bb=p('bladeburner/bladeburner.js',tag),legacyBb=p('bladeburner/bladeburner.js');
+assert.deepEqual(classifyPostBlockers([bb],{bladeburnerInactive:true,bladeburnerCanJoin:true}),{hard:[],soft:[]});
+assert.deepEqual(classifyPostBlockers([bb],{bladeburnerInactive:false,bladeburnerCanJoin:true}).hard,[bb.filename]);
+assert.deepEqual(classifyPostBlockers([legacyBb],{bladeburnerInactive:true}).hard,[legacyBb.filename]);
+const crimeCmd='ns.singularity.commitCrime(ns.args[0], ns.args[1])',travelCmd='ns.singularity.travelToCity(ns.args[0])';
+const guardedPaths=[guardedUiFile('wff',crimeCmd),guardedUiFile('wff',travelCmd),guardedUiFile('daemon',travelCmd)];
+assert.equal(new Set(guardedPaths).size,3);
+assert.equal(classifyPostBlockers(guardedPaths.map(f=>p(f+'.js'))).soft.length,3);
+const files=new Map(),request={epoch,goal:NMI,time:now,until:now+90000};files.set(POST_FOCUS_REQUEST,JSON.stringify(request));
+let joined=0;const api={args:[epoch,11],read:k=>files.get(k)||'',bladeburner:{joinBladeburnerDivision:()=>++joined}};
+const join=new Function('ns','Date','return '+guardedBladeburnerJoin());
+assert.equal(bladeburnerJoinDeferred(api,epoch,11,now),true);
+assert.equal(join(api,{now:()=>now}),false);assert.equal(joined,0);
+api.args=[epoch,7];assert.equal(join(api,{now:()=>now}),1);
+files.set(POST_RAID,JSON.stringify({...lease,epoch}));assert.equal(join(api,{now:()=>now}),false);assert.equal(joined,1);
+files.delete(POST_RAID);api.args=[epoch,11];assert.equal(join(api,{now:()=>now+90000}),2);
+api.args=[epoch+1,11];files.set(POST_RAID,JSON.stringify({...lease,epoch}));assert.equal(join(api,{now:()=>now}),3);
+console.log('BLADEBURNER_NATIVE_JOIN_POLICY_AND_IMMUTABLE_PATH_GATE passed');

@@ -1,4 +1,4 @@
-import { raidLeaseActive, guardedUiCommand, reachableNmiProspect, readJson, POST_GOALS, NMI } from '/Infil/post-install-policy.js';
+import { raidLeaseActive, guardedUiCommand, guardedUiFile, reachableNmiProspect, readJson, POST_GOALS, NMI } from '/Infil/post-install-policy.js';
 import {
     freeHomeRam, factionRam, helperRam,
     instanceCount, getConfiguration, getNsDataThroughFile, getFilePath, getActiveSourceFiles, tryGetBitNodeMultipliers,
@@ -739,7 +739,10 @@ async function postNmiWorkFocus(ns,defaultFocus){
         return !reachableNmiProspect(p,q,options.skip,bitNodeMults);
     }catch{return true;}
 }
-function postUiCommand(ns,cmd){return options?.['post-nmi-ui-cooperative']?guardedUiCommand(cmd):cmd}
+async function postUiCall(ns,cmd,args=[]){
+    const cooperative=options?.['post-nmi-ui-cooperative'];
+    return await getNsDataThroughFile(ns,cooperative?guardedUiCommand(cmd):cmd,cooperative?guardedUiFile('wff',cmd):null,args);
+}
 async function goToCity(ns, cityName) {
     if(options?.['post-nmi-ui-cooperative']&&raidLeaseActive(ns))return false;
     const player = await getPlayerInfo(ns);
@@ -747,7 +750,7 @@ async function goToCity(ns, cityName) {
         ns.print(`Already in city ${cityName}`);
         return true;
     }
-    if (await getNsDataThroughFile(ns, postUiCommand(ns,`ns.singularity.travelToCity(ns.args[0])`), null, [cityName])) {
+    if (await postUiCall(ns,`ns.singularity.travelToCity(ns.args[0])`, [cityName])) {
         lastTravel = Date.now()
         log(ns, `Travelled from ${player.city} to ${cityName}`, false, 'info');
         return true;
@@ -795,7 +798,14 @@ export async function crimeForKillsKarmaStats(ns, reqKills, reqKarma, reqStats, 
                 if (!options['no-tail-windows']) tail(ns); // Force a tail window open to help the user kill this script if they accidentally closed the tail window and don't want to keep doing crime
             }
             let focusArg = await postNmiWorkFocus(ns,shouldFocus === undefined ? true : shouldFocus); // Only undefined if running as imported function
-            crimeTime = await getNsDataThroughFile(ns, postUiCommand(ns,'ns.singularity.commitCrime(ns.args[0], ns.args[1])'), null, [crime, focusArg])
+            crimeTime = await postUiCall(ns,'ns.singularity.commitCrime(ns.args[0], ns.args[1])', [crime, focusArg])
+            // A lease can arm between the interruption check and the native
+            // call. Do not treat its false return as a crime duration (NaN
+            // sleep), or claim the crime was started. Reconsider after lease.
+            if(!(Number.isFinite(crimeTime)&&crimeTime>0)){
+                await ns.sleep(loopSleepInterval);
+                return false;
+            }
             if (shouldFocus && !options['no-tail-windows']) tail(ns); // Force a tail window open when auto-criming with focus so that the user can more easily kill this script
         }
         // Periodic status update with progress
@@ -838,7 +848,7 @@ async function study(ns, focus, course, university = null) {
             return;
         }
     }
-    if (await getNsDataThroughFile(ns, postUiCommand(ns,`ns.singularity.universityCourse(ns.args[0], ns.args[1], ns.args[2])`), null, [university, course, await postNmiWorkFocus(ns,focus)])) {
+    if (await postUiCall(ns,`ns.singularity.universityCourse(ns.args[0], ns.args[1], ns.args[2])`, [university, course, await postNmiWorkFocus(ns,focus)])) {
         log(ns, `Started studying '${course}' at '${university}'`, false, 'success');
         return true;
     }
@@ -1190,13 +1200,13 @@ export async function workForSingleFaction(ns, factionName, forceUnlockDonations
 
 /** Stop whatever focus work we're currently doing
  * @param {NS} ns */
-async function stop(ns) { if(options?.['post-nmi-ui-cooperative']&&raidLeaseActive(ns))return false; return await getNsDataThroughFile(ns, postUiCommand(ns,`ns.singularity.stopAction()`)); }
+async function stop(ns) { if(options?.['post-nmi-ui-cooperative']&&raidLeaseActive(ns))return false; return await postUiCall(ns,`ns.singularity.stopAction()`); }
 
 /** Start the specified faction work
  * @param {NS} ns */
 async function startWorkForFaction(ns, factionName, work, focus) {
     //log(ns, `INFO: startWorkForFaction(${factionName}, ${work}, ${focus})`);
-    return await getNsDataThroughFile(ns, postUiCommand(ns,`ns.singularity.workForFaction(ns.args[0], ns.args[1], ns.args[2])`), null, [factionName, work, await postNmiWorkFocus(ns,focus)])
+    return await postUiCall(ns,`ns.singularity.workForFaction(ns.args[0], ns.args[1], ns.args[2])`, [factionName, work, await postNmiWorkFocus(ns,focus)])
 }
 
 /** Measure our rep gain rate (per second)
@@ -1467,7 +1477,7 @@ export async function workForMegacorpFactionInvite(ns, factionName, waitForInvit
                 isWorking = false;
                 if (!options['no-tail-windows']) tail(ns); // Force a tail window open to help the user kill this script if they accidentally closed the tail window and don't want to keep working
             }
-            if (await getNsDataThroughFile(ns, postUiCommand(ns,`ns.singularity.workForCompany(ns.args[0], ns.args[1])`), null, [companyName, await postNmiWorkFocus(ns,shouldFocus)])) {
+            if (await postUiCall(ns,`ns.singularity.workForCompany(ns.args[0], ns.args[1])`, [companyName, await postNmiWorkFocus(ns,shouldFocus)])) {
                 isWorking = true;
                 if (shouldFocus && !options['no-tail-windows']) tail(ns); // Keep a tail window open if we're stealing focus
             } else {

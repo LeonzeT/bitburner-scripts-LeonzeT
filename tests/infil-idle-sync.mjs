@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto';
 import { main as sync } from '../sync.js';
 const base=process.env.BASE_SCRIPTS, candidate=process.env.SOURCE_PIN||'isolated-local-candidate';
 assert.ok(base);
-const expectChanges=['Infil/adaptive-policy.js','Infil/bootstrap-policy.js','Infil/post-install-policy.js','autopilot.js','faction-manager.js'].sort();
+const expectChanges=["Infil/post-install-policy.js", "autopilot.js", "work-for-factions.js", "daemon/daemon.js", "bladeburner/bladeburner.js"].sort();
 const source=p=>readFileSync(p,'utf8'), old=p=>readFileSync(base+'/'+p,'utf8');
 const hash=s=>createHash('sha256').update(s.replace(/^\uFEFF/,'').replace(/\r\n?/g,'\n'),'utf8').digest('hex');
 const before=JSON.parse(old('manifest.json')), after=JSON.parse(source('manifest.json'));

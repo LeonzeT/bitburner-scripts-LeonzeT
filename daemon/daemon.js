@@ -1,4 +1,4 @@
-import { raidLeaseActive, uiSensitiveTool, guardedUiCommand } from '/Infil/post-install-policy.js';
+import { raidLeaseActive, uiSensitiveTool, guardedUiCommand, guardedUiFile } from '/Infil/post-install-policy.js';
 import { position } from '../hacking/hwgw-plan.js';
 import {
     fitsHome, factionRam, stockRam,
@@ -408,6 +408,7 @@ export async function main(ns) {
             },
             {
                 name: resolveScript('bladeburner'), // Script to manage bladeburner for us. Run automatically if not disabled and bladeburner API is available
+                args: options['post-nmi-ui-cooperative']?['--post-nmi-ui-cooperative']:[],
                 shouldRun: () => !options['disable-script'].includes(resolveScript('bladeburner')) && reqRam(64)
                     && 7 in dictSourceFiles && bitNodeMults.BladeburnerRank != 0 // Don't run bladeburner in BN's where it can't rank up (currently just BN8)
             },
@@ -533,7 +534,7 @@ export async function main(ns) {
                     const { CityName, LocationName, UniversityClassType } = ns.enums
                     if (money >= 200000) { // If we can afford to travel, we're probably far enough along that it's worthwhile going to Volhaven where ZB university is.
                         log(ns, `INFO: Travelling to Volhaven for best study XP gain rate.`);
-                        await getNsDataThroughFile(ns, options['post-nmi-ui-cooperative']?guardedUiCommand(`ns.singularity.travelToCity(ns.args[0])`):`ns.singularity.travelToCity(ns.args[0])`, null, [CityName.Volhaven]);
+                        await getNsDataThroughFile(ns, options['post-nmi-ui-cooperative']?guardedUiCommand(`ns.singularity.travelToCity(ns.args[0])`):`ns.singularity.travelToCity(ns.args[0])`, options['post-nmi-ui-cooperative']?guardedUiFile('daemon',`ns.singularity.travelToCity(ns.args[0])`):null, [CityName.Volhaven]);
                     }
                     const playerInfo = await getPlayerInfo(ns); // Update player stats to be certain of our new location.
                     const university = playerInfo.city == CityName.Sector12 ? LocationName.Sector12RothmanUniversity :
@@ -544,7 +545,7 @@ export async function main(ns) {
                     else {
                         const course = playerInfo.city == CityName.Sector12 ? UniversityClassType.computerScience : UniversityClassType.algorithms; // Assume if we are still in Sector-12 we are poor and should only take the free course
                         log(ns, `INFO: Studying "${course}" at "${university}" because we are in city "${playerInfo.city}".`);
-                        startedStudying = await getNsDataThroughFile(ns, options['post-nmi-ui-cooperative']?guardedUiCommand(`ns.singularity.universityCourse(ns.args[0], ns.args[1], ns.args[2])`):`ns.singularity.universityCourse(ns.args[0], ns.args[1], ns.args[2])`, null, [university, course, false]);
+                        startedStudying = await getNsDataThroughFile(ns, options['post-nmi-ui-cooperative']?guardedUiCommand(`ns.singularity.universityCourse(ns.args[0], ns.args[1], ns.args[2])`):`ns.singularity.universityCourse(ns.args[0], ns.args[1], ns.args[2])`, options['post-nmi-ui-cooperative']?guardedUiFile('daemon',`ns.singularity.universityCourse(ns.args[0], ns.args[1], ns.args[2])`):null, [university, course, false]);
                         if (startedStudying)
                             await ns.sleep(studyTime * 1000); // Wait for studies to affect Hack XP. This will often greatly reduce time-to-hack/grow/weaken, and avoid a slow first cycle
                         else
@@ -579,7 +580,7 @@ export async function main(ns) {
             log(ns, 'WARNING: Encountered an error while trying to kickstart hack XP (low RAM issues perhaps?)', false, 'warning');
         } finally {
             // Ensure we stop studying (in case no other running scripts end up stealing focus, so we don't keep studying forever)
-            if (startedStudying) await getNsDataThroughFile(ns, options['post-nmi-ui-cooperative']?guardedUiCommand(`ns.singularity.stopAction()`):`ns.singularity.stopAction()`);
+            if (startedStudying) await getNsDataThroughFile(ns, options['post-nmi-ui-cooperative']?guardedUiCommand(`ns.singularity.stopAction()`):`ns.singularity.stopAction()`, options['post-nmi-ui-cooperative']?guardedUiFile('daemon',`ns.singularity.stopAction()`):null);
             studying = false; // This will allow work-for-faction to launch
         }
     }
@@ -591,7 +592,7 @@ export async function main(ns) {
     function whichServerIsRunning(ns, scriptName, canUseCache = true) {
         for (const server of getAllServers()) {
             const psList = processList(ns, server.name, canUseCache);
-            const matches = psList.filter(p => p.filename == scriptName);
+            const matches = psList.filter(p => p.filename.replace(/^\/+/, '') === scriptName.replace(/^\/+/, ''));
             if (matches.length >= 1)
                 return [server.name, matches[0].pid];
         }
