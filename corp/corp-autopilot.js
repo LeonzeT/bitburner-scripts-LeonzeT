@@ -21,6 +21,9 @@ export async function main(ns) {
     const api = ns.corporation;
     const policy = readProfile(ns);
     const incomeMode = !!flags["income-mode"];
+    // Isolated native benchmark input; absent means the exact existing policy.
+    const dividendProfile = String(ns.read("/Temp/corp-dividend-profile.txt") || "control").trim() || "control";
+    if (!["control","retain","harvest"].includes(dividendProfile)) throw new Error("Invalid dividend benchmark profile: " + dividendProfile);
 
     const SNAPSHOT_FILE = "/Temp/dashboard-corp.txt";
     const UPDATE_MS     = 5000;
@@ -1044,7 +1047,7 @@ export async function main(ns) {
             if (hasUnlock(name)) continue;
             const live = api.getCorporation();
             const exponent = 1 - live.tributeModifier;
-            const income = e => payout(operatingProfit(live),targetDividendRate(live),getOwnershipPct(live),e);
+            const income = e => payout(operatingProfit(live),dividendProfile==="control"?targetDividendRate(live):benchmarkDividendDecision(live).rate,getOwnershipPct(live),e);
             const gain = income(exponent + delta) - income(exponent);
             const cost = api.getUnlockCost(name);
             if (gain > 0 && cost <= gain * 86400 && cost <= getDynamicSpendingProfile(live).spendable)
@@ -1696,11 +1699,44 @@ export async function main(ns) {
         return 0.05;
     }
 
+    function benchmarkDividendDecision(corp) {
+        const base=targetDividendRate(corp)*(isIncomeStrategyActive()||policy.soft>=.9?1:.5);
+        const funds=Number(corp.funds??0), revenue=Number(corp.revenue??0), expenses=Number(corp.expenses??0);
+        const profit=revenue-expenses, margin=revenue>0?profit/revenue:0;
+        const reserve=getDynamicSpendingProfile(corp).reserve;
+        const retainFloor=Math.max(2*reserve,expenses*300);
+        const harvestFloor=Math.max(1e12,4*reserve,expenses*600);
+        const issued=getIssuedShares(corp), ownership=getOwnershipPct(corp);
+        let rate=base, reason="baseline";
+        // Never bypass recovery, explicitly selected income-only mode or native
+        // buybacks when tradable shares exist. Preserve liquidity for operations.
+        if (dividendProfile!=="control"&&!incomeMode&&isPublic(corp)&&issued===0&&base>0) {
+            if (funds<retainFloor) { rate=0; reason="working-capital"; }
+            else if (dividendProfile==="harvest"&&funds>=harvestFloor&&margin>=.60) {
+                // Actually existing mature net income and cash, not a quoted valuation.
+                rate=Math.max(base,0.35*(isIncomeStrategyActive()||policy.soft>=.9?1:.5));
+                reason="cash-rich"; 
+            }
+        }
+        return {profile:dividendProfile,base,rate,reason,funds,expenses,profit,margin,reserve,retainFloor,harvestFloor,ownership,issued};
+    }
     function manageDividends(corp) {
         if (!isPublic(corp)) return;
-        const rate = targetDividendRate(corp) * (isIncomeStrategyActive() || policy.soft >= .9 ? 1 : .5);
-        if (rate !== corp.dividendRate) safe(() => api.issueDividends(rate));
-        state.lastDividendRate = api.getCorporation().dividendRate;
+        // Exact control branch, including existing snapshot cadence.
+        if(dividendProfile==="control") {
+            const rate = targetDividendRate(corp) * (isIncomeStrategyActive() || policy.soft >= .9 ? 1 : .5);
+            if (rate !== corp.dividendRate) safe(() => api.issueDividends(rate));
+            state.lastDividendRate = api.getCorporation().dividendRate;
+            return;
+        }
+        const live=api.getCorporation(), decision=benchmarkDividendDecision(live);
+        if(decision.rate!==live.dividendRate) {
+            api.issueDividends(decision.rate);
+            const actual=api.getCorporation().dividendRate;
+            if(actual!==decision.rate)throw new Error("Native dividend policy readback mismatch");
+            log("INFO: PUBLIC_DIVIDEND_POLICY "+JSON.stringify({...decision,previous:live.dividendRate,actual}));
+        }
+        state.lastDividendRate=api.getCorporation().dividendRate;
     }
 
     function getDynamicDebugStatus(corp) {
