@@ -41,3 +41,19 @@ Independent exact same frozen fixture, explicit **existing supported** AP flags 
 New raw source manifest b73f7ada537847803d087e162037964c11bbed6f456ebb03f13c1b679d485c82, AP3360dbfb6b04b7b8a2c7f562c4a56d92611f0dd6a206debec8deec26e14eb467, policy d438740418796c4d3d550ecd0c779de3824bb9e04bf09615a378574d6e7884f2, daemon d449d623a261452ecfcc442ccd3a17665b29da91f58306ca876ed8b718f73e9e, Tasks/backdoor-all-servers.js d45444444b2aa7daea9aa0adc5a5fee05ca91be4dfada7c461e56e15affa8f2b. Independent local snapshot; no release promotion. Actual natural browser case with original genuine backdoor batch, no preexisting backdoor inventory, read-only native server list + connected hostname + actual yield receipt + native solver and backdoor PIDs. Need actual child completion, return home, raid, actual native reward, and later backdoor resumption; do not infer success from marker alone. New candidate exact NMI purchase/install and active BB control also underway.
 
 **Release boundary:** actual browser evidence confirms specific prior-freeze behavior, not all strategies/all nodes/game versions. Latest integrated fairness gate not yet terminal. No main/stable changes, production release, private save or paid compute.
+
+
+## Verified interim combined fairness outcomes
+
+The actual natural BN11 case has already passed the decisive native sequence, independently from the pre-backdoored fixture (full 360s run still active at time of this receipt):
+- 71.815s from beginning fixture: native AP first launch PID1929; 82.024s genuine receipt for five Joe's Guns levels, Tetrads rep, no error.
+- 84.055s: actual parent2284, child2297, connected neo-net, seven native backdoors installed. The child was not killed.
+- 111.398s: child and parent gone, native neo-net now backdoored (count7→8), connection **home**, actual yield receipt time1798605639122, matching pending marker started1798605627178.
+- 130.780s: actual AP second solver launch PID3645, home, no live backdoor worker. Genuine five-floor Joe's Guns completed, clean receipt and AP closed lease native gain **2119.0684927063344** Slum Snakes rep; before3.716666666666662, first actual postraid faction value~2122.9. No paid money claim for rep trade.
+- 144.920s: real new backdoor parent5168/child5175 resumed connected CSEC with actual native4.929s install; by149.962s CSEC was truly backdoored (count8→9) and child5874 started actual zer0 backdoor. This proves native productive resumption, not merely a log or attempted launch.
+
+Latest exact combined source separate native controls:
+- Actual active Bladeburner 105s test: terminal native Tracking, no raid/solver receipt, inflation ledger0, no page errors, city Sector-12. Existing actual native BB protected.
+- Actual independent BN11 short-countdown NMI purchase/install again passed **on the combined fairness source**. Native Joe's Guns five-floor clean receipt PID2229, true AP closed lease nativeGain2129.486641453608. Actual queued inventory observed with cash $80,646,661.95550866 includes NMI1, Nanofiber1 and five successive NF levels. Native real install at timestamp1798605664869, native game modal naming those three, queue empty, installed NMI1/Nanofiber1/NF5, cash $1,262, true native reset and restarted AP. No page errors.
+
+Prior exact frozen pre-backdoored 240s full terminal outcome: **six distinct genuine clean AP raids**, four rep and two money. First two described above, then PID3419 Joe's Guns five-floor Slum Snakes real rep2085.5134821145357, PID5596 Alpha Enterprises ten floors real native cash ledger $49,664,633.31970159, PID8852 Alpha Enterprises ten-floor second actual cash ledger $97,431,674.95098639, and PID12598 Joe's Guns five-floor CyberSec after switch back to rep (final CyberSec actual rep4089.7806077644377). All six clean, actual FACTION remained unfocused, no page errors. This is measured AP selection across both payout modes, not a headless or modeled credit.
