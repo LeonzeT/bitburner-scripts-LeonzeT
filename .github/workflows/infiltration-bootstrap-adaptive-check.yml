@@ -1,0 +1,125 @@
+name: Casino infiltration package R2 adaptive exact replay and restart
+on:
+  push:
+    branches: [bb-adaptive-infiltration-bootstrap-check]
+    paths: [.github/workflows/infiltration-bootstrap-adaptive-check.yml]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 70
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        include:
+          - {trial: 1618-3-fresh, profile: none, mode: array, restart: '0', artifact: 18193629834, digest: c7e0855e0b44426fec97df0ca218025df53047b94cf863a7176defe7efea6a7e}
+          - {trial: 1618-3-fresh, profile: balanced, mode: array, restart: '0', artifact: 18193644788, digest: e0c296bdb47ff4465bb85d18a66a8239ce75cf01f6839634db162db22b12d79e}
+          - {trial: 1618-5-fresh, profile: reinvest, mode: dict, restart: '0', artifact: 18196055257, digest: 463373a8fd71fa682719a45be920c99b0f891dae5a0df7b556e461956e9dd2d5}
+          - {trial: 1229-9-fresh, profile: flow-drive, mode: array, restart: '0', artifact: 18194983390, digest: 1b1d2a664963b653eb99452ce6aed5dc50f866b14c4c10f9ea2556b963ca3888}
+          - {trial: 1229-10-fresh, profile: balanced, mode: dict, restart: '0', artifact: 18194264843, digest: e5d677edc47b8e88f5c1ea805a0335a27e16477ddf9bddacdeec5122229eda82}
+          - {trial: 1618-3-fresh, profile: balanced, mode: dict, restart: '1', artifact: 0, digest: none}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.24.0
+      - name: Pinned actual native profile policy
+        env:
+          TRIAL: ${{ matrix.trial }}
+          CORP_R2_PROFILE: ${{ matrix.profile }}
+          CORP_GOAL: ipo
+          CORP_HORIZON: 259200
+          CORP_CONFIG_MODE: ${{ matrix.mode }}
+          CORP_ADAPTIVE_RESTART: ${{ matrix.restart }}
+          HIST_ARTIFACT: ${{ matrix.artifact }}
+          HIST_DIGEST: ${{ matrix.digest }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          root="$PWD"
+          engine="$RUNNER_TEMP/corp-native-engine"
+          scripts="$RUNNER_TEMP/corp-native-scripts"
+          mkdir -p "$root/evidence"
+          base=8c4f9d9e0ca301ca26ad56bb4b590a47c912b45f
+          ref=7d2e2587c615ae0a168b39707f4b927b2cb94bb6
+          git worktree add --detach "$scripts" "$ref"
+          test "$(git -C "$scripts" rev-parse HEAD)" = "$ref"
+          test "$(git diff --name-only "$base" "$ref" | sort | tr '\n' ' ')" = "Infil/README-bootstrap.md Infil/bootstrap-policy.js Infil/direct-infil.js autopilot.js manifest.json policies/frontload-home.js "
+          cd "$root"
+          git clone --quiet --depth 1 --branch v3.0.2 https://github.com/bitburner-official/bitburner-src.git "$engine"
+          test "$(git -C "$engine" rev-parse HEAD)" = 5b36fe243bf74d3b667a9224f3a8579e61b24f28
+          test "$(git hash-object tools/corp-only-harness/NativeCorpR2AdaptiveRelease.test.ts)" = 3bf781f9e3ff620a7f661668037d1ca6237c429b
+          cp tools/corp-only-harness/NativeCorpR2AdaptiveRelease.test.ts "$engine/test/jest/NativeCorpR2AdaptiveRelease.test.ts"
+          liq=cb9c6cce989931309e2b62301eedb82e6b57d040
+          git show "$liq:tools/corp-liquidity-review/RunnerSeedBootstrap.cjs" > "$engine/test/jest/RunnerSeedBootstrap.cjs"
+          git show "$liq:tools/corp-liquidity-review/jest.runner-rng.config.cjs" > "$engine/jest.runner-rng.config.cjs"
+          test "$(git hash-object tools/corp-only-harness/NativeR2AdaptiveConfig.test.ts)" = a0b847262b16cf42947a3f8907fa6304e655eb11
+          cp tools/corp-only-harness/NativeR2AdaptiveConfig.test.ts "$engine/test/jest/NativeR2AdaptiveConfig.test.ts"
+          cd "$engine"
+          npm ci --cache "$RUNNER_TEMP/corp-native-npm-cache" --ignore-scripts --no-audit --no-fund > "$root/evidence/npm.log" 2>&1
+          node - <<'JS'
+          const fs=require('node:fs');
+          const file='node_modules/@sinonjs/fake-timers/src/fake-timers-src.js';
+          if(JSON.parse(fs.readFileSync('node_modules/@sinonjs/fake-timers/package.json','utf8')).version!=='10.3.0')throw Error('version');
+          const source=fs.readFileSync(file,'utf8'),anchor='const originalSetTimeout = _global.setImmediate || _global.setTimeout;';
+          if(source.split(anchor).length!==2)throw Error('anchor');
+          fs.writeFileSync(file,source.replace(anchor,'const originalSetTimeout = require("node:timers").setImmediate;'));
+          JS
+          export HACK_SCRIPTS="$scripts" CORP_RESULT_DIR="$root/evidence" CORP_JOURNAL=1
+          export HACK_SEED=${TRIAL%%-*} CORP_CASE=${TRIAL#*-}
+          if [ "$CORP_ADAPTIVE_RESTART" = 1 ]; then export CORP_HORIZON=7200; fi
+          timeout --kill-after=10s 65m ./node_modules/.bin/jest --config "$engine/jest.runner-rng.config.cjs" --runInBand test/jest/NativeCorpR2AdaptiveRelease.test.ts 2>&1 | tee "$root/evidence/native.log"
+          if [ "$CORP_ADAPTIVE_RESTART" = 1 ]; then
+            timeout --kill-after=10s 5m ./node_modules/.bin/jest --config "$engine/jest.runner-rng.config.cjs" --runInBand test/jest/NativeR2AdaptiveConfig.test.ts -t 'adaptive policy native autopilot persistence' 2>&1 | tee "$root/evidence/config.log"
+            test "$(grep -c 'ADAPTIVE_NATIVE_CONFIG {' "$root/evidence/config.log")" = 5
+          else
+            gh api repos/${{ github.repository }}/actions/artifacts/"$HIST_ARTIFACT"/zip > "$root/evidence/old.zip"
+            echo "$HIST_DIGEST  $root/evidence/old.zip" | sha256sum -c
+          fi
+          python - <<'PY'
+          import json,os,zipfile
+          root=os.environ['CORP_RESULT_DIR'];case=os.environ['CORP_CASE'];name=os.environ['CORP_R2_PROFILE']
+          d=json.load(open(root+'/'+case+'.json'));r=d['result']
+          assert not r['errors'] and not r['consoleErrors']
+          receipts=[(e['pid'],json.loads(e['line'].split('R2_SWEEP_ACTIVE ',1)[1])) for e in d['logJournal'] if 'R2_SWEEP_ACTIVE ' in e['line']]
+          price=[w for w in r['workers'] if w['name']=='corp/corp-price-worker-adaptive.js']
+          if os.environ['CORP_ADAPTIVE_RESTART']=='1':
+            assert r['terminal']=='restart-observed'
+            a,b=r['restartReceipts'];assert a['kind']=='adaptive' and b['kind']=='off' and a['round']==b['round']==1
+            assert len(receipts)==2 and [p for p,x in receipts]==[a['oldPid'],a['newPid']] and all(x['name']==name for p,x in receipts)
+            assert all(p!=b['newPid'] for p,x in receipts)
+            assert len([e for e in r['cashEvents'] if e['source']=='private equity'])==1
+            print('R2_ADAPTIVE_RESTART_GATE '+json.dumps({'receipts':r['restartReceipts'],'profileReceipts':receipts,'ram':r['ramReceipt']}))
+          else:
+            old=json.loads(zipfile.ZipFile(root+'/old.zip').read(case+'.json'));o=old['result']
+            assert r['terminal']==o['terminal']=='public-dividends-observed'
+            assert d['rows']==old['rows'] and d['last']==old['last'],'full native state mismatch'
+            for k in ['cashEvents','events','spend','terminal','bestByRound','firstPublic','dividendEvents','dividendTotal','dividendOther']:assert r[k]==o[k],k
+            def worker(x):
+              x=dict(x)
+              if x['name']=='corp/corp-price-worker-adaptive.js':
+                assert x['args']==[name]
+                x['name']='corp/corp-price-worker.js';x['args']=[]
+              return x
+            assert [worker(x) for x in r['workers']]==o['workers'],'worker launch mismatch'
+            def log(x):
+              x=dict(x)
+              if x['name']=='corp/corp-price-worker-adaptive.js':x['name']='corp/corp-price-worker.js'
+              return x
+            assert [log(x) for x in d['logJournal']]==old['logJournal'],'actual log mismatch'
+            prior=[(e['pid'],json.loads(e['line'].split('R2_SWEEP_ACTIVE ',1)[1])) for e in old['logJournal'] if 'R2_SWEEP_ACTIVE ' in e['line']]
+            assert receipts==prior and (not receipts and not price if name=='none' else receipts and all(x['name']==name for p,x in receipts) and price and all(w['args']==[name] for w in price))
+            assert r['finalConfig']==r['configBytes']
+            print('R2_ADAPTIVE_EXACT_GATE '+json.dumps({'name':name,'seed':r['seed'],'rows':len(d['rows']),'nativeProfileReceipts':len(receipts),'nativePriceWorkers':len(price),'ram':r['ramReceipt'],'firstPublic':r['firstPublic'],'dividendTotal':r['dividendTotal'],'equities':[x for x in r['cashEvents'] if x['source']=='private equity']}))
+          PY
+          rm -f "$root/evidence/old.zip"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: infiltration-bootstrap-adaptive-${{ matrix.profile }}-${{ matrix.trial }}-restart${{ matrix.restart }}
+          path: evidence/
