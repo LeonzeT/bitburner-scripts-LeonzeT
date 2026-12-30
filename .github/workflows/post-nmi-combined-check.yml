@@ -14,7 +14,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-          ref: b7138914c467643387767e688f5259a598124d8a
+          ref: b3b54388e402308afc1faf800ae62813fc5f93f0
       - uses: actions/setup-node@v4
         with:
           node-version: 22.24.0
@@ -23,14 +23,15 @@ jobs:
           set -euo pipefail
           mkdir -p review-evidence
           base=298a376403402c978efcd6ad52b6fe9e9a9c3635
-          ref=b7138914c467643387767e688f5259a598124d8a
+          ref=b3b54388e402308afc1faf800ae62813fc5f93f0
           test "$(git rev-parse HEAD)" = "$ref"
-          test "$(git rev-parse HEAD^{tree})" = 8f68c25f3247f36adc0447d080fe2bd4ed4c589d
+          test "$(git rev-parse HEAD^{tree})" = 4a8852509d980be5b0fdd1ea4be46cc7b89e2ba6
           git merge-base --is-ancestor "$base" HEAD
           test "$(git diff --name-only "$base" HEAD | sort | tr '\n' ' ')" = "Infil/README-post-nmi.md Infil/adaptive-policy.js Infil/bootstrap-policy.js Infil/post-install-policy.js autopilot.js daemon/daemon.js faction-manager.js manifest.json tests/NativePostNmi.test.ts tests/NativePostNmiFrontload.test.ts tests/post-nmi-market-model.mjs tests/post-nmi-policy.mjs tests/post-nmi-sync.mjs work-for-factions.js "
           test "$(git hash-object autopilot.js)" = 753a60157db82b6cb6e77211e8e9a1a7a04e0888
-          test "$(git hash-object Infil/post-install-policy.js)" = 5564d4372f6305d35bedccabd5d5ee0cf8a8b136
-          test "$(git hash-object manifest.json)" = e03d1b2c096a95afba6f993a48a1fe4003f81285
+          test "$(git hash-object Infil/post-install-policy.js)" = 69be0d0226ab961853aef73d3b9be1130c73cc78
+          test "$(git hash-object work-for-factions.js)" = cace353fa625bce937d6233739c81671ebd1353a
+          test "$(git hash-object manifest.json)" = dfab6baaae36fa13d3a944b75b3e7c3be7dea6a4
           test "$(git hash-object Infil/direct-infil.js)" = 037b80d20940fa844e28380a55203117a684ba88
           test "$(git hash-object policies/frontload-home.js)" = 781d1a1c2bf814d182b969d3f0507a07c23be5da
           test "$(git hash-object corp/corp-autopilot.js)" = 671f52c3fd86ddfd52641c624d6587f4ab1242c6
@@ -104,6 +105,7 @@ jobs:
           test "$(grep -c 'INFIL_NATIVE_GATE {' "$root/review-evidence/infiltration.log")" = 11
           timeout --kill-after=10s 12m ./node_modules/.bin/jest --config "$engine/jest.runner-rng.config.cjs" --runInBand test/jest/NativePostNmi.test.ts test/jest/NativePostNmiFrontload.test.ts 2>&1 | tee "$root/review-evidence/post-nmi.log"
           test "$(grep -c 'POST_NMI_NATIVE_GATE {' "$root/review-evidence/post-nmi.log")" = 12
+          test "$(grep -c 'POST_NMI_FIRST_ACTION_NATIVE_GATE {' "$root/review-evidence/post-nmi.log")" = 6
           test "$(grep -c 'POST_NMI_BACKGROUND_BENEFIT ' "$root/review-evidence/post-nmi.log")" = 1
           test "$(grep -c 'POST_NMI_NATIVE_RAM_PARITY ' "$root/review-evidence/post-nmi.log")" = 1
           test "$(grep -c 'INFIL_NATIVE_GATE {' "$root/review-evidence/post-nmi.log")" = 11

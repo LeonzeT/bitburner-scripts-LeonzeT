@@ -14,7 +14,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-          ref: 11021075d627f2092c313096c23fe1fe8febdd11
+          ref: b3b54388e402308afc1faf800ae62813fc5f93f0
       - uses: actions/setup-node@v4
         with:
           node-version: 22.24.0
@@ -23,9 +23,9 @@ jobs:
           set -euo pipefail
           mkdir -p review-evidence
           base=298a376403402c978efcd6ad52b6fe9e9a9c3635
-          ref=11021075d627f2092c313096c23fe1fe8febdd11
+          ref=b3b54388e402308afc1faf800ae62813fc5f93f0
           test "$(git rev-parse HEAD)" = "$ref"
-          test "$(git rev-parse HEAD^{tree})" = 2b8aa9a377929209d11b12da2e982f1d0303a574
+          test "$(git rev-parse HEAD^{tree})" = 4a8852509d980be5b0fdd1ea4be46cc7b89e2ba6
           git diff --exit-code "$base" HEAD -- corp
           test "$(git hash-object corp/corp-autopilot.js)" = 671f52c3fd86ddfd52641c624d6587f4ab1242c6
           test "$(git hash-object corp/corp-round2-wait.js)" = 52fb223376f467444b5c584d153287713651a064
