@@ -21,3 +21,26 @@
 | 100333-10-fresh | harvest | 157806.2 | 921 | 842 | 0.000000 | 0.858590 | 425.369757 | 9665.940 |
 
 Harvest 5/5 higher common72h paid native personal dividends, but strong delays/withdrawal in earlier36h/48h in many cases, and retain alone mixed. Example BN3 control 8.573B vs combined0.06549B at36h; BN9 control71.062M vs combined114k at36h and151.593M vs4.860M at48h. BN10 late IPO controls likewise earlier cash. User overall BitNode progress requires timely cash not solely maximized ending payout. No universal rollout. Next independent [52661890539](https://github.com/LeonzeT/bitburner-scripts-LeonzeT/actions/runs/52661890539) five untouched seed100351/100357/100361/100367/100369 across BN3/5/9/10/9, exact current control vs63e563f harvest-only and combined harvest. Harvest-only deliberately preserves original stale-snapshot cadence and tax ROI until an actual elevated eligible cash-rich positive premium, no withholding. Strict raw pre-first actual elevated rate and full exact unexercised, native milestones first/1B/10B personal dividends at exact tick, same 72h common endpoint, actual native rates/ownership/paid ledger, no production changes.
+
+## Independent harvest-only versus combined holdout
+[52661890539](https://github.com/LeonzeT/bitburner-scripts-LeonzeT/actions/runs/52661890539/job/162973819382) all15 native + strict summary successful. Exact latest5b634b4 control vs63e563f source, untouched seeds100351 BN3/100357 BN5/100361 BN9/100367 BN10/100369 BN9. Same actual stored adaptive config and current reserve. Real native IPO and full prepublic exact, actual public ownership/issued/total/investor unchanged at matched observations. Harvest-only strict full raw/ledger/events/worker/log parity until actual first elevated rate, and true no-intervention entire raw exact. No withholding harvest-only. Actual native receipt readback and guard, exact native first player dividend / cumulative1B /10B tick milestones, common72h paid native totals. Combined native withholding and premium measured separately.
+
+| Node/seed | Profile | Pre-premium exact rows (harvest-only) | Actual interventions | Div36h B | 48h B | 72h B | First paid s | 1B s | 10B s |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 100351-3-fresh | control | — | 0 | 14.523499 | 372.303100 | 6492.865061 | 75752 | 79402 | 112932 |
+| 100351-3-fresh | harvest-only | 940 | 439 | 14.523499 | 426.043452 | 8444.119067 | 75752 | 79402 | 112932 |
+| 100351-3-fresh | harvest | — | 845 | 3.083292 | 410.882000 | 8234.556847 | 75752 | 115012 | 154062 |
+| 100357-5-fresh | control | — | 0 | 6.349195 | 247.635981 | 6393.942770 | 90012 | 93492 | 151162 |
+| 100357-5-fresh | harvest-only | 982 | 398 | 6.349195 | 300.227662 | 8263.218249 | 90012 | 93492 | 151162 |
+| 100357-5-fresh | harvest | — | 484 | 0.616591 | 324.133082 | 12082.624803 | 90022 | 168272 | 168322 |
+| 100361-9-fresh | control | — | 0 | 0.073169 | 0.195360 | 0.529477 | 98702 | — | — |
+| 100361-9-fresh | harvest-only | 1513 | 0 | 0.073169 | 0.195360 | 0.529477 | 98702 | — | — |
+| 100361-9-fresh | harvest | — | 325 | 0.000193 | 0.039463 | 0.254049 | 98702 | — | — |
+| 100367-10-fresh | control | — | 0 | 0.000000 | 0.000000 | 76.607112 | 179222 | 214262 | 238072 |
+| 100367-10-fresh | harvest-only | 1365 | 142 | 0.000000 | 0.000000 | 87.424873 | 179222 | 214262 | 237662 |
+| 100367-10-fresh | harvest | — | 395 | 0.000000 | 0.000000 | 77.455407 | 179222 | 234022 | 242182 |
+| 100369-9-fresh | control | — | 0 | 0.164549 | 0.522148 | 2.440523 | 95872 | 202712 | — |
+| 100369-9-fresh | harvest-only | 560 | 407 | 0.166886 | 0.525079 | 2.867899 | 95872 | 199382 | — |
+| 100369-9-fresh | harvest | — | 623 | 0.145214 | 0.515612 | 2.913470 | 95872 | 199282 | — |
+
+Harvest-only 4/4 exercised pairs higher final actual payout, fifth genuinely unexercised full exact, first payout never later and 1B/10B equal or earlier in all relevant pairs. Combined has larger payout in some cases but materially delayed early funds in BN3/5/10 and severe regression BN9 100361. Harvest-only also changes reinvestment outcomes: BN3/10 candidate end cash lower than controls, so common72h payout not enough to establish long-horizon wealth superiority. Root approved 120h paired extension [52662830857](https://github.com/LeonzeT/bitburner-scripts-LeonzeT/actions/runs/52662830857): same five seed pairs exact historical raw 72h artifact plus genuinely untouched BN3 100373 and BN10 100381, exact latest/63e563f, control and harvest-only only, 14 native arms; common36/48/72/96/120 personal dividends and native first/1B/10B/100B ticks. Historical full raw rows/end state/ledger/events/workers/logs/receipts/checkpoints/milestones verified per old artifact ID and SHA (no assumption horizon extension exact). Same no-withholding and native pre-premium parity. No production change.
