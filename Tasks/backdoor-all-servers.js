@@ -1,6 +1,8 @@
+import { backdoorShouldYield, recordBackdoorYield, guardedUiCommand } from '../Infil/post-install-policy.js'
 import { getNsDataThroughFile, getFilePath, getConfiguration, instanceCount, log, getErrorInfo } from '../helpers.js'
 
 const argsSchema = [
+    ['post-nmi-ui-cooperative', false],
     ['reserved-home-ram', 22], // Don't launch if home free ram is below this (backdoor-one.js costs ~3.6 GB)
 ];
 
@@ -83,7 +85,12 @@ export async function main(ns) {
             'ns.ps().filter(script => script.filename == ns.args[0]).map(script => script.args[0])',
             '/Temp/servers-being-backdoored.txt', [scriptPath]);
 
+        const cooperative=options['post-nmi-ui-cooperative'];
         for (const server of toBackdoor) {
+            if(cooperative&&backdoorShouldYield(ns)){
+                recordBackdoorYield(ns);
+                return log(ns,'INFO: Yielding at home between completed backdoors for a queued infiltration.');
+            }
             if (serversBeingBackdoored.includes(server)) {
                 log(ns, `INFO: ${server} already being backdoored by a prior instance, skipping.`);
                 continue;
@@ -92,8 +99,14 @@ export async function main(ns) {
             // Navigate to the target server
             notAtHome = true;
             const success = await getNsDataThroughFile(ns,
-                'ns.args.reduce((success, hop) => success && ns.singularity.connect(hop), true)',
-                '/Temp/singularity-connect-hop-to-server.txt', routes[server]);
+                cooperative?guardedUiCommand('ns.args.reduce((success, hop) => success && ns.singularity.connect(hop), true)'):'ns.args.reduce((success, hop) => success && ns.singularity.connect(hop), true)',
+                cooperative?'/Temp/singularity-connect-hop-to-server-cooperative.txt':'/Temp/singularity-connect-hop-to-server.txt', routes[server]);
+
+            if(cooperative&&backdoorShouldYield(ns)){
+                if(await getNsDataThroughFile(ns,'ns.singularity.connect(ns.args[0])',null,['home']))notAtHome=false;
+                recordBackdoorYield(ns);
+                return log(ns,'INFO: Yielding before a new backdoor for a queued infiltration.');
+            }
 
             if (!success) {
                 log(ns, `ERROR: Could not navigate to ${server}. Skipping.`, true, 'error');

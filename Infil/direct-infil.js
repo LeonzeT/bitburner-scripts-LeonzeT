@@ -214,7 +214,7 @@ export function watchGuardWindow(state,onStage=()=>{}) {
 }
 export async function runSession(doc, options) {
     const {sleep, log, waitMs = 180000, reward = "manual", company = "", autoStart = false,
-        delay = 15, runs = 1, now = Date.now, bootstrap = false, faction = "", minRep = 0, priority = false, minCash = 0, minDemand = 0, maxFinalDifficulty=0, onActive = () => {}, onPreview = () => {}, onGuardCleanup = () => {}} = options;
+        delay = 15, runs = 1, now = Date.now, bootstrap = false, faction = "", minRep = 0, priority = false, managedUi=false, minCash = 0, minDemand = 0, maxFinalDifficulty=0, onActive = () => {}, onPreview = () => {}, onGuardCleanup = () => {}} = options;
     let victoryAt = null, selectOpened = false;
     let active = null, resultLength = 0, successes = 0, completed = 0, actedAt = now(), findAt = now(),
         stageSeen = null, steps = 0, navigationAt = 0, claimed = false, justCompleted = false;
@@ -235,6 +235,9 @@ export async function runSession(doc, options) {
         failedStage:failedStage??stageDescription(observedStage),failedLevel:failedLevel??observedLevel});
     try {
     while (now() - findAt <= waitMs) {
+        // Autopilot owns only an infiltration model opened by this worker.
+        // Never adopt or cancel the player's pre-existing raid, even same company.
+        if(managedUi&&!active&&openingAt===null&&findState(doc))return navFail("Existing manual infiltration; left untouched");
         // Fresh nodes receive faction invitations during travel and startup.
         // Defer this specific prompt; never join or reject a faction from the
         // raid worker, and never dismiss unrelated error or approval dialogs.
@@ -286,6 +289,7 @@ export async function runSession(doc, options) {
                     mapSelected=true;lastNavigation="selected exact city map label";navigationSteps++;
                     navigationAt = now() + 1000;
                 } else if (priority && findUniqueButton(doc,t=>t==="Do something else simultaneously")) {
+                    if(managedUi)return navFail("Focused work appeared; left untouched");
                     if(!executeClick(findUniqueButton(doc,t=>t==="Do something else simultaneously")))
                         return navFail("Could not background existing work");
                     mapSelected=false;lastNavigation="backgrounded existing work";navigationSteps++;
@@ -407,7 +411,7 @@ export async function runSession(doc, options) {
     } finally {cleanupGuard();onGuardCleanup(()=>{});}
 }
 export async function main(ns) {
-    const f = ns.flags([["start", false], ["reward","manual"], ["faction",""], ["priority",false], ["min-rep",0], ["company",""], ["runs",1], ["delay",15], ["wait",180], ["bootstrap",false], ["min-cash",0], ["min-demand",0], ["max-final-difficulty",0], ["help",false]]);
+    const f = ns.flags([["start", false], ["reward","manual"], ["faction",""], ["priority",false], ["managed-ui",false], ["min-rep",0], ["company",""], ["runs",1], ["delay",15], ["wait",180], ["bootstrap",false], ["min-cash",0], ["min-demand",0], ["max-final-difficulty",0], ["help",false]]);
     if (f.help || f._.length || !["manual","money","rep"].includes(f.reward) || (f.reward==="rep"&&(!f.faction||!f.priority||!f.bootstrap)) ||
         !int(f.runs) || f.runs < 1 || f.runs > 100 || !Number.isFinite(f.delay) || f.delay < 10 || f.delay > 50 ||
         !Number.isFinite(f.wait) || f.wait < 10 || f.wait > 600 ||
@@ -441,7 +445,7 @@ export async function main(ns) {
     try {
         const outcome = await runSession(doc, {
             sleep: ms => ns.sleep(ms), log: msg => ns.print(msg), autoStart: f.start,
-            reward: f.reward, faction:f.faction, priority:f.priority, minRep:f["min-rep"], company: f.company, runs: f.runs, delay: f.delay, waitMs: f.wait * 1000,
+            reward: f.reward, faction:f.faction, priority:f.priority, managedUi:f["managed-ui"], minRep:f["min-rep"], company: f.company, runs: f.runs, delay: f.delay, waitMs: f.wait * 1000,
             bootstrap: f.bootstrap, minCash: f["min-cash"], onActive: s => { ownedState = s; },
             minDemand:f["min-demand"],maxFinalDifficulty:f["max-final-difficulty"], onPreview: p=>{preview=p;},onGuardCleanup: fn=>{cleanupGuard=fn;},
         });

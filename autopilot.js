@@ -1,4 +1,4 @@
-import { NMI, POST_MODE, POST_RAID, POST_GOALS, POST_FOCUS_REQUEST, seedMode, isPostNmi, readJson, raidLeaseValid, safePostWork, classifyPostBlockers, freshGoals, postPlan, sampleIncome } from '/Infil/post-install-policy.js';
+import { NMI, POST_MODE, POST_RAID, POST_GOALS, POST_FOCUS_REQUEST, POST_TRAVEL, RAID_TRAVEL_COST, safeTravelWork, choosePostTravel, seedMode, isPostNmi, readJson, raidLeaseValid, safePostWork, bladeburnerRaidBlocker, classifyPostBlockers, freshGoals, postPlan, sampleIncome } from '/Infil/post-install-policy.js';
 import { chooseBootstrapTarget, bootstrapAllowed, uiConflict, raidSafety } from '/Infil/bootstrap-policy.js';
 import { FRONTLOAD_HOME_RECORD, frontloadHomeBootstrap, frontloadCasinoArgs, frontloadAfterCasinoPass, frontloadFail, frontloadRecordInfiltration } from '/policies/frontload-home.js';
 import { corporateRequestPath, corporatePrice } from '/corp/liquidity.js';
@@ -34,6 +34,7 @@ const argsSchema = [ // The set of all command line arguments
     ['wait-for-4s-threshold', 0.9], // Set to 0 to not reset until we have 4S. If money is above this ratio of the 4S Tix API cost, don't reset until we buy it.
     ['disable-wait-for-4s', false], // If true, will doesn't wait for the 4S Tix API to be acquired under any circumstantes
     ['disable-rush-gangs', false], // Set to true to disable focusing work-for-faction on Karma until gangs are unlocked
+    ['disable-infiltration-travel', false], // Keep post-nmi raids in current city; default bounded relocation only if local sites unavailable
     ['infiltration-mode', 'off'], // off, bootstrap, post-nmi: casino seed + reachable NMI priority + post-install loop
     ['disable-casino-crimes', false], // Don't start a background crime for casino money.
     ['disable-casino', false], // Set to true to disable running the casino.js script automatically
@@ -1647,8 +1648,13 @@ export async function main(ns) {
     async function postRunningScripts(ns){return await getNsDataThroughFile(ns,'ns.ps(ns.args[0])','/Temp/post-nmi-processes-home.txt',['home']);}
     function postWrite(ns,row){ns.write(POST_RAID,JSON.stringify(row),'w')}
     async function postWork(ns){
-        if(getFreeHomeRam()<helperRam(ns,'singularity.getCurrentWork','singularity.isFocused'))return null;
-        return await getNsDataThroughFile(ns,'[ns.singularity.getCurrentWork(),ns.singularity.isFocused()]','/Temp/post-nmi-work.txt');
+        if(getFreeHomeRam()<helperRam(ns,'singularity.getCurrentWork','singularity.isFocused','singularity.isBusy'))return null;
+        return await getNsDataThroughFile(ns,'[ns.singularity.getCurrentWork(),ns.singularity.isFocused(),ns.singularity.isBusy()]','/Temp/post-nmi-work.txt');
+    }
+    async function postBladeState(ns){
+        if(!(6 in unlockedSFs)&&!(7 in unlockedSFs)&&![6,7].includes(resetInfo.currentNode))return [false,null];
+        if(getFreeHomeRam()<helperRam(ns,'bladeburner.inBladeburner','bladeburner.getCurrentAction'))return null;
+        return await getNsDataThroughFile(ns,'(()=>{const member=ns.bladeburner.inBladeburner();return [member,member?ns.bladeburner.getCurrentAction():null]})()','/Temp/post-nmi-bladeburner-action.txt');
     }
     async function keepPostRaid(ns){
         const row=readJson(ns,POST_RAID),now=Date.now();
@@ -1661,7 +1667,13 @@ export async function main(ns) {
         if(w){
             // No other worker is stopped or unfocused. Only the exact managed PID
             // is stopped at its hard deadline or after explicit opt-out.
-            if(raidLeaseValid(row,now)&&options['infiltration-mode']===POST_MODE)return true;
+            if(raidLeaseValid(row,now)&&options['infiltration-mode']===POST_MODE){
+                // If manual/native automation starts an actual BB action after
+                // admission, abort only our raid worker; never stop their action.
+                const state=await postBladeState(ns);
+                if(!Array.isArray(state)||state[0]!==true||!state[1])return true;
+                postExplain(ns,'raid cancelled for Bladeburner',bladeburnerRaidBlocker(state,resetInfo.currentNode));
+            }
             await getNsDataThroughFile(ns,'ns.kill(ns.args[0])','/Temp/post-nmi-timeout.txt',[row.pid]);return true;
         }
         const telemetry=readJson(ns,'/Temp/infiltration-last.json');
@@ -1701,7 +1713,7 @@ export async function main(ns) {
         }
         const ram=getScriptRamSafe(seedInfilWorker);
         if(!ram)return postDeferred(ns,'solver unavailable','sync Infil/direct-infil.js');
-        if(getFreeHomeRam()<Math.max(ram,helperRam(ns,'ps'),helperRam(ns,'singularity.getCurrentWork','singularity.isFocused')))return postDeferred(ns,'waiting for helper RAM','raid/process/work query');
+        if(getFreeHomeRam()<Math.max(ram,helperRam(ns,'ps'),helperRam(ns,'singularity.getCurrentWork','singularity.isFocused','singularity.isBusy')))return postDeferred(ns,'waiting for helper RAM','raid/process/work query');
         const moneySources=await getPlayerMoneySources(ns),measurement=sampleIncome(postIncome,moneySources?.sinceInstall,now);postIncome=measurement.sample;
         // Refresh every selected potential faction's reputation from native state,
         // rather than trade for already-satisfied or no-longer-joined goals.
@@ -1713,7 +1725,7 @@ export async function main(ns) {
         const state=await postWork(ns);
         // Keep the original NMI goal advertisement even when a focused action
         // is running. It only influences a future owned faction-worker action.
-        const safe=Array.isArray(state)&&safePostWork(state[0],state[1]);
+        const safe=Array.isArray(state)&&state.length===3&&typeof state[2]==='boolean'&&safePostWork(state[0],state[1],state[2]);
         const planArgs={player,installed:installedAugmentations,rows,telemetry:readJson(ns,'/Temp/infiltration-last.json'),now,epoch:resetInfo.lastAugReset,
             moneyMult:bitNodeMults?.InfiltrationMoney,repMult:bitNodeMults?.InfiltrationRep,incomeRate:measurement.rate,idleFallback:safe};
         let plan;
@@ -1724,6 +1736,11 @@ export async function main(ns) {
             const priority=postPlan({...planArgs,rows:nmiRows,idleFallback:false});
             plan=priority.goal?.aug===NMI?priority:postPlan(planArgs);
         }else plan=postPlan(planArgs);
+        let relocation=null;
+        if(!options['disable-infiltration-travel']&&plan.action==='defer'&&safe&&safeTravelWork(state[0],state[1],state[2])){
+            relocation=choosePostTravel(planArgs,{reserve:Number(ns.read('reserve.txt')||0),record:readJson(ns,POST_TRAVEL),epoch:resetInfo.lastAugReset,nodeReset:resetInfo.lastNodeReset,now,installedNmi:installed});
+            if(relocation)plan=relocation.plan;
+        }
         if(!installed){
             // Advertise a freshly feasible NMI raid to the tagged faction worker.
             // It can choose unfocused on its NEXT owned action; do not un-focus
@@ -1739,20 +1756,40 @@ export async function main(ns) {
         let adopted=false;postWrite(ns,base);
         try{
             const maturity=Math.max(daemonStartTime,postStarted);
-            // Membership is authoritative; an inactive but untagged worker
-            // cannot be safely admitted (it may reach 100 and join mid-raid).
-            const inactiveBB=(7 in unlockedSFs)&&getFreeHomeRam()>=helperRam(ns,'bladeburner.inBladeburner')&&(await getNsDataThroughFile(ns,'ns.bladeburner.inBladeburner()','/Temp/post-nmi-bladeburner.txt'))===false;
+            // Actual native action is authoritative, not membership. Even a
+            // manual action with no controller process must be preserved.
+            const bbState=await postBladeState(ns),bbBlocker=bladeburnerRaidBlocker(bbState,resetInfo.currentNode);
+            if(bbBlocker)return postDeferred(ns,'waiting for Bladeburner',bbBlocker);
+            const inactiveBB=bbState[0]===false,idleBB=bbState[0]===true;
             const drainUntil=Date.now()+5000;
             while(true){
                 const running=await postRunningScripts(ns);
-                const blockers=classifyPostBlockers(running,{daemonMature:Date.now()-maturity>=60000,bladeburnerInactive:inactiveBB});
-                if(blockers.hard.length){postExplain(ns,"waiting for active UI controller",blockers.hard.join(", ")+(inactiveBB&&blockers.hard.some(f=>f.endsWith("bladeburner.js"))?" (inactive legacy controller; restart managed scripts)":""));return false;}
+                const blockers=classifyPostBlockers(running,{daemonMature:Date.now()-maturity>=60000,bladeburnerInactive:inactiveBB,bladeburnerIdle:idleBB});
+                if(blockers.hard.length){postExplain(ns,"waiting for active UI controller",blockers.hard.join(", ")+((inactiveBB||idleBB)&&blockers.hard.some(f=>f.endsWith("bladeburner.js"))?" (untagged controller; restart managed scripts)":""));return false;}
                 if(!blockers.soft.length)break;
-                if(Date.now()>=drainUntil){postExplain(ns,"waiting for transient UI work",blockers.soft.join(", "));return false;}
+                if(Date.now()>=drainUntil){
+                    // A tagged sequential backdoor batch may take minutes. Leave
+                    // one short-lived request for its next safe home boundary.
+                    if(running.some(p=>/(?:^|\/)backdoor-all-servers\.js$/i.test(p.filename)&&p.args?.includes('--post-nmi-ui-cooperative')))base.backdoorWaiting=true;
+                    postExplain(ns,"waiting for transient UI work",blockers.soft.join(", "));return false;
+                }
                 await ns.sleep(250);
             }
-            const recheck=await postWork(ns);if(!Array.isArray(recheck)||!safePostWork(recheck[0],recheck[1]))return postDeferred(ns,'waiting for idle UI','work changed during admission');
-            const live=await getPlayerInfo(ns);if(live.city!==player.city)return postDeferred(ns,'replanning after travel',live.city);
+            const recheck=await postWork(ns);if(!Array.isArray(recheck)||recheck.length!==3||typeof recheck[2]!=='boolean'||!safePostWork(recheck[0],recheck[1],recheck[2]))return postDeferred(ns,'waiting for idle UI','work changed during admission');
+            let live=await getPlayerInfo(ns);if(live.city!==player.city)return postDeferred(ns,'replanning after travel',live.city);
+            if(relocation){
+                if(!safeTravelWork(recheck[0],recheck[1],recheck[2]))return postDeferred(ns,'waiting for compatible travel work','no class/company travel');
+                if(getFreeHomeRam()<helperRam(ns,'getPlayer','singularity.getCurrentWork','singularity.isFocused','singularity.isBusy','singularity.travelToCity','bladeburner.inBladeburner','bladeburner.getCurrentAction'))return postDeferred(ns,'waiting for helper RAM','safe travel');
+                const receipt={epoch:resetInfo.lastAugReset,nodeReset:resetInfo.lastNodeReset,from:player.city,to:relocation.city,time:Date.now(),success:false};
+                // Record one bounded attempt even on failure. The arming lease
+                // suppresses tagged WFF/BB calls while checking live state.
+                ns.write(POST_TRAVEL,JSON.stringify(receipt),'w');
+                const moved=await getNsDataThroughFile(ns,'(()=>{const p=ns.getPlayer(),w=ns.singularity.getCurrentWork(),r=Number(ns.read("reserve.txt")||0);if(p.city!==ns.args[0]||!Number.isFinite(r)||r<0||p.money-r<2*ns.args[2]||ns.singularity.isFocused()||(w===null?ns.singularity.isBusy():!["CRIME","FACTION"].includes(w.type))||(ns.bladeburner.inBladeburner()&&ns.bladeburner.getCurrentAction()!==null))return false;return ns.singularity.travelToCity(ns.args[1])})()','/Temp/post-nmi-safe-travel.txt',[player.city,relocation.city,RAID_TRAVEL_COST]);
+                live=await getPlayerInfo(ns);
+                if(moved!==true||live.city!==relocation.city)return postDeferred(ns,'infiltration travel deferred','native travel or destination check failed');
+                ns.write(POST_TRAVEL,JSON.stringify({...receipt,success:true}),'w');
+                log(ns,'INFO: Infiltration relocated from '+player.city+' to ' +relocation.city+' for '+plan.target.name+' ($200k; local sites unavailable)',true);
+            }
             if(!raidSafety(live,plan.target,{damageMultiplier:installedAugmentations.includes('SoA - phyzical WKS harmonizer')?.5:1}).safe)return postDeferred(ns,'replanning after safety change',plan.target.name);
             let repBefore=null;
             if(plan.goal){
@@ -1769,7 +1806,7 @@ export async function main(ns) {
             // If no faction worker is managing an action, an explicitly idle
             // player can train/earn karma in the background. Never interrupt a
             // user or another worker, and use native (unfocused) crime APIs.
-            if(recheck[0]===null&&!(await postRunningScripts(ns)).some(p=>/(?:^|\/)work-for-factions\.js$/i.test(p.filename))&&
+            if(recheck[0]===null&&!idleBB&&!(await postRunningScripts(ns)).some(p=>/(?:^|\/)work-for-factions\.js$/i.test(p.filename))&&
                 !options['disable-casino-crimes']&&getFreeHomeRam()>=helperRam(ns,'singularity.getCrimeStats','singularity.getCrimeChance','singularity.getCurrentWork','singularity.commitCrime')){
                 try{
                     const crimeNames=['Shoplift','Mug','Rob Store','Larceny','Deal Drugs','Homicide'];
@@ -1778,7 +1815,9 @@ export async function main(ns) {
                 }catch{/* Optional background benefit; raid can still run. */}
             }
             if(getFreeHomeRam()<ram)return postDeferred(ns,'waiting for helper RAM','solver launch');
-            const args=['--bootstrap','--priority','--start','--reward',plan.mode,'--company',plan.target.name,'--runs',1,
+            const finalBB=await postBladeState(ns),finalBBBlocker=bladeburnerRaidBlocker(finalBB,resetInfo.currentNode);
+            if(finalBBBlocker)return postDeferred(ns,'waiting for Bladeburner',finalBBBlocker);
+            const args=['--bootstrap','--priority','--managed-ui','--start','--reward',plan.mode,'--company',plan.target.name,'--runs',1,
                 '--min-demand',Math.max(.5,plan.target.optimal.minimumActualDemand-.02),'--max-final-difficulty',plan.target.safety.maxFinalDifficulty,'--wait',60];
             if(plan.mode==='rep')args.push('--faction',plan.goal.faction,'--min-rep',Math.max(1,Math.min(plan.minReward,Math.ceil(plan.goal.required-repBefore))));
             else args.push('--min-cash',plan.minReward);

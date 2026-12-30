@@ -25,6 +25,7 @@ import { PlayerOwnedAugmentation } from "../../src/Augmentation/PlayerOwnedAugme
 import { AugmentationName } from "../../src/Augmentation/Enums";
 import { FactionName } from "../../src/Faction/Enums";
 import { Factions } from "../../src/Faction/Factions";
+import { BladeburnerContractName } from "../../src/Bladeburner/Enums";
 import { Crimes } from "../../src/Crime/Crimes";
 import { CrimeType } from "../../src/Crime/Enums";
 import { calculateReward } from '../../src/Infiltration/formulas/game';
@@ -415,16 +416,15 @@ test('native BN11 AP continues five managed raids and defers optional BB join at
  }finally{obs?.restore();killAll();jest.useRealTimers()}
 },150000);
 
-test('native BN11 AP does not displace actual active Bladeburner membership',async()=>{
+test('native BN11 AP admits joined but genuinely idle cooperative Bladeburner while work remains active',async()=>{
  let obs:any;try{
- await initPost({node:11,combat:120});installMode();
+ const f=await initPost({node:11,combat:120});installMode();
  root().writeToScriptFile('fixture-bb-join.js' as ScriptFilePath,'export async function main(ns){ns.bladeburner.joinBladeburnerDivision()}');
  launch('fixture-bb-join.js');expect(await advancePost(()=>!!Player.bladeburner,10000)).toBe(true);
  const bb=launch('bladeburner/bladeburner.js',bbTag);
- obs=postObserve();launch('autopilot.js',args());await advancePost(()=>false,95000);
- expect(obs.raids).toHaveLength(0);expect(Player.bladeburner).toBeTruthy();expect(workerScripts.has(bb.pid)).toBe(true);
- expect(obs.logs.some((s:string)=>s.includes('waiting for active UI controller')&&s.includes('bladeburner'))).toBe(true);
- postGate('active-bb-control',obs);
+ obs=postObserve();launch('autopilot.js',args());const x=await waitPost(obs);
+ expect(x.work).toBe(f.work);expect(Player.currentWork).toBe(f.work);expect(Player.bladeburner!.action).toBeNull();expect(workerScripts.has(bb.pid)).toBe(true);
+ postGate('joined-idle-bb-native-work-preserved',obs);
  }finally{obs?.restore();killAll();jest.useRealTimers()}
 },120000);
 
@@ -521,13 +521,13 @@ test('native WFF crime lease race returns bounded deferral then resumes without 
  let armed=false;
  h.writeToScriptFile=function(name:any,...args:any[]){
    const result=original.call(this,name,...args);
-   if(!armed&&String(name).replace(/^\//,'')==='Temp/wff-singularity-commitCrime.txt.js'){
+   if(!armed&&String(name).replace(/^\//,'')==='Temp/wff-singularity-commitCrime-bb-safe.txt.js'){
      armed=true;const stamp=Date.now();h.writeToTextFile(postFile,JSON.stringify({version:1,phase:'active',pid:42,epoch:Player.lastAugReset,nodeReset:Player.lastNodeReset,started:stamp,until:stamp+90000}));
    }
    return result;
  };
  const wf=launch('work-for-factions.js',['--post-nmi-ui-cooperative','--crime-focus','--fast-crimes-only','--no-tail-windows','--no-bladeburner-check','--no-studying','--no-coding-contracts']);
- const resultFile='Temp/wff-singularity-commitCrime.txt' as TextFilePath;
+ const resultFile='Temp/wff-singularity-commitCrime-bb-safe.txt' as TextFilePath;
  expect(await advancePost(()=>armed&&h.textFiles.get(resultFile)?.text==='false',45000)).toBe(true);
  expect(Player.currentWork).toBeNull();await advancePost(()=>false,7000);expect(workerScripts.has(wf.pid)).toBe(true);expect(Player.currentWork).toBeNull();
  h.writeToTextFile(postFile,'');expect(await advancePost(()=>Player.currentWork?.type==='CRIME',45000)).toBe(true);expect(workerScripts.has(wf.pid)).toBe(true);
@@ -535,3 +535,185 @@ test('native WFF crime lease race returns bounded deferral then resumes without 
  obs=postObserve();postGate('wff-commit-lease-race-bounded',obs);
  }finally{if(h&&original)h.writeToScriptFile=original;obs?.restore();killAll();jest.useRealTimers()}
 },120000);
+
+async function joinNativeBb(){
+ root().writeToScriptFile('fixture-bb-join.js' as ScriptFilePath,'export async function main(ns){ns.bladeburner.joinBladeburnerDivision()}');
+ launch('fixture-bb-join.js');expect(await advancePost(()=>!!Player.bladeburner,10000)).toBe(true);
+}
+async function startNativeTracking(){
+ root().writeToScriptFile('fixture-bb-track.js' as ScriptFilePath,'export async function main(ns){ns.bladeburner.startAction("Contracts","Tracking")}');
+ launch('fixture-bb-track.js');expect(await advancePost(()=>Player.bladeburner?.action?.name==='Tracking',10000)).toBe(true);
+}
+test('native actual BB contract preserved without controller, naturally exhausts then AP raids then BB resumes',async()=>{
+ let obs:any;try{
+ await initPost({installed:true,node:11,combat:120,goal:AugmentationName.BitWire,work:false});installMode();await joinNativeBb();
+ const bb=Player.bladeburner!;
+ // Native fixture has one real remaining contract; completion is engine-owned.
+ bb.contracts[BladeburnerContractName.Tracking].count=1;await startNativeTracking();
+ const before=bb.action,remaining=bb.actionTimeToComplete;expect(remaining).toBeGreaterThan(0);
+ obs=postObserve();launch('autopilot.js',args());await advancePost(()=>false,75000);
+ expect(obs.raids).toHaveLength(0);expect(bb.action).toEqual(before);expect(obs.logs.some((s:string)=>s.includes('active Bladeburner Tracking'))).toBe(true);
+ bb.processAction(remaining+1);bb.processAction(1);expect(bb.contracts[BladeburnerContractName.Tracking].count).toBeLessThanOrEqual(0);expect(bb.action).toBeNull();
+ const x=await waitPost(obs);expect(x.work).toBeNull();expect(x.args).toContain('--managed-ui');expect(Player.currentWork).toBeNull();
+ const controller=launch('bladeburner/bladeburner.js',bbTag);
+ expect(await advancePost(()=>readPost()?.phase==='closed',10000)).toBe(true);
+ expect(await advancePost(()=>bb.action!==null,45000)).toBe(true);expect(workerScripts.has(controller.pid)).toBe(true);
+ postGate('native-contract-exhaust-raid-bb-resume',obs);
+ }finally{obs?.restore();killAll();jest.useRealTimers()}
+},150000);
+
+test('native installed NMI and joined idle BB sustain three successive raids while same crime progresses',async()=>{
+ let obs:any;try{
+ const f=await initPost({installed:true,node:11,combat:120,goal:AugmentationName.BitWire,work:true});installMode();await joinNativeBb();
+ const bb=launch('bladeburner/bladeburner.js',bbTag);obs=postObserve();launch('autopilot.js',args());
+ for(let i=1;i<=3;i++){
+  const x=await waitPost(obs,i);expect(x.work).toBe(f.work);expect(Player.bladeburner!.action).toBeNull();expect(workerScripts.has(bb.pid)).toBe(true);
+  const oldCycles=f.work!.cyclesWorked;Player.processWork(5);expect(f.work!.cyclesWorked).toBeGreaterThan(oldCycles);
+  // Synthetic headless observer boundary; browser fixture validates actual UI payouts.
+  const ticket=readPost();Factions[f.faction].playerReputation+=200;
+  root().writeToTextFile('Temp/infiltration-last.json' as TextFilePath,JSON.stringify({pid:x.pid,start:ticket.started,ended:Date.now(),completed:1,successes:5,demand:1,floors:5}));
+  expect(await advancePost(()=>readPost()?.phase==='closed',10000)).toBe(true);
+  launch('fixture-post-goal.js',[f.faction,AugmentationName.BitWire]);expect(await advancePost(()=>readGoals()?.rows[0]?.rep>=200*i,5000)).toBe(true);
+ }
+ postGate('post-nmi-joined-idle-bb-three-raids',obs);
+ }finally{obs?.restore();killAll();jest.useRealTimers()}
+},150000);
+
+test('native manual BB action appearing inside a lease cancels owned raid only',async()=>{
+ let obs:any;try{
+ await initPost({installed:true,node:11,combat:120,goal:AugmentationName.BitWire,work:false});installMode();await joinNativeBb();
+ // Explicit hanging worker fixture isolates exact managed PID cancellation.
+ root().writeToScriptFile('Infil/direct-infil.js' as ScriptFilePath,'export async function main(ns){while(true)await ns.sleep(1000)}');
+ obs=postObserve(false,true);launch('autopilot.js',args());const x=await waitPost(obs);expect(workerScripts.has(x.pid)).toBe(true);expect(Player.bladeburner!.action).toBeNull();
+ await startNativeTracking();const actual=Player.bladeburner!.action;
+ expect(await advancePost(()=>!workerScripts.has(x.pid),10000)).toBe(true);expect(Player.bladeburner!.action).toEqual(actual);
+ postGate('manual-native-bb-during-lease-owned-raid-stopped',obs);
+ }finally{obs?.restore();killAll();jest.useRealTimers()}
+},120000);
+
+test.each([6,7])('native BB-primary BN%s preserves idle actual membership over infiltration',async node=>{
+ let obs:any;try{
+ await initPost({node,combat:120,work:true});installMode();await joinNativeBb();
+ obs=postObserve();launch('autopilot.js',args());await advancePost(()=>false,95000);
+ expect(obs.raids).toHaveLength(0);expect(Player.bladeburner).toBeTruthy();expect(obs.logs.some((s:string)=>s.includes('Bladeburner-primary BitNode'))).toBe(true);
+ postGate('primary-member-idle-preserved-'+node,obs);
+ }finally{obs?.restore();killAll();jest.useRealTimers()}
+},120000);
+
+test('native AP relocates from impossible Chongqing once, costs actual $200k, preserves crime',async()=>{
+ let obs:any;const original=Player.travel;const moves:any[]=[];
+ try{
+ const f=await initPost({node:11,combat:90,work:true});installMode();Player.city='Chongqing' as any;
+ Player.travel=function(city:any){const before=this.money,work=this.currentWork,from=this.city;const ok=original.call(this,city);if(ok)moves.push({from,to:city,cost:before-this.money,sameWork:work===this.currentWork});return ok;};
+ obs=postObserve();launch('autopilot.js',args());const x=await waitPost(obs);
+ expect(moves).toHaveLength(1);expect(moves[0].from).toBe('Chongqing');expect(moves[0].to).not.toBe('Chongqing');expect(moves[0].cost).toBe(200000);expect(moves[0].sameWork).toBe(true);expect(x.work).toBe(f.work);
+ const firstCity=Player.city;const receipt=JSON.parse(root().textFiles.get('Temp/post-nmi-travel.txt' as TextFilePath)!.text);expect(receipt.success).toBe(true);expect(receipt.to).toBe(firstCity);
+ // Synthetic user movement back to unavailable city tests the cooldown;
+ // do not manufacture a second game travel charge.
+ Player.city='Chongqing' as any;await advancePost(()=>false,120000);expect(moves).toHaveLength(1);expect(Player.city).toBe('Chongqing');
+ console.log('NATIVE_TRAVEL_GATE '+JSON.stringify(moves));postGate('native-chongqing-paid-travel-cooldown',obs);
+ }finally{Player.travel=original;obs?.restore();killAll();jest.useRealTimers()}
+},150000);
+
+test.each([{kind:'surplus-insufficient',money:300000,optOut:false},{kind:'explicit-opt-out',money:6e9,optOut:true},{kind:'focus-control',money:6e9,focused:true,optOut:false}])('native no unsafe travel: $kind',async c=>{
+ let obs:any;try{
+ await initPost({node:11,combat:90,work:true,money:c.money,focused:!!c.focused});installMode();Player.city='Chongqing' as any;
+ obs=postObserve();launch('autopilot.js',[...args(),...(c.optOut?['--disable-infiltration-travel']:[])]);await advancePost(()=>false,95000);
+ expect(Player.city).toBe('Chongqing');expect(obs.raids).toHaveLength(0);expect(root().textFiles.get('Temp/post-nmi-travel.txt' as TextFilePath)?.text||'').toBe('');
+ postGate('no-unsafe-travel-'+c.kind,obs);
+ }finally{obs?.restore();killAll();jest.useRealTimers()}
+},120000);
+
+test('native guarded WFF travel hold refuses city conflict then releases on expiry',async()=>{
+ try{
+ await initPost({work:false});const stamp=Date.now();
+ root().writeToTextFile('Temp/post-nmi-travel.txt' as TextFilePath,JSON.stringify({epoch:Player.lastAugReset,nodeReset:Player.lastNodeReset,from:'Chongqing',to:'Sector-12',time:stamp,success:true}));
+ root().writeToScriptFile('fixture-wff-travel-held.js' as ScriptFilePath,`import {getNsDataThroughFile} from '/helpers.js';import {guardedWffTravelCommand} from '/Infil/post-install-policy.js';export async function main(ns){const x=await getNsDataThroughFile(ns,guardedWffTravelCommand(),'/Temp/wff-singularity-travelToCity-held.txt',[ns.args[0],ns.args[1]]);ns.write('Temp/travel-hold-control.txt',JSON.stringify(x),'w')}`);
+ const epoch=Player.lastAugReset,p=launch('fixture-wff-travel-held.js',['Aevum',epoch]);expect(await advancePost(()=>!workerScripts.has(p.pid),10000)).toBe(true);expect(root().textFiles.get('Temp/travel-hold-control.txt' as TextFilePath)!.text).toBe('false');
+ jest.setSystemTime(stamp+120001);const q=launch('fixture-wff-travel-held.js',['Aevum',epoch]);expect(await advancePost(()=>!workerScripts.has(q.pid),10000)).toBe(true);expect(Player.city).toBe('Aevum');expect(root().textFiles.get('Temp/travel-hold-control.txt' as TextFilePath)!.text).toBe('true');noErrors();
+ console.log('NATIVE_TRAVEL_HOLD_GATE passed');
+ }finally{killAll();jest.useRealTimers()}
+},120000);
+
+function startCoopDaemon(){
+ return launch('daemon/daemon.js',['--post-nmi-ui-cooperative','--no-tail-windows','--initial-study-time',5,'--initial-hack-xp-time',0,'--disable-hacknet','--disable-stock-manipulation','--disable-script','/work-for-factions.js','--disable-script','/stocks/stockmaster.js','--disable-script','bladeburner/bladeburner.js','--disable-script','go.js','--disable-script','stats.js','--disable-script','spend-hacknet-hashes.js','--disable-script','/sleeve/sleeve.js','--disable-script','/gangs/gangs.js']);
+}
+test.each(['native-crime','native-bb-action'])('native cooperative daemon fresh startup preserves %s and city',async kind=>{
+ const originalLog=RunningScript.prototype.log;const logs:string[]=[];
+ try{
+ await initPost({node:11,combat:120,work:kind==='native-crime'});
+ if(kind==='native-bb-action'){await joinNativeBb();await startNativeTracking();}
+ const work=Player.currentWork,action=Player.bladeburner?.action,city=Player.city;
+ RunningScript.prototype.log=function(t){originalLog.call(this,t);if(this.filename==='daemon/daemon.js')logs.push(String(t));};
+ const d=startCoopDaemon();expect(await advancePost(()=>logs.some(s=>s.includes('Skipping cooperative initial study')),45000)).toBe(true);
+ await advancePost(()=>false,10000);expect(Player.currentWork).toBe(work);expect(Player.bladeburner?.action).toEqual(action);expect(Player.city).toBe(city);expect(workerScripts.has(d.pid)).toBe(true);
+ noErrors();console.log('NATIVE_COOP_KICKSTART_GATE '+JSON.stringify({kind,city,work:work?.type,bb:action?.name,preserved:true}));
+ }finally{RunningScript.prototype.log=originalLog;killAll();jest.useRealTimers()}
+},120000);
+
+test.each([false,true])('native cooperative idle startup actually studies, preserves user switch=%s',async manualSwitch=>{
+ const originalLog=RunningScript.prototype.log;const logs:string[]=[];
+ try{
+ await initPost({node:11,combat:90,work:false});expect(Player.currentWork).toBeNull();
+ RunningScript.prototype.log=function(t){originalLog.call(this,t);if(this.filename==='daemon/daemon.js')logs.push(String(t));};
+ const d=startCoopDaemon();expect(await advancePost(()=>Player.currentWork?.type==='CLASS',45000)).toBe(true);
+ expect(Player.city).toBe('Volhaven');expect(Player.focus).toBe(false);const classWork=Player.currentWork;
+ let switched:any=null;
+ if(manualSwitch){root().writeToScriptFile('fixture-manual-switch.js' as ScriptFilePath,'export async function main(ns){ns.singularity.commitCrime("Shoplift",false)}');launch('fixture-manual-switch.js');expect(await advancePost(()=>Player.currentWork?.type==='CRIME',5000)).toBe(true);switched=Player.currentWork;}
+ expect(await advancePost(()=>logs.some(s=>s.includes('Skipping XP cycle')||s.includes('Running Hack XP-focused cycles'))||(!manualSwitch&&Player.currentWork===null),20000)).toBe(true);
+ await advancePost(()=>false,10000);
+ if(manualSwitch)expect(Player.currentWork).toBe(switched);else expect(Player.currentWork).toBeNull();
+ expect(Player.currentWork).not.toBe(classWork);expect(workerScripts.has(d.pid)).toBe(true);noErrors();
+ console.log('NATIVE_COOP_KICKSTART_GATE '+JSON.stringify({kind:'idle-study',manualSwitch,city:Player.city,finalWork:Player.currentWork?.type||null}));
+ }finally{RunningScript.prototype.log=originalLog;killAll();jest.useRealTimers()}
+},120000);
+
+test.each([false,true])('native tagged WFF protects actual active BB without Simulacrum, permits both with=%s',async simulacrum=>{
+ let obs:any;try{
+ await initPost({node:11,combat:120,work:false});installMode();await joinNativeBb();
+ if(simulacrum)Player.augmentations.push(new PlayerOwnedAugmentation(AugmentationName.BladesSimulacrum));
+ await startNativeTracking();const nativeAction=Player.bladeburner!.action;
+ const wf=launch('work-for-factions.js',['--post-nmi-ui-cooperative','--crime-focus','--fast-crimes-only','--no-tail-windows','--no-studying','--no-coding-contracts']);
+ if(simulacrum){expect(await advancePost(()=>Player.currentWork!==null,45000)).toBe(true);expect(Player.bladeburner!.action).toEqual(nativeAction);}
+ else{await advancePost(()=>false,25000);expect(Player.currentWork).toBeNull();expect(Player.bladeburner!.action).toEqual(nativeAction);}
+ expect(workerScripts.has(wf.pid)).toBe(true);noErrors();obs=postObserve();postGate('wff-active-bb-simulacrum-'+simulacrum,obs);
+ }finally{obs?.restore();killAll();jest.useRealTimers()}
+},120000);
+
+test('native WFF atomic guard defers new work if actual BB action begins before call',async()=>{
+ let obs:any;try{
+ await initPost({node:11,combat:120,work:false});installMode();await joinNativeBb();await startNativeTracking();
+ root().writeToScriptFile('fixture-wff-bb-work.js' as ScriptFilePath,`import {getNsDataThroughFile} from '/helpers.js';import {guardedWffWorkCommand} from '/Infil/post-install-policy.js';export async function main(ns){const result=await getNsDataThroughFile(ns,guardedWffWorkCommand("ns.singularity.commitCrime(ns.args[0],false)",ns.args[1]),'/Temp/wff-singularity-commitCrime-bb-safe.txt',[ns.args[0]]);ns.write('Temp/wff-bb-work-result.txt',JSON.stringify(result),'w')}`);
+ const action=Player.bladeburner!.action,p=launch('fixture-wff-bb-work.js',['Shoplift',false]);expect(await advancePost(()=>!workerScripts.has(p.pid),10000)).toBe(true);
+ expect(root().textFiles.get('Temp/wff-bb-work-result.txt' as TextFilePath)!.text).toBe('false');expect(Player.currentWork).toBeNull();expect(Player.bladeburner!.action).toEqual(action);
+ obs=postObserve();postGate('atomic-wff-active-bb-work-guard',obs);
+ }finally{obs?.restore();killAll();jest.useRealTimers()}
+},120000);
+
+test.each([true,false])('native backdoor worker completes current child then yields only when tagged=%s',async cooperative=>{
+ try{
+ await initPost({node:11,combat:120,work:false});
+ Player.exp.hacking=100000;Player.updateSkillLevels();
+ const first=GetServerOrThrow('n00dles'),second=GetServerOrThrow('foodnstuff');
+ for(const s of [first,second]){s.hasAdminRights=true;s.backdoorInstalled=false;}
+ const logs:string[]=[];const logOld=RunningScript.prototype.log;RunningScript.prototype.log=function(t){logOld.call(this,t);if(this.filename.includes('backdoor'))logs.push(String(t));}; const worker=launch('Tasks/backdoor-all-servers.js',cooperative?['--post-nmi-ui-cooperative']:[]);
+ const child=()=>[...workerScripts.values()].find(w=>w.name.endsWith('backdoor-all-servers.js.backdoor-one.js'));
+ if(!(await advancePost(()=>!!child(),20000))){RunningScript.prototype.log=logOld;throw Error(JSON.stringify({logs,errors:ErrorState.Errors.map(x=>({script:x.scriptName,message:x.message})),neighbors:root().serversOnNetwork,first,second}));}RunningScript.prototype.log=logOld;
+ const initial=child()!,target=String(initial.scriptRef.args[0]),server=GetServerOrThrow(target);
+ expect(server.backdoorInstalled).toBe(false);expect(Player.currentServer).toBe(target);
+ const now=Date.now();root().writeToTextFile(postFile,JSON.stringify({version:1,phase:'closed',pid:999,epoch:Player.lastAugReset,nodeReset:Player.lastNodeReset,started:now-5000,ended:now,next:now+30000,until:now+85000,backdoorWaiting:true}));
+ expect(workerScripts.has(initial.pid)).toBe(true);
+ expect(await advancePost(()=>!workerScripts.has(worker.pid),120000)).toBe(true);
+ expect(server.backdoorInstalled).toBe(true);expect(Player.currentServer).toBe('home');
+ const remain=target==='n00dles'?second:first;
+ const receipt=root().textFiles.get('Temp/post-nmi-backdoor-yield.txt' as TextFilePath)?.text;
+ if(cooperative){expect(remain.backdoorInstalled).toBe(false);expect(receipt).toBeTruthy();
+  // The actual next native batch resumes after the short hold, rather
+  // than permanently starving remaining faction/backdoor targets.
+  jest.setSystemTime(Date.now()+45001);const resumed=launch('Tasks/backdoor-all-servers.js',['--post-nmi-ui-cooperative']);expect(await advancePost(()=>!workerScripts.has(resumed.pid),120000)).toBe(true);
+ }
+ else expect(receipt||'').toBe('');
+ expect(remain.backdoorInstalled).toBe(true);expect(Player.currentServer).toBe('home');noErrors();
+ console.log('NATIVE_BACKDOOR_YIELD_GATE '+JSON.stringify({cooperative,target,remaining:remain.hostname,completed:true,resumed:true}));
+ }finally{killAll();jest.useRealTimers()}
+},150000);

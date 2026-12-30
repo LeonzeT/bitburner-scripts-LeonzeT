@@ -1,4 +1,4 @@
-import { bladeburnerJoinDeferred, guardedBladeburnerJoin, reachableNmiProspect, readJson, savedPostMode, POST_GOALS, NMI } from '/Infil/post-install-policy.js';
+import { bladeburnerJoinDeferred, guardedBladeburnerJoin, guardedBladeburnerCommand, reachableNmiProspect, readJson, savedPostMode, POST_GOALS, POST_TRAVEL, postTravelCooldown, NMI } from '/Infil/post-install-policy.js';
 import { log, disableLogs, getConfiguration, instanceCount, getNsDataThroughFile, getFilePath, getActiveSourceFiles, formatNumberShort, formatDuration } from '/helpers.js'
 
 const cityNames = ["Sector-12", "Aevum", "Volhaven", "Chongqing", "New Tokyo", "Ishima"];
@@ -173,6 +173,9 @@ const getMaxKeyValue = (dict, filteredKeys = null) => (filteredKeys || Object.ke
 /** @param {NS} ns
  * The main loop that decides what we should be doing in bladeburner. */
 async function mainLoop(ns) {
+    // Existing native BB actions keep processing. We only defer newly issued
+    // action/relocation/UI commands during an active lease or reachable NMI request.
+    if(options['post-nmi-ui-cooperative']&&bladeburnerJoinDeferred(ns,resetInfo.lastAugReset,resetInfo.currentNode))return;
     // ── Optimization: batch getRank + isBusy into one call (was 2 separate spawns) ──
     // Skip isBusy when haveSimulacrum/ignore-busy-status — avoids a singularity call we don't need.
     const [rank, busy] = (haveSimulacrum || options['ignore-busy-status'])
@@ -205,6 +208,7 @@ async function mainLoop(ns) {
     const nextBlackOp = remainingBlackOpsNames.length === 0 ? null : remainingBlackOpsNames[0];
     // If we have completed the last bladeburner operation notify the user that they can leave the BN
     if (nextBlackOp == null && !lastBlackOpComplete) {
+        if(options['post-nmi-ui-cooperative']&&bladeburnerJoinDeferred(ns,resetInfo.lastAugReset,resetInfo.currentNode))return;
         const msg = `Bladeburner has completed the last BlackOp! (At ${formatDuration(getTimeInBitnode())}). ` +
             `You can destroy the Bitnode on the Bladeburner > BlackOps tab.`;
         log(ns, `SUCCESS: ${msg}`, true, 'success');
@@ -421,13 +425,23 @@ async function mainLoop(ns) {
         reason = `Waiting for stamina to recover before Black Op (${(staminaPct*100).toFixed(1)}% < ${(options['high-stamina-pct']*100).toFixed(1)}%)`;
     }
 
+    // When native BB is idle, bridge the AP startup gap for a currently
+    // reachable NMI prospect (including an eligible bounded city relocation).
+    if(options['post-nmi-ui-cooperative']&&!currentAction&&![6,7].includes(resetInfo.currentNode)&&savedPostMode(ns)){
+        player=await getNsDataThroughFile(ns,'ns.getPlayer()');
+        if(await reachableNmiBeforeJoin(ns))return;
+    }
+
     // Change actions if we're not currently doing the desired action
     const bestActionType = nextBlackOp == bestActionName ? "Black Operations" : contractNames.includes(bestActionName) ? "Contracts" :
         operationNames.includes(bestActionName) ? "Operations" : "General";
     // ── Optimization: startAction + getActionTime in one temp-script call (was 2) ──
-    const [success, expectedDuration] = await getNsDataThroughFile(ns,
-        `[ns.bladeburner.startAction(ns.args[0],ns.args[1]),ns.bladeburner.getActionTime(ns.args[0],ns.args[1])]`,
-        null, [bestActionType, bestActionName]);
+    const cooperative=options['post-nmi-ui-cooperative'];
+    const [success, expectedDuration, deferred] = await getNsDataThroughFile(ns,
+        cooperative?guardedBladeburnerCommand('[ns.bladeburner.startAction(ns.args[2],ns.args[3]),ns.bladeburner.getActionTime(ns.args[2],ns.args[3])]','[false,0,true]'):
+            '[ns.bladeburner.startAction(ns.args[0],ns.args[1]),ns.bladeburner.getActionTime(ns.args[0],ns.args[1])]',
+        cooperative?'/Temp/bladeburner-guarded-start.txt':null,cooperative?[resetInfo.lastAugReset,resetInfo.currentNode,bestActionType,bestActionName]:[bestActionType,bestActionName]);
+    if(deferred)return;
     log(ns, (success ? `INFO: Switched to Bladeburner ${bestActionType} "${bestActionName}" (${reason}). ETA: ${formatDuration(expectedDuration)}` :
         `ERROR: Failed to switch to Bladeburner ${bestActionType} "${bestActionName}" (Count: ${getCount(bestActionName)}, ` +
         `ETA: ${formatDuration(expectedDuration)}, Details: ${reason})`),
@@ -440,7 +454,8 @@ async function mainLoop(ns) {
 /** @param {NS} ns
  * Helper to switch cities. */
 async function switchToCity(ns, city, reason) {
-    const success = await getBBInfo(ns, `switchCity(ns.args[0])`, city);
+    const success=options['post-nmi-ui-cooperative']?await getNsDataThroughFile(ns,guardedBladeburnerCommand('ns.bladeburner.switchCity(ns.args[2])','null'),'/Temp/bladeburner-guarded-switch.txt',[resetInfo.lastAugReset,resetInfo.currentNode,city]):await getBBInfo(ns,'switchCity(ns.args[0])',city);
+    if(success===null)return false;
     log(ns, (success ? 'INFO: Switched' : 'ERROR: Failed to switch') + ` to Bladeburner city "${city}" (${reason})`,
         !success, success ? (options['toast-relocations'] ? 'info' : undefined) : 'error');
     return success;
@@ -513,7 +528,8 @@ async function reachableNmiBeforeJoin(ns){
     try{
         const q=await getNsDataThroughFile(ns,'[ns.singularity.getOwnedAugmentations(true),ns.singularity.getAugmentationPrice(ns.args[0]),ns.singularity.getAugmentationRepReq(ns.args[0]),ns.singularity.getAugmentationPrereq(ns.args[0]),ns.singularity.getFactionRep(ns.args[1]),ns.ps("home").some(p=>p.filename.replace(/^\\//,"")==="autopilot.js")]','/Temp/bladeburner-nmi-prospect.txt',[NMI,'Tian Di Hui']);
         const mult=readJson(ns,'/Temp/bitNode-multipliers.txt');
-        return Array.isArray(q)&&q[5]===true&&reachableNmiProspect(player,q.slice(0,5),skip,mult);
+        const relocation=cfg?.['disable-infiltration-travel']?null:{reserve:Number(ns.read('reserve.txt')||0),recent:postTravelCooldown(readJson(ns,POST_TRAVEL),resetInfo.lastAugReset,resetInfo.lastNodeReset)};
+        return Array.isArray(q)&&q[5]===true&&reachableNmiProspect(player,q.slice(0,5),skip,mult,relocation);
     }catch{return false;}
 }
 /** @param {NS} ns

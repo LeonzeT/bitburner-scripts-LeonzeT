@@ -1,4 +1,4 @@
-import { raidLeaseActive, uiSensitiveTool, guardedUiCommand, guardedUiFile } from '/Infil/post-install-policy.js';
+import { backdoorYieldHold, raidLeaseActive, uiSensitiveTool, guardedKickstartCommand, guardedKickstartStop } from '/Infil/post-install-policy.js';
 import { position } from '../hacking/hwgw-plan.js';
 import {
     fitsHome, factionRam, stockRam,
@@ -456,7 +456,7 @@ export async function main(ns) {
                 args: () => [getHostManagerBudget(), reservedMoney(ns)],
             },
             // Check if any new servers can be backdoored. If there are many, this can eat up a lot of RAM, so make this the last script scheduled at startup.
-            { interval: 33000, name: "/Tasks/backdoor-all-servers.js", shouldRun: () => 4 in dictSourceFiles && playerHackSkill() > 10 }, // Don't do this until we reach hack level 10. If we backdoor too early, it's very slow and eats up RAM for a long time,
+            { interval: 33000, name: "/Tasks/backdoor-all-servers.js", args: options['post-nmi-ui-cooperative']?['--post-nmi-ui-cooperative']:[], shouldRun: () => 4 in dictSourceFiles && playerHackSkill() > 10 }, // Don't do this until we reach hack level 10. If we backdoor too early, it's very slow and eats up RAM for a long time,
         ];
         periodicScripts.forEach(tool => tool.ignoreReservedRam = true);
         if (verbose) // In verbose mode, have periodic sripts persist their logs.
@@ -521,9 +521,16 @@ export async function main(ns) {
     /** @param {NS} ns
      * Gain a hack XP early after a new Augmentation by studying a bit, then doing a bit of XP grinding */
     async function kickstartHackXp(ns) {
-        let startedStudying = false;
+        let startedStudying = false,ownedStudy=null;
+        const cooperative=options['post-nmi-ui-cooperative'];
         try {
-            if (4 in dictSourceFiles && options['initial-study-time'] > 0 && !(options['post-nmi-ui-cooperative']&&raidLeaseActive(ns))) {
+            let studyAllowed=true;
+            if(cooperative&&4 in dictSourceFiles&&options['initial-study-time']>0){
+                try{studyAllowed=(await getNsDataThroughFile(ns,guardedKickstartCommand('true'),'/Temp/daemon-singularity-kickstart-check.txt'))===true;}
+                catch{studyAllowed=false;}
+                if(!studyAllowed)log(ns,'INFO: Skipping cooperative initial study; existing work, manual UI, Bladeburner action or active lease has priority.');
+            }
+            if (4 in dictSourceFiles && options['initial-study-time'] > 0 && studyAllowed) {
                 // The safe/cheap thing to do is to study for free at the local university in our current town
                 // The most effective thing is to study Algorithms at ZB university in Aevum.
                 // Depending on our money, try to do the latter.
@@ -534,7 +541,7 @@ export async function main(ns) {
                     const { CityName, LocationName, UniversityClassType } = ns.enums
                     if (money >= 200000) { // If we can afford to travel, we're probably far enough along that it's worthwhile going to Volhaven where ZB university is.
                         log(ns, `INFO: Travelling to Volhaven for best study XP gain rate.`);
-                        await getNsDataThroughFile(ns, options['post-nmi-ui-cooperative']?guardedUiCommand(`ns.singularity.travelToCity(ns.args[0])`):`ns.singularity.travelToCity(ns.args[0])`, options['post-nmi-ui-cooperative']?guardedUiFile('daemon',`ns.singularity.travelToCity(ns.args[0])`):null, [CityName.Volhaven]);
+                        await getNsDataThroughFile(ns, cooperative?guardedKickstartCommand('ns.singularity.travelToCity(ns.args[0])'):'ns.singularity.travelToCity(ns.args[0])',cooperative?'/Temp/daemon-singularity-travelToCity-startup-only.txt':null,[CityName.Volhaven]);
                     }
                     const playerInfo = await getPlayerInfo(ns); // Update player stats to be certain of our new location.
                     const university = playerInfo.city == CityName.Sector12 ? LocationName.Sector12RothmanUniversity :
@@ -545,7 +552,8 @@ export async function main(ns) {
                     else {
                         const course = playerInfo.city == CityName.Sector12 ? UniversityClassType.computerScience : UniversityClassType.algorithms; // Assume if we are still in Sector-12 we are poor and should only take the free course
                         log(ns, `INFO: Studying "${course}" at "${university}" because we are in city "${playerInfo.city}".`);
-                        startedStudying = await getNsDataThroughFile(ns, options['post-nmi-ui-cooperative']?guardedUiCommand(`ns.singularity.universityCourse(ns.args[0], ns.args[1], ns.args[2])`):`ns.singularity.universityCourse(ns.args[0], ns.args[1], ns.args[2])`, options['post-nmi-ui-cooperative']?guardedUiFile('daemon',`ns.singularity.universityCourse(ns.args[0], ns.args[1], ns.args[2])`):null, [university, course, false]);
+                        startedStudying = await getNsDataThroughFile(ns,cooperative?guardedKickstartCommand('ns.singularity.universityCourse(ns.args[0],ns.args[1],ns.args[2])'):'ns.singularity.universityCourse(ns.args[0], ns.args[1], ns.args[2])',cooperative?'/Temp/daemon-singularity-universityCourse-startup-only.txt':null,[university,course,false]);
+                        if(startedStudying)ownedStudy=[university,course];
                         if (startedStudying)
                             await ns.sleep(studyTime * 1000); // Wait for studies to affect Hack XP. This will often greatly reduce time-to-hack/grow/weaken, and avoid a slow first cycle
                         else
@@ -580,7 +588,7 @@ export async function main(ns) {
             log(ns, 'WARNING: Encountered an error while trying to kickstart hack XP (low RAM issues perhaps?)', false, 'warning');
         } finally {
             // Ensure we stop studying (in case no other running scripts end up stealing focus, so we don't keep studying forever)
-            if (startedStudying) await getNsDataThroughFile(ns, options['post-nmi-ui-cooperative']?guardedUiCommand(`ns.singularity.stopAction()`):`ns.singularity.stopAction()`, options['post-nmi-ui-cooperative']?guardedUiFile('daemon',`ns.singularity.stopAction()`):null);
+            if (startedStudying) await getNsDataThroughFile(ns,cooperative?guardedKickstartStop():'ns.singularity.stopAction()',cooperative?'/Temp/daemon-singularity-stopAction-startup-only.txt':null,cooperative?ownedStudy:[]);
             studying = false; // This will allow work-for-faction to launch
         }
     }
@@ -623,6 +631,7 @@ export async function main(ns) {
             const timeSinceLastRun = Date.now() - (script.lastRun || 0);
             if (timeSinceLastRun <= script.interval) continue;
             if(options['post-nmi-ui-cooperative']&&raidLeaseActive(ns)&&uiSensitiveTool(script.name))continue;
+            if(options['post-nmi-ui-cooperative']&&/(?:^|\/)backdoor-all-servers\.js$/i.test(script.name)&&backdoorYieldHold(ns))continue;
             script.lastRun = Date.now(); // Update the last run date whether we successfully ran it or not           
             if (await tryRunTool(ns, getTool(script))) // Try to run the task
                 if (++launched > 1) await ns.sleep(1); // If we successfully launch more than 1 script at a time, yeild execution a moment to give them a chance to complete, so many aren't all fighting for temp RAM at the same time.

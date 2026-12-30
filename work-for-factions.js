@@ -1,4 +1,4 @@
-import { raidLeaseActive, guardedUiCommand, guardedUiFile, reachableNmiProspect, readJson, POST_GOALS, NMI } from '/Infil/post-install-policy.js';
+import { raidLeaseActive, guardedUiCommand, guardedUiFile, guardedWffTravelCommand, guardedWffWorkCommand, reachableNmiProspect, readJson, POST_GOALS, POST_TRAVEL, POST_RAID, POST_FOCUS_REQUEST, postTravelCooldown, postTravelHold, deferPostIntTrip, NMI } from '/Infil/post-install-policy.js';
 import {
     freeHomeRam, factionRam, helperRam,
     instanceCount, getConfiguration, getNsDataThroughFile, getFilePath, getActiveSourceFiles, tryGetBitNodeMultipliers,
@@ -108,7 +108,7 @@ const statusUpdateInterval = 60 * 1000; // 1 minute (outside of this, minor upda
 const checkForNewPrioritiesInterval = 10 * 60 * 1000; // 10 minutes. Interrupt whatever we're doing and check whether we could be doing something more useful.
 const waitForFactionInviteTime = 30 * 1000; // The game will only issue one new invite every 25 seconds, so if you earned two by travelling to one city, might have to wait a while
 
-let postWorkEpoch=0;
+let postWorkEpoch=0,postWorkNodeReset=0;
 let shouldFocus; // Whether we should focus on work or let it be backgrounded (based on whether "Neuroreceptor Management Implant" is owned, or "--no-focus" is specified)
 // And a bunch of globals because managing state and encapsulation is hard.
 let hasFocusPenalty, hasSimulacrum, favorToDonate, fulcrumHackReq, notifiedAboutDaedalus, playerInBladeburner, wasGrafting, currentBitnode;
@@ -322,7 +322,7 @@ async function mainLoop(ns) {
     // Update information that may have changed since our last loop
     const player = await getPlayerInfo(ns);
     const resetInfo = await getResetInfoRd(ns);
-    currentBitnode = resetInfo.currentNode;postWorkEpoch=resetInfo.lastAugReset;
+    currentBitnode = resetInfo.currentNode;postWorkEpoch=resetInfo.lastAugReset;postWorkNodeReset=resetInfo.lastNodeReset;
     if (player.factions.length > numJoinedFactions) { // If we've recently joined a new faction, reset our work scope
         scope = 1; // Back to basics until we've satisfied all highest-priority work
         numJoinedFactions = player.factions.length;
@@ -402,7 +402,8 @@ async function mainLoop(ns) {
     const totalEarned = Object.values(moneySrc?.sinceInstall ?? {}).reduce((a, v) => a + (v || 0), 0);
     if (totalEarned - lastIntTravel > intTravelMoneyThreshold) {
         const casinoRunning = ns.ps().some(p => p.filename.includes('casino.js'));
-        if (!casinoRunning) {
+        const raidCadence=options['post-nmi-ui-cooperative']&&deferPostIntTrip(readJson(ns,POST_RAID),readJson(ns,POST_FOCUS_REQUEST),readJson(ns,POST_TRAVEL),postWorkEpoch);
+        if (!casinoRunning&&!raidCadence) {
             const cities = ['Sector-12', 'Aevum', 'Volhaven', 'Chongqing', 'New Tokyo', 'Ishima'];
             const otherCities = cities.filter(c => c !== player.city);
             const targetCity = otherCities[Math.floor(totalEarned / intTravelMoneyThreshold) % otherCities.length];
@@ -411,7 +412,7 @@ async function mainLoop(ns) {
                 log(ns, `INT travel: moved to ${targetCity} for INT exp (+3). Total earned: ${formatMoney(totalEarned)}`, false, 'info');
             }
         } else {
-            lastIntTravel = totalEarned; // casino.js running, skip travel but advance threshold
+            lastIntTravel = totalEarned; // casino or bounded productive raid cadence: do not accumulate a deferred discretionary trip
         }
     }
 
@@ -736,15 +737,24 @@ async function postNmiWorkFocus(ns,defaultFocus){
         if(goals?.epoch===postWorkEpoch&&age>=0&&age<=120000&&Array.isArray(goals.rows)&&!goals.rows.some(r=>r.aug===NMI&&r.faction==='Tian Di Hui'))return true;
         if(freeHomeRam(ns)<helperRam(ns,'singularity.getOwnedAugmentations','singularity.getAugmentationPrice','singularity.getAugmentationRepReq','singularity.getAugmentationPrereq','singularity.getFactionRep'))return true;
         const q=await getNsDataThroughFile(ns,'[ns.singularity.getOwnedAugmentations(true),ns.singularity.getAugmentationPrice(ns.args[0]),ns.singularity.getAugmentationRepReq(ns.args[0]),ns.singularity.getAugmentationPrereq(ns.args[0]),ns.singularity.getFactionRep(ns.args[1])]','/Temp/post-nmi-work-prospect.txt',[NMI,'Tian Di Hui']);
-        return !reachableNmiProspect(p,q,options.skip,bitNodeMults);
+        const saved=readJson(ns,'autopilot.js.config.txt'),cfg=Array.isArray(saved)?Object.fromEntries(saved):saved;
+        const relocation=cfg?.['disable-infiltration-travel']?null:{reserve:Number(ns.read('reserve.txt')||0),recent:postTravelCooldown(readJson(ns,POST_TRAVEL),postWorkEpoch,postWorkNodeReset)};
+        return !reachableNmiProspect(p,q,options.skip,bitNodeMults,relocation);
     }catch{return true;}
 }
 async function postUiCall(ns,cmd,args=[]){
     const cooperative=options?.['post-nmi-ui-cooperative'];
-    return await getNsDataThroughFile(ns,cooperative?guardedUiCommand(cmd):cmd,cooperative?guardedUiFile('wff',cmd):null,args);
+    const guardedTrip=cooperative&&cmd.startsWith('ns.singularity.travelToCity(');
+    const guardedWork=cooperative&&/^ns\.singularity\.(?:commitCrime|workForFaction|workForCompany|universityCourse)\(/.test(cmd);
+    const opPath=cooperative?guardedUiFile('wff',cmd):null;
+    return await getNsDataThroughFile(ns,guardedTrip?guardedWffTravelCommand():guardedWork?guardedWffWorkCommand(cmd,hasSimulacrum):cooperative?guardedUiCommand(cmd):cmd,guardedTrip?'/Temp/wff-singularity-travelToCity-held.txt':guardedWork?opPath.replace('.txt','-bb-safe.txt'):opPath,guardedTrip?[...args,postWorkEpoch]:args);
 }
 async function goToCity(ns, cityName) {
-    if(options?.['post-nmi-ui-cooperative']&&raidLeaseActive(ns))return false;
+    if(options?.['post-nmi-ui-cooperative']){
+        if(raidLeaseActive(ns))return false;
+        const hold=readJson(ns,POST_TRAVEL);
+        if(postTravelHold(hold,postWorkEpoch)&&cityName!==hold.to)return false;
+    }
     const player = await getPlayerInfo(ns);
     if (player.city == cityName) {
         ns.print(`Already in city ${cityName}`);
@@ -828,7 +838,8 @@ export async function crimeForKillsKarmaStats(ns, reqKills, reqKarma, reqStats, 
 
 /** @param {NS} ns */
 async function studyForCharisma(ns, focus) {
-    await goToCity(ns, 'Volhaven');
+    const moved=await goToCity(ns, 'Volhaven');
+    if(!moved&&options?.['post-nmi-ui-cooperative'])return false;
     return await study(ns, focus, 'Leadership', 'ZB Institute Of Technology');
 }
 
@@ -1001,7 +1012,16 @@ let lastInterruptionNotice = "";
  * @return {bool} true if we should stop what we're doing and let the interruption continue.
  */
 async function isValidInterruption(ns, currentWork = null) {
-    if(options?.['post-nmi-ui-cooperative']&&raidLeaseActive(ns))return true;
+    if(options?.['post-nmi-ui-cooperative']){
+        if(raidLeaseActive(ns))return true;
+        // Outside a raid, preserve genuine native BB work even at initial WFF
+        // scope. Membership with no action isn't busy; Simulacrum permits both.
+        if(!hasSimulacrum&&(6 in dictSourceFiles||7 in dictSourceFiles||[6,7].includes(currentBitnode))){
+            if(freeHomeRam(ns)<helperRam(ns,'bladeburner.inBladeburner','bladeburner.getCurrentAction'))return true;
+            const active=await getNsDataThroughFile(ns,'ns.bladeburner.inBladeburner()&&ns.bladeburner.getCurrentAction()!==null','/Temp/wff-bb-current-action.txt');
+            if(active!==false)return true;
+        }
+    }
     let interruptionNotice = "";
     currentWork ??= await getCurrentWorkInfo(ns); // Retrieve current work (unless it was passed in)
     // Never interrupt grafting
@@ -1016,7 +1036,7 @@ async function isValidInterruption(ns, currentWork = null) {
         //       Also, if we're done all "priority" work (scope >= 2), consider letting Bladeburner take over.
         //       In BN6/BN7, bladeburner IS the primary mechanic — always yield if we're in it.
         const isBladeburnerBN = currentBitnode === 6 || currentBitnode === 7;
-        if (playerGang || scope >= 2 || isBladeburnerBN) {
+        if (isBladeburnerBN || (!options?.['post-nmi-ui-cooperative']&&(playerGang || scope >= 2))) {
             // Check if the player has joined bladeburner (can stop checking once we see they are).
             // !hasSimulacrum guard is already enforced by the outer else-if, but included here
             // explicitly to match the pattern at all other playerInBladeburner update sites and
