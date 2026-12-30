@@ -1,0 +1,33 @@
+# Phase9 independent holdout and latest-public confirmation
+
+[52647232706 summarize162924688176](https://github.com/LeonzeT/bitburner-scripts-LeonzeT/actions/runs/52647232706/job/162924688176) strict complete: 13 actual arms, seven IPOs and six right-censored before R3 (BN9/10). Same fixed129600s absolute endpoint, same frozen integrated source and public maintenance off. Exact native pre-R3 rows142/267 in successful BN3/5 groups and entire 757 rows each in censored BN9/10 groups. Actual R3 receipts BN3 5.5925991T at24243s and BN5 5.83338795T at45553s, unchanged within matched group. Actual paid personal dividend counter measured at24/30/36h, not inferred from corporate average or player's net ledger (which may include initial funding spending).
+
+| Trial | Phase9 profile | Exact preR3 rows | Terminal | Native R3 s | TA2 sampled s | Actual IPO s | Cumulative paid personal dividends24/30/36h B | End cash B | End instantaneous net M/s | Actual PI phase9 spent B |
+|---|---|---:|---|---:|---:|---:|---:|---:|---:|---:|
+| 141421-3-fresh | control | 142 | fixed-horizon-public | 24243 | 70750 | 70713.2 | 0.803674 / 1.480090 / 2.207079 | 8.141905 | 31.907 | — |
+| 141421-3-fresh | pi12 | 142 | fixed-horizon-public | 24243 | 54730 | 54642.2 | 27.137433 / 50.419032 / 92.244349 | 334.120147 | 2626.270 | 84.442256 |
+| 141421-3-fresh | pi16-staff | 142 | fixed-horizon-public | 24243 | 51310 | 51200.2 | 0.563719 / 0.721864 / 0.877701 | 0.005258 | 5.168 | 134.440268 |
+| 173205-5-fresh | control | 267 | fixed-horizon-public | 45553 | 93970 | 93946.2 | 0.000000 / 2.515561 / 3.365966 | 0.006076 | 28.777 | — |
+| 173205-5-fresh | pi12 | 267 | fixed-horizon-public | 45553 | 73270 | 73223.2 | 0.599040 / 0.865266 / 1.125702 | 0.003450 | 6.197 | 89.442256 |
+| 173205-5-fresh | pi16-staff | 267 | fixed-horizon-public | 45553 | 69130 | 69077.2 | 64.304365 / 318.828330 / 1300.103709 | 1948.148804 | 44022.724 | 139.440268 |
+| 173205-5-fresh | pi20 | 267 | fixed-horizon-public | 45553 | 66790 | 66781.2 | 2.335728 / 3.336877 / 19.616483 | 27.778059 | 2261.468 | 204.977462 |
+| 223607-9-fresh | control | 757 | censored | — | — | — | 0.000000 / 0.000000 / 0.000000 | 673.927033 | 7.736 | — |
+| 223607-9-fresh | pi12 | 757 | censored | — | — | — | 0.000000 / 0.000000 / 0.000000 | 673.927033 | 7.736 | — |
+| 223607-9-fresh | pi16-staff | 757 | censored | — | — | — | 0.000000 / 0.000000 / 0.000000 | 673.927033 | 7.736 | — |
+| 244949-10-fresh | control | 757 | censored | — | — | — | 0.000000 / 0.000000 / 0.000000 | 863.789947 | 14.368 | — |
+| 244949-10-fresh | pi12 | 757 | censored | — | — | — | 0.000000 / 0.000000 / 0.000000 | 863.789947 | 14.368 | — |
+| 244949-10-fresh | pi16-staff | 757 | censored | — | — | — | 0.000000 / 0.000000 / 0.000000 | 863.789947 | 14.368 | — |
+
+PI12 BN3 wins both distinct tested seeds, previous314159 $1.605T vs$95.302B and new141421 $92.244B vs$2.207B; native IPO−16071s on new. PI16-staff BN5 wins both tested, previous271828 $265.569B vs$0.882B and new173205 $1.300104T vs$3.365966B; IPO−24869s new. PI12 BN5 new $1.126B <control, PI16-staff BN3 new$0.878B <control. PI20 BN5 new19.616B vs3.366B but inferior to staff strategy. Distinct outcomes argue profile-specific, not universal/default rollout. Note public maintenance code absent in this prior screen, next latest-public confirmation required.
+
+## BN9/10 actual earlier-stage diagnosis
+SHA256 verified authorized raw artifacts:
+- BN9 seed223607 control18197793380 SHA4d7d612283975c1454368d865a52f0617e60c9c5519688986b5169ba1bc89704.
+- BN10 seed244949 control18198330814 SHA791daefc9cb9534a4345aa51753cad89441a7be3631632dc9d0a5a96ca11c270.
+
+Both native next offer round2 (internal round1) and phase4 at censor, *not actual Phase9*. BN9 actual first credit214.479585B at1211s and first sampled phase4 at1270; BN10 actual first credit213.957750B at1661s first sampled phase4 at1810. Correct phase4 actual R2 profile startup receipt flow-drive BN9 and balanced BN10. No unknown native errors, no genuine R2 settlement or subsequent R3, no research-profile receipt. Latest logs native branch bn3-wait/classic (label not actual BitNode), office9/smart10/wh2k/fill yes, TobMode off; all actual offers below2.5T economic goal throughout. BN9 ending current2.115496T, peak2.411801T, cash673.927B, net7.736M/s instant, SF24 and major employee upgrades9. BN10 current2.177855T, peak2.442369T, cash863.790B, net14.368M/s instant, SF16 and major employee upgrades7. Agriculture offices fixed9 each; three finished low-rating native Tobacco products (roughly277–368), no R&D employees or RP in Tobacco. Actual production/sales mostly healthy (sampled BN9 Agri flow6496.7/6395.5 units/s at129585.2, BN10 5442/5378 at129590.2). This is a true earlier productive growth/valuation shortfall below required quote, not readiness freeze with qualifying quote and not Phase9 failure. No claim a cap change necessarily completes.
+
+Evidence-led bounded diagnostic source fddc13b055237a4c56cec87d02419bdd34963b7f on latest298a3764, only adaptive policy map changes BN9/10 effective caps Smart Factories32 and employee12; native exact quote/live reserve/flow/payback guard (BN9 12h, BN10 8h), pause at90% of true goal and actual acceptance unchanged. Pure selector check verifies other nodes unchanged. Four fresh matched same stalled seed pairs BN9/10 vs current latest298a baseline, actual persistent adaptive config, 36h or genuine R2 credit/handoff. Prove actual additional purchases and sustained sales/net, never infer from cap value alone. No production changes. Total native capacity ≤18.
+
+## Latest public-maintenance confirmation
+[52649283358](https://github.com/LeonzeT/bitburner-scripts-LeonzeT/actions/runs/52649283358) exact research source0742e1168a4335f59aa2c49c23a1d121f42c614d on latest integrated release298a376403402c978efcd6ad52b6fe9e9a9c3635. Only R3 source copied byte-exact from tested da2ed (blob8844395b18d6c39b014f5a4d95caed1daf3a441b); public maintenance actual source blob671f52c3fd86ddfd52641c624d6587f4ab1242c6 exact unchanged both arms. Actual latest stable R2 wrapper receives persistent AP config corp-r2-policy=adaptive, never legacy Temp experimental R2 profile; native startup receipt BN3 balanced, BN5 reinvest. Six predeclared untouched seeds: BN3 100003/100019/100043 each control and pi12; BN5 100049/100057/100069 each control and pi16-staff. 12 actual fresh arms, common 36h absolute, native paid personal dividends24/30/36h, exact pre-R3 rows/events and real R3 equity credit, actual native PI spend/TA2/IPO, same public maintenance and no model gifts. Separate diagnostic slots as above. Bounded standard free CI only; no main/stable/private user data or release without independent evidence.
